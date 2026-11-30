@@ -123,6 +123,8 @@ async fn ctrl_backslash_detaches_and_the_session_keeps_going() {
     let meta = env.start("read x; echo got $x; sleep 30").await;
     let r = run(&meta, &[b"ab\x1c"], &[], None).await;
     assert_eq!(r.ended, Ended::Detached);
+    // The list's synchronized update ends once the screen is replayed.
+    assert_eq!(r.out.matches("\x1b[?2026l").count(), 1, "{:?}", r.out);
     // It is still there to be attached to again.
     Session::attach(&meta.socket, false).await.unwrap();
     stop(&meta).await;

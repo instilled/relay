@@ -82,6 +82,7 @@ pub async fn drive(
     let mut stdin_open = true;
     let mut resizes_open = true;
     let mut alt = AltScreen::default();
+    let mut synced = super::Synced::begun();
     // When a young session is nudged, and when the nudge is undone.
     let mut again: Option<tokio::time::Instant> = None;
     let mut restore: Option<tokio::time::Instant> = None;
@@ -111,6 +112,8 @@ pub async fn drive(
                         crate::trace::end("attach.held");
                     }
                     Some(Frame::ReplayEnd) => {
+                        // The session's screen is drawn: the terminal shows it.
+                        synced.end(out).await;
                         if size.is_some() {
                             again = nudge_in(hello);
                         }
