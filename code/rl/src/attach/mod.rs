@@ -15,6 +15,61 @@ use anyhow::Result;
 /// `ctrl-\`: detach. Nothing interactive we care about uses it.
 pub(crate) const DETACH: u8 = 0x1c;
 
+/// Synchronized output off: the terminal shows what it was holding back.
+const SYNC_OFF: &[u8] = b"\x1b[?2026l";
+
+/// The synchronized update the list began as it handed the screen over
+/// (`tui::hand_screen`), so the terminal shows the list until the session's
+/// own screen is there, not the shell's screen from before `rl`. Ended once
+/// it is; on the way out, whatever happened, it is ended all the same —
+/// a terminal never left holding its frame. Without the list before it (`rl
+/// attach`) it ends an update nobody began, which a terminal ignores.
+pub(crate) struct Synced {
+    on: bool,
+}
+
+impl Synced {
+    pub(crate) fn begun() -> Self {
+        Self { on: true }
+    }
+
+    pub(crate) fn on(&self) -> bool {
+        self.on
+    }
+
+    /// The command ended it with a frame of its own.
+    pub(crate) fn ended(&mut self) {
+        self.on = false;
+    }
+
+    /// Ends it: the terminal shows what came since.
+    pub(crate) async fn end<W: tokio::io::AsyncWrite + Unpin>(&mut self, out: &mut W) {
+        use tokio::io::AsyncWriteExt;
+        if self.on {
+            self.on = false;
+            let _ = out.write_all(SYNC_OFF).await;
+            let _ = out.flush().await;
+        }
+    }
+}
+
+impl Drop for Synced {
+    fn drop(&mut self) {
+        if self.on {
+            use std::io::Write;
+            let mut out = std::io::stdout();
+            let _ = out.write_all(SYNC_OFF);
+            let _ = out.flush();
+        }
+    }
+}
+
+/// Whether output ends a synchronized update: a frame a command wrapped in
+/// one has been drawn, and the terminal shows it.
+pub(crate) fn ends_sync(bytes: &[u8]) -> bool {
+    bytes.windows(SYNC_OFF.len()).any(|w| w == SYNC_OFF)
+}
+
 /// How an attach came to an end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {

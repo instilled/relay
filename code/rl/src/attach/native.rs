@@ -126,6 +126,14 @@ pub async fn hold(argv: &[String], cwd: Option<&Path>, name: &str) -> Result<Bac
 /// modifyOtherKeys, synchronized output. A terminal without them ignores it.
 const KEYBOARD_BACK: &[u8] = b"\x1b[<99u\x1b[>4;0m\x1b[?2026l";
 
+/// Once a command's output has been quiet this long, its first screen is
+/// taken to be drawn, and the synchronized update the list began ends.
+const SYNC_QUIET: Duration = Duration::from_millis(40);
+
+/// The longest the list's synchronized update stands before the command's
+/// output is shown whatever it is.
+const SYNC_MOST: Duration = Duration::from_millis(500);
+
 /// How the passing through went, before the hang-up.
 enum Went {
     Ended(Exit),
@@ -171,13 +179,28 @@ async fn through(
 ) -> Went {
     let mut keys_open = true;
     let mut sizes_open = true;
+    // The list handed the screen over inside a synchronized update (see
+    // `Synced`): it ends when the command ends a frame of its own (Claude
+    // wraps each in one), else once its first output has settled, and in
+    // any case by `SYNC_MOST`.
+    let mut synced = super::Synced::begun();
+    let begun = tokio::time::Instant::now();
+    let mut settle = begun + SYNC_MOST;
     loop {
         tokio::select! {
+            () = tokio::time::sleep_until(settle), if synced.on() => synced.end(out).await,
             chunk = sp.output.recv() => match chunk {
                 Some(b) => {
                     alt.watch(&b);
                     if let Err(e) = write(out, &b).await {
                         return Went::Failed(e.into());
+                    }
+                    if synced.on() {
+                        if super::ends_sync(&b) {
+                            synced.ended();
+                        } else {
+                            settle = (tokio::time::Instant::now() + SYNC_QUIET).min(begun + SYNC_MOST);
+                        }
                     }
                     crate::trace::end("attach.native");
                 }
@@ -328,6 +351,20 @@ mod tests {
         let (out, back) = through(sp, &[b"hi\r", b"\x1b[92;5u"], &[]).await;
         assert_eq!(back, Back::Detached);
         assert!(out.contains("got hi"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_lists_synchronized_update_ends_once_its_first_screen_is_out() {
+        // A command that draws no synchronized frame of its own: the update
+        // ends after its output, once it has settled.
+        let (out, _) = through(sh("printf 'hello'; read line"), &[b"\x1c"], &[]).await;
+        let (hello, off) = (out.find("hello").unwrap(), out.find("\x1b[?2026l"));
+        assert!(off.is_some_and(|o| o > hello), "{out:?}");
+        // One that ends a frame of its own (as Claude does) ends it: nothing
+        // more is sent for it.
+        let (out, _) = through(sh("printf '\\033[?2026hframe\\033[?2026l'; read line"), &[b"\x1c"], &[]).await;
+        assert_eq!(out.matches("\x1b[?2026l").count(), 1, "{out:?}");
+        assert!(crate::attach::ends_sync(b"ab\x1b[?2026lcd") && !crate::attach::ends_sync(b"\x1b[?2026h"));
     }
 
     #[tokio::test]

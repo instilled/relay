@@ -59,7 +59,11 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   `0x1c`, or the escape a terminal sends once the program has switched on an enhanced keyboard
   (kitty `ESC[92;5u`, xterm `ESC[27;5;92~`; `attach::find_detach`). A native
   one: its harness's attach argv in this terminal (`attach::native`). Which a row gets is
-  `Harness::attach`. Coming back, the list takes the screen in one synchronized update and draws its
+  `Harness::attach`. Going, the screen is handed over inside a synchronized update
+  (`tui::hand_screen`), so the shell's screen from before `rl` never shows in between; it ends when
+  a held session's screen is replayed, or when a native command ends a frame of its own (Claude
+  wraps each), else once its output settles (40 ms quiet, 500 ms at most; `attach::Synced`).
+  Coming back, the list takes the screen in one synchronized update and draws its
   first frame while the terminal settles (60 ms); what the terminal sent in the handover is dropped
   after, before any input is read.
 - **Timing.** `RL_TRACE=1` writes each phase's milliseconds to `$RELAY_HOME/trace.log` (`trace`):

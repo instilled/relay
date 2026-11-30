@@ -202,7 +202,7 @@ impl App {
                     _ => "attach.native",
                 });
                 drop(input);
-                leave_screen();
+                hand_screen();
                 native.pause();
                 let words = tokio::select! {
                     words = hand_over(&self.home, &hand) => words,
@@ -600,6 +600,22 @@ const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1015h\x1b[?1006h";
 /// leaves raw mode and the alternate screen but never shows it again; a
 /// session attached next would get a terminal with its cursor switched off,
 /// and most never switch it back on. The next draw hides it again.
+/// The screen handed to a session: left as `leave_screen` leaves it, but
+/// inside a synchronized update, so the terminal keeps showing the list until
+/// the session's own screen is there — never the shell's screen from before
+/// `rl` in between. The attach ends the update once it is (see
+/// `attach::Synced`); a terminal without synchronized output ignores it.
+fn hand_screen() {
+    let _ = write!(std::io::stdout(), "{SYNC_OFF}{SYNC_ON}");
+    let _ = std::io::stdout().flush();
+    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
+    if kitty_supported() {
+        let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    }
+    ratatui::restore();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Show);
+}
+
 fn leave_screen() {
     // A screen taken and left before its first frame (a failure, a panic)
     // ends its synchronized update too.
