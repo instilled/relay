@@ -21,7 +21,7 @@ pub fn vi_step(k: KeyEvent) -> KeyEvent {
 
 /// A key that adds a line to the command line: `shift+enter`, `alt+enter`,
 /// or `^j` (a line feed).
-fn is_newline(k: &KeyEvent) -> bool {
+pub fn is_newline(k: &KeyEvent) -> bool {
     match k.code {
         KeyCode::Enter => k.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT),
         KeyCode::Char('j') => k.modifiers == KeyModifiers::CONTROL,
@@ -44,6 +44,13 @@ impl App {
         // A key armed by its first press stays armed only until the very next
         // key: its own second press acts, anything else disarms it.
         let armed = self.arm.take();
+        // The picker, then the reader, while open, have every key.
+        if self.picker.is_some() {
+            return self.picker_key(k);
+        }
+        if self.reader.is_some() {
+            return self.reader_key(k, armed);
+        }
         // A name being typed has every key until it is done.
         match self.mode {
             Mode::Rename(_) => return self.key_rename(k),
@@ -262,6 +269,7 @@ impl App {
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => self.rename_here("ctrl+r"),
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_pin("ctrl+t"),
             (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.cycle_colour(),
+            (KeyCode::Char('p'), KeyModifiers::CONTROL) => self.open_picker(),
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                 if armed == Some(Arm::Quit) {
                     self.quit = true;
@@ -294,6 +302,12 @@ impl App {
     /// moves leaves it be: the wheel's cursor is never pulled back to
     /// wherever the pointer rests. All only over the list itself.
     pub fn mouse(&mut self, m: MouseEvent) {
+        if self.picker.is_some() {
+            return self.picker_mouse(m);
+        }
+        if self.reader.is_some() {
+            return self.reader_mouse(m);
+        }
         if !self.hit.borrow().has(m.column, m.row) {
             return;
         }
@@ -328,6 +342,16 @@ impl App {
     /// elsewhere into the command line, its newlines kept (`\r\n` and `\r`
     /// as `\n`): a prompt or a script of several lines, which `enter` starts.
     pub fn paste(&mut self, s: &str) {
+        if let Some(p) = self.picker.as_mut() {
+            p.line.insert(&s.replace(['\r', '\n'], " "));
+            p.at = 0;
+            return;
+        }
+        if self.reader.is_some() {
+            let s = s.replace("\r\n", "\n").replace('\r', "\n");
+            self.reader_paste(&s);
+            return;
+        }
         let to_line = matches!(self.mode, Mode::List) && self.search.is_none();
         let s: String = s
             .replace("\r\n", "\n")

@@ -32,6 +32,10 @@ pub enum Id {
     Shells,
     Hidden,
     Project,
+    Open,
+    Pick,
+    ReaderMove,
+    ReaderNote,
     Setup,
     Report,
     Quit,
@@ -52,7 +56,7 @@ const fn key(id: Id, keys: &'static str, does: &'static str) -> Key {
 
 /// Every key the list has, the ones used most first; the grid fills its
 /// rows in this order.
-pub const KEYS: [Key; 24] = [
+pub const KEYS: [Key; 28] = [
     key(Id::Enter, "enter", "to attach"),
     key(Id::Peek, "space", "to peek"),
     key(Id::Detach, "ctrl+\\", "to detach"),
@@ -73,6 +77,10 @@ pub const KEYS: [Key; 24] = [
     key(Id::Shells, "ctrl+l", "to show shells"),
     key(Id::Hidden, "ctrl+o", "to show hidden"),
     key(Id::Project, "/project", "to add a project"),
+    key(Id::Pick, "ctrl+p", "to read a file"),
+    key(Id::Open, "/open path", "to read by path"),
+    key(Id::ReaderMove, "]/[ o /", "to jump (reader)"),
+    key(Id::ReaderNote, "v c s t", "to note (reader)"),
     key(Id::Setup, "/setup", "to set up relay"),
     key(Id::Report, "/report", "to report drift"),
     key(Id::Quit, "ctrl+c twice", "to quit"),

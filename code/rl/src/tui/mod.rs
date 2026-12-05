@@ -21,11 +21,12 @@ mod live;
 mod mark;
 mod onboard;
 mod peek;
+mod reader;
 mod remove;
 mod report;
 mod select;
 mod slash;
-mod theme;
+pub(crate) mod theme;
 pub mod wizard;
 
 #[cfg(test)]
@@ -33,6 +34,7 @@ mod tests;
 
 pub use app::App;
 use app::{Hand, To};
+pub use cmdline::expand;
 
 use crate::store::sessions;
 use crate::{attach, badges, sources, trace};
@@ -136,6 +138,7 @@ impl App {
                 trace::since(why, at);
             }
             let peek_at = self.peek_due().map(tokio::time::Instant::from_std);
+            let reader_at = self.reader_due().map(tokio::time::Instant::from_std);
             tokio::select! {
                 ev = input.next() => {
                     woke = Some(("frame.key", trace::now()));
@@ -181,6 +184,18 @@ impl App {
                 // The peek pane: the row under the cursor asked once it has
                 // settled, and again while it stays; what came, shown.
                 () = until(peek_at) => self.ask_peek(),
+                Some(found) = self.picks.join_next(), if !self.picks.is_empty() => {
+                    if let Ok(f) = found {
+                        self.picked(f);
+                    }
+                }
+                // The reader's file and notes, looked at for a change.
+                () = until(reader_at) => self.reader_look(),
+                Some(said) = self.reader_git.join_next(), if !self.reader_git.is_empty() => {
+                    if let Ok(g) = said {
+                        self.git_said(g);
+                    }
+                }
                 Some(peeked) = self.peeks.join_next(), if !self.peeks.is_empty() => {
                     woke = Some(("frame.peek", trace::now()));
                     if let Ok(p) = peeked {
