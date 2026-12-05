@@ -44,7 +44,10 @@ impl App {
         };
         let names = Names::new(&self.config.list.names);
         let (folder, first) = match self.rows.iter().find(|r| r.key == key) {
-            Some(r) => (rows::project_of(r, &names), written(r)),
+            Some(r) => (
+                super::app::own_checkout(Some(&r.cwd)).unwrap_or_else(|| rows::project_of(r, &names)),
+                written(r),
+            ),
             None => (cwd.unwrap_or_else(|| self.started_in.clone()), Vec::new()),
         };
         self.open_picker_in(folder, Some(key), first);

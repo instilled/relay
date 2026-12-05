@@ -654,6 +654,17 @@ impl App {
         here.filter(|p| p.is_dir()).unwrap_or_else(|| self.started_in.clone())
     }
 
+    /// Where the reader looks for the row under the cursor: the checkout
+    /// its session works in, where that is a worktree of its project, else
+    /// the project (`line_folder`).
+    pub fn reading_folder(&self) -> PathBuf {
+        let cwd = match self.selected() {
+            Some(Line::Session(r)) => Some(r.cwd.clone()),
+            _ => None,
+        };
+        own_checkout(cwd.as_deref()).unwrap_or_else(|| self.line_folder())
+    }
+
     /// What the line typed would start, if anything is typed.
     pub fn detected(&self) -> Option<cmdline::Detected<'static>> {
         self.detected_in(self.cmd.line.text())
@@ -711,4 +722,12 @@ pub(super) fn commands_of<'a>(
 /// When `config.json` in `home` was last changed; None where it is not.
 fn config_at(home: &Home) -> Option<std::time::SystemTime> {
     std::fs::metadata(home.config_json()).and_then(|m| m.modified()).ok()
+}
+
+/// The linked worktree `cwd` is in, if it is in one: a session there reads
+/// its own copy of the project's files.
+pub fn own_checkout(cwd: Option<&std::path::Path>) -> Option<PathBuf> {
+    let cwd = cwd?;
+    let top = crate::git::toplevel(cwd)?;
+    (crate::git::project(cwd).as_ref() != Some(&top) && top.is_dir()).then_some(top)
 }

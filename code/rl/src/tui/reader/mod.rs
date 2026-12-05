@@ -561,7 +561,7 @@ impl App {
     /// `/open`: the file `arg` names in the reader, its notes going to the
     /// session under the cursor.
     pub(super) fn open_reader(&mut self, arg: &str) {
-        let base = self.line_folder();
+        let base = self.reading_folder();
         let path = match file_of(arg, &base) {
             Ok(p) => p,
             Err(why) => return self.say(why),
@@ -577,11 +577,27 @@ impl App {
     /// to the row `target`.
     pub(super) fn open_file(&mut self, path: PathBuf, base: &Path, target: Option<String>) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
-        match Reader::open(&self.home, path.clone(), shown_path(&path, base), target) {
+        // In a checkout, the file is shown from the checkout's root, under
+        // its project's name and the checkout's branch.
+        let dir = path.parent().unwrap_or(&path).to_path_buf();
+        let top = crate::git::toplevel(&dir).map(|t| std::fs::canonicalize(&t).unwrap_or(t));
+        let shown = match &top {
+            Some(t) => shown_path(&path, t),
+            None => shown_path(&path, base),
+        };
+        match Reader::open(&self.home, path.clone(), shown, target) {
             Ok(mut r) => {
+                let names = Names::new(&self.config.list.names);
                 let real = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
-                if path.starts_with(&real) {
-                    r.project = Some(Names::new(&self.config.list.names).workspace(base));
+                if top.is_some() {
+                    let project = crate::git::project(&dir).unwrap_or_else(|| real.clone());
+                    let branch = crate::git::checkout(&dir).map(|c| c.head().to_string());
+                    r.project = Some(match branch.filter(|b| !b.is_empty()) {
+                        Some(b) => format!("{} ⎇ {b}", names.workspace(&project)),
+                        None => names.workspace(&project),
+                    });
+                } else if path.starts_with(&real) {
+                    r.project = Some(names.workspace(base));
                 }
                 r.was = self.plan_was(&path);
                 self.peek = None;

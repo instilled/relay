@@ -80,10 +80,12 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   blocking thread once the cursor has rested on a row (150 ms), again every 1.5 s while it stays;
   an answer for a row the cursor has left is dropped, so a slow harness never holds up a key.
   Read only: nothing is sent to the session. `space` or `esc` shuts it.
-- **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of the project's markdown
-  files from `git ls-files`, changed and new first, found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
+- **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of markdown files from
+  `git ls-files` in the checkout the row's session works in, its own worktree where it has one:
+  changed and new first, then the changed and new of the project's other worktrees with their
+  branch, then the rest; found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
   offsets, syntect for code) over the whole screen, under a header that keeps its context in sight:
-  project and path, what `git status` says of it (asked off the UI thread with the file's check)
+  project, branch and path inside the checkout, what `git status` says of it (asked off the UI thread with the file's check)
   and its age, the row it was opened from, who notes go to, and the headings the top line is
   under. A note is on blocks or a phrase
   and keeps their text and some around it (`md::anchor`), so it is found again when the file
