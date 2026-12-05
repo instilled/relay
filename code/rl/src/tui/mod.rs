@@ -25,7 +25,7 @@ mod remove;
 mod report;
 mod select;
 mod slash;
-mod theme;
+pub(crate) mod theme;
 pub mod wizard;
 
 #[cfg(test)]
@@ -33,6 +33,7 @@ mod tests;
 
 pub use app::App;
 use app::{Hand, To};
+pub use cmdline::expand;
 
 use crate::store::sessions;
 use crate::{attach, badges, sources, trace};
