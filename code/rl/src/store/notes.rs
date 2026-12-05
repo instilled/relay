@@ -1,7 +1,7 @@
-//! Your notes on a document opened in the reader: `notes/<sha256 of its
-//! path>.json`, kept outside the document so it is never touched. A note is
-//! a draft until it is sent to a session as mail, and resolved once an agent
-//! says it is done with it (`rl mcp`'s `resolve`), with what it replied.
+//! Your notes on a document opened in the reader: by its project and its
+//! path inside the checkout (`file_of`), kept outside the document so it
+//! is never touched. A note is a draft until it is sent to a session as
+//! mail, and resolved once an agent says it is done with it (`rl mcp`'s `resolve`), with what it replied.
 
 use crate::md::anchor::Quote;
 use jiff::Timestamp;
@@ -89,11 +89,53 @@ struct File {
     notes: Vec<Note>,
 }
 
-/// Where the notes on `doc` (its canonical path) are kept.
+/// Where the notes on `doc` (its canonical path) are kept. In a git project
+/// they go by the project and the path inside its checkout —
+/// `notes/<project>-<hash>/docs/plan.md.json` — so every worktree of one
+/// repo shares a file's notes (a worktree's project is its main checkout).
+/// Anywhere else, by the whole path.
 pub fn file_of(home: &Home, doc: &Path) -> PathBuf {
-    let hash = Sha256::digest(doc.as_os_str().as_encoded_bytes());
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    home.notes_dir().join(format!("{hex}.json"))
+    let dir = doc.parent().unwrap_or(doc);
+    let inside = crate::git::toplevel(dir).and_then(|top| {
+        let rel = doc.strip_prefix(&top).ok()?.to_path_buf();
+        Some((crate::git::project(dir).unwrap_or(top), rel))
+    });
+    match inside {
+        Some((project, rel)) if !rel.as_os_str().is_empty() => {
+            let name = project
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut leaf = rel.into_os_string();
+            leaf.push(".json");
+            home.notes_dir()
+                .join(format!("{name}-{}", &hex(&project)[..8]))
+                .join(leaf)
+        }
+        _ => home.notes_dir().join(format!("{}.json", hex(doc))),
+    }
+}
+
+fn hex(p: &Path) -> String {
+    Sha256::digest(p.as_os_str().as_encoded_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Every `.json` under `dir`, at any depth.
+fn json_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            json_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "json") {
+            out.push(p);
+        }
+    }
 }
 
 /// The notes on `doc`; none where there are none yet.
@@ -118,7 +160,9 @@ pub fn save(home: &Home, doc: &Path, notes: &[Note]) -> io::Result<()> {
             _ => Ok(()),
         };
     }
-    std::fs::create_dir_all(home.notes_dir())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     rl_core::atomic::write_json(
         &path,
         &File {
@@ -139,12 +183,11 @@ pub fn change<T>(home: &Home, doc: &Path, f: impl FnOnce(&mut Vec<Note>) -> T) -
 /// Every document with notes, and its notes; a file that does not read is
 /// passed over.
 pub fn all(home: &Home) -> Vec<(PathBuf, Vec<Note>)> {
-    let Ok(dir) = std::fs::read_dir(home.notes_dir()) else {
-        return Vec::new();
-    };
-    let mut out: Vec<(PathBuf, Vec<Note>)> = dir
-        .flatten()
-        .filter_map(|e| read(&e.path()).ok().flatten())
+    let mut files = Vec::new();
+    json_files(&home.notes_dir(), &mut files);
+    let mut out: Vec<(PathBuf, Vec<Note>)> = files
+        .iter()
+        .filter_map(|p| read(p).ok().flatten())
         .map(|f| (f.path, f.notes))
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -313,6 +356,46 @@ Change the file as you see fit. If you have Relay's tools, call `resolve(id, rep
         let text = mail_text("a.md", &[note("n0001", &long, (1, 9), "one\ntwo")]);
         assert!(text.contains("   > line 6\n   > …\n   one\n   two\n"), "{text}");
         assert!(!text.contains("line 7"));
+    }
+
+    #[test]
+    fn a_file_in_a_project_keeps_its_notes_by_the_path_inside_it_whichever_worktree_it_is_read_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = Home::at(root.join("home"));
+        // A main checkout and a linked worktree of it, as git lays them out.
+        let main = root.join("relay");
+        let entry = main.join(".git/worktrees/wt");
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(entry.join("commondir"), "../..\n").unwrap();
+        let wt = root.join("wt");
+        std::fs::create_dir_all(wt.join("docs")).unwrap();
+        std::fs::create_dir_all(main.join("docs")).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", entry.display())).unwrap();
+
+        let in_main = main.join("docs/plan.md");
+        let in_wt = wt.join("docs/plan.md");
+        let file = file_of(&home, &in_main);
+        assert_eq!(
+            file,
+            file_of(&home, &in_wt),
+            "one repo, one path inside it: one notes file"
+        );
+        let rel = file.strip_prefix(home.notes_dir()).unwrap();
+        assert!(rel.to_string_lossy().starts_with("relay-"), "{rel:?}");
+        assert!(rel.ends_with("docs/plan.md.json"), "{rel:?}");
+        assert_ne!(file, file_of(&home, &main.join("docs/other.md")));
+
+        let n = note("n0001", "q", (1, 1), "t");
+        save(&home, &in_wt, std::slice::from_ref(&n)).unwrap();
+        assert_eq!(load(&home, &in_main).unwrap(), [n]);
+        assert_eq!(all(&home).len(), 1, "found under its project's folder");
+        assert!(resolve(&home, "n0001", None, "claude").is_ok());
+
+        // Outside any checkout: by its whole path.
+        let loose = root.join("loose/notes.md");
+        let f = file_of(&home, &loose);
+        assert_eq!(f.parent(), Some(home.notes_dir().as_path()));
     }
 
     #[test]

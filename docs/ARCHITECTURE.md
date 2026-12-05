@@ -38,7 +38,7 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | `sessions/<name>/` | a held session: `meta.json`, `state.json` (from the screen), `hook.json` (from its hooks), `exit`, `sock` |
 | `state/<agent>/<id>.json` | a session Relay doesn't hold, as its hooks tell it |
 | `mail/<key>/` | waiting messages; `delivered/` kept 7 days |
-| `notes/<sha256 of path>.json` | your notes on a file in the reader: draft, sent or resolved, each with the text it is on |
+| `notes/<project>-<hash>/<path>.json` | your notes on a file in the reader, by its path inside its checkout (every worktree of a repo shares them; outside git, `notes/<sha256 of path>.json`): draft, sent or resolved, each with the text it is on |
 | `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours). Strict |
 | `detect/*.yaml`, `plugins/` | your profile overrides; badge scripts (`gh-pr`) |
 | `drift/` | what Relay noticed a harness change in |
