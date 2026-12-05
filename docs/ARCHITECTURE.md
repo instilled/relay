@@ -82,11 +82,15 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   Read only: nothing is sent to the session. `space` or `esc` shuts it.
 - **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of the project's markdown
   files from `git ls-files`, changed and new first, found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
-  offsets, syntect for code) beside the list made small (the rail). A note is on blocks or a phrase
+  offsets, syntect for code) over the whole screen, under a header that keeps its context in sight:
+  project and path, what `git status` says of it (asked off the UI thread with the file's check)
+  and its age, the row it was opened from, who notes go to, and the headings the top line is
+  under. A note is on blocks or a phrase
   and keeps their text and some around it (`md::anchor`), so it is found again when the file
   changes (looked at every second), else shown as orphaned; notes live in `notes/`, never in the
-  file. `s` sends the drafts as one mail from `you` to the session picked, through the same
-  `mcp::deliver` as `send`; an agent answers with `resolve`.
+  file. `s` sends the drafts as one mail from `you` to the row it was opened from, or the one `t`
+  picks, through the same `mcp::deliver` as `send`; an agent answers with `resolve`. Where a
+  session wrote the file, the header says `by` it, and `plan` for a plan.
 - **What a session wrote** (`docs.rs`, `store/wrote.rs`). Claude's `PostToolUse` (Write, Edit,
   MultiEdit; the profile's `wrote`) has `rl hook` keep each markdown file it wrote. For a session
   whose hooks don't say (Codex, a held one), `git status` of its checkout, every 5s at most per
@@ -103,8 +107,8 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 - **Read while attached.** `keys.read` is watched in both attach loops and never reaches the
   session. A held one is let go of (`Ended::Read`; the holder keeps its screen) and attached
   again after; a native one is paused (`attach::native::Paused`): its pty kept, its output
-  drained and dropped. The list shows the picker over its project, then the reader, notes going
-  to it; `back` steps out, from the picker to the session. Taken again, what the program asked of
+  drained and dropped. The list shows the picker over its project, then the reader (full screen,
+  as from the list), notes going to it; `back` steps out, from the picker to the session. Taken again, what the program asked of
   the terminal (alt screen, modes, kitty keyboard; `AltScreen::again`) is asked again, and it is
   made a row shorter and given its size back 200 ms later: a size the same as before sends no
   SIGWINCH, and a bare SIGWINCH does not make every program draw in full.

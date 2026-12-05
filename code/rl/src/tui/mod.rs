@@ -194,6 +194,11 @@ impl App {
                 }
                 // The reader's file and notes, looked at for a change.
                 () = until(reader_at) => self.reader_look(),
+                Some(said) = self.reader_git.join_next(), if !self.reader_git.is_empty() => {
+                    if let Ok(g) = said {
+                        self.git_said(g);
+                    }
+                }
                 Some(peeked) = self.peeks.join_next(), if !self.peeks.is_empty() => {
                     woke = Some(("frame.peek", trace::now()));
                     if let Ok(p) = peeked {

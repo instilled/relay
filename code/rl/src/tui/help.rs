@@ -83,7 +83,7 @@ pub const KEYS: [Key; 30] = [
     key(Id::Pick, "ctrl+p", "to read a file"),
     key(Id::Open, "/open path", "to read by path"),
     key(Id::ReaderMove, "]/[ o /", "to jump (reader)"),
-    key(Id::ReaderNote, "v c s", "to note (reader)"),
+    key(Id::ReaderNote, "v c s t", "to note (reader)"),
     key(Id::Back, "esc", "to step back (reader)"),
     key(Id::Setup, "/setup", "to set up relay"),
     key(Id::Report, "/report", "to report drift"),

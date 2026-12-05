@@ -173,6 +173,15 @@ async fn an_unread_plan_wants_you_until_it_is_read_and_its_notes_say_how_they_st
     app.reload();
     assert!(row(&app).contains("▤ plan · updated"), "{}", row(&app));
     assert!(app.title().contains("1 needs you"), "wants you again: {}", app.title());
+    // Read, the header says it changed since the notes went.
+    ctrl(&mut app, ']');
+    let s = screen(&app, 120, 30);
+    assert!(
+        s[1].starts_with(" by fix the login (claude · idle) · plan · updated · notes → fix the login"),
+        "{}",
+        s.join("\n")
+    );
+    assert!(s[1].trim_end().ends_with("1 note"), "{}", s.join("\n"));
 }
 
 #[tokio::test]
@@ -267,6 +276,17 @@ async fn read_while_attached_opens_the_picker_and_back_steps_out_to_the_session(
         (r.path.clone(), r.target.as_deref()),
         (f.repo.join("PLAN.md"), Some(KEY))
     );
+    // Full screen, as from the list: who wrote it, that it is a plan, and
+    // the session under it as where notes go.
+    let s = screen(&app, 120, 30);
+    assert!(s[0].starts_with(" shop › PLAN.md "), "{}", s.join("\n"));
+    assert!(
+        s[1].starts_with(" by fix the login (claude · idle) · plan · notes → fix the login"),
+        "{}",
+        s.join("\n")
+    );
+    assert_eq!(s[2].trim(), "The plan");
+    assert!(s[29].trim_end().ends_with("esc back"), "{}", s.join("\n"));
     press(&mut app, KeyCode::Esc);
     assert!(app.reader.is_none() && app.picker.is_some(), "back to the picker");
     assert!(!app.back_to);

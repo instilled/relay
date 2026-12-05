@@ -241,6 +241,9 @@ pub struct App {
     pub picks: JoinSet<super::reader::pick::Found>,
     /// `/open`: the reader over the list, while it is open (`reader`).
     pub reader: Option<Box<super::reader::Reader>>,
+    /// What `git status` says of the reader's file, being asked off the UI
+    /// thread.
+    pub reader_git: JoinSet<(PathBuf, Option<super::reader::Git>)>,
     /// A session `read` paused under the picker and reader (`over`).
     pub over: Option<super::over::Over>,
     /// The picker over it is done: the terminal goes back to it next
@@ -306,6 +309,7 @@ impl App {
             picker: None,
             picks: JoinSet::new(),
             reader: None,
+            reader_git: JoinSet::new(),
             over: None,
             back_to: false,
             harnesses: sources::harness,

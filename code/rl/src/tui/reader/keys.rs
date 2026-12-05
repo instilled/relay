@@ -1,7 +1,7 @@
 //! `impl App` — what the keys, the mouse and a paste do in the reader.
 
 use super::view::{self, Row};
-use super::{Drag, Find, Focus, Input, Reader, Sel, WHEEL};
+use super::{Drag, Find, Input, Reader, Sel, Targets, WHEEL};
 use crate::store::notes;
 use crate::tui::app::{App, Arm};
 use crate::tui::keys::is_newline;
@@ -25,10 +25,12 @@ impl App {
             }
             return;
         }
-        let first = self.keys().into_iter().next();
         let Some(r) = self.reader.as_mut() else { return };
         if r.input.is_some() {
             return self.key_note(k);
+        }
+        if r.to.is_some() {
+            return self.key_targets(k);
         }
         if r.outline.is_some() {
             return self.key_outline(k);
@@ -36,21 +38,7 @@ impl App {
         if r.find.as_ref().is_some_and(|f| f.typing) {
             return self.key_find(k);
         }
-        if k.code == KeyCode::Tab || k.code == KeyCode::BackTab {
-            r.focus = match r.focus {
-                Focus::File => Focus::Rail,
-                Focus::Rail => Focus::File,
-            };
-            if r.focus == Focus::Rail && r.rail_sel.is_none() {
-                r.rail_sel = r.target.clone().or(first);
-                r.rail_follow.set(true);
-            }
-            return;
-        }
-        match r.focus {
-            Focus::Rail => self.key_rail(k),
-            Focus::File => self.key_file(k),
-        }
+        self.key_file(k)
     }
 
     fn key_file(&mut self, k: KeyEvent) {
@@ -116,47 +104,69 @@ impl App {
             KeyCode::Char('x') => self.delete_note(),
             KeyCode::Char('e') => self.edit_note(),
             KeyCode::Char('s') => self.send_notes(),
+            KeyCode::Char('t') => self.open_targets(),
             _ => {}
         }
     }
 
-    fn key_rail(&mut self, k: KeyEvent) {
-        let keys = self.keys();
+    /// `t`: the box to pick who the notes go to, its cursor on who they go
+    /// to now.
+    pub(super) fn open_targets(&mut self) {
+        let Some(r) = self.reader.as_mut() else { return };
+        r.to = Some(Targets::default());
+        let target = r.target.clone();
+        let at = self
+            .target_keys()
+            .iter()
+            .position(|k| Some(k) == target.as_ref())
+            .unwrap_or(0);
+        if let Some(t) = self.reader.as_mut().and_then(|r| r.to.as_mut()) {
+            t.at = at;
+        }
+    }
+
+    /// The sessions `t`'s box shows, by key, in its order.
+    fn target_keys(&self) -> Vec<String> {
+        self.target_rows(40).into_iter().filter_map(|(k, _)| k).collect()
+    }
+
+    fn key_targets(&mut self, k: KeyEvent) {
+        let keys = self.target_keys();
+        let n = keys.len();
+        let ctrl = k.modifiers == KeyModifiers::CONTROL;
         let back = self.config.keys.back.is(&k);
         let Some(r) = self.reader.as_mut() else { return };
         if back {
-            r.focus = Focus::File;
+            r.to = None;
             return;
         }
-        let at = r.rail_sel.as_ref().and_then(|s| keys.iter().position(|k| k == s));
+        let Some(t) = r.to.as_mut() else { return };
+        let step = |t: &mut Targets, by: isize| t.at = t.at.saturating_add_signed(by).min(n.saturating_sub(1));
         match k.code {
-            KeyCode::Char('j') | KeyCode::Down => {
-                r.rail_sel = keys
-                    .get(at.map_or(0, |a| (a + 1).min(keys.len().saturating_sub(1))))
-                    .cloned();
-                r.rail_follow.set(true);
+            KeyCode::Enter => {
+                let key = keys.get(t.at).cloned();
+                self.pick_target(key);
             }
-            KeyCode::Char('k') | KeyCode::Up => {
-                r.rail_sel = keys.get(at.map_or(0, |a| a.saturating_sub(1))).cloned();
-                r.rail_follow.set(true);
+            KeyCode::Down => step(t, 1),
+            KeyCode::Up => step(t, -1),
+            KeyCode::Char('j') if ctrl => step(t, 1),
+            KeyCode::Char('k') if ctrl => step(t, -1),
+            _ => {
+                if t.line.key(&k) == line::Act::Typing {
+                    t.at = 0;
+                }
             }
-            KeyCode::Enter => self.pick_target(),
-            KeyCode::Char('q') => self.reader_back(),
-            _ => {}
         }
     }
 
-    /// The rail's cursor the notes' target, where it is on a session.
-    fn pick_target(&mut self) {
-        let Some(key) = self.reader.as_ref().and_then(|r| r.rail_sel.clone()) else {
-            return;
+    /// `key` the notes' target, `t`'s box shut.
+    fn pick_target(&mut self, key: Option<String>) {
+        let Some(key) = key else {
+            return self.say("no session matches · esc cancels");
         };
-        let is_row = self.rows.iter().any(|r| r.key == key) && self.keys().contains(&key);
-        if !is_row {
-            return self.say("that is a project · pick a session under it");
-        }
         if let Some(r) = self.reader.as_mut() {
             r.target = Some(key);
+            r.to = None;
         }
         let name = self.target_name().unwrap_or_default();
         self.say(format!("notes go to {name} · s sends them"));
@@ -316,37 +326,22 @@ impl App {
     /// A click, a drag or the wheel in the reader.
     pub(in crate::tui) fn reader_mouse(&mut self, m: MouseEvent) {
         let Some(r) = self.reader.as_mut() else { return };
+        if r.to.is_some() {
+            return self.targets_mouse(m);
+        }
         let hit = r.hit.borrow().clone();
         let shift = m.modifiers.contains(KeyModifiers::SHIFT);
         match m.kind {
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = m.kind == MouseEventKind::ScrollDown;
-                if inside(hit.rail, m.column, m.row) {
-                    let most = self.keys().len().saturating_sub(hit.rail.height as usize);
-                    let Some(r) = self.reader.as_mut() else { return };
-                    let t = r.rail_top.get();
-                    r.rail_top
-                        .set(if down { (t + 1).min(most) } else { t.saturating_sub(1) });
-                } else if inside(hit.text, m.column, m.row) || inside(hit.bar, m.column, m.row) {
+                if inside(hit.body, m.column, m.row) || inside(hit.bar, m.column, m.row) {
                     r.scroll(if down { WHEEL as isize } else { -(WHEEL as isize) });
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if inside(hit.rail, m.column, m.row) {
-                    let i = r.rail_top.get() + (m.row - hit.rail.y) as usize;
-                    let Some(key) = hit.rail_keys.get(i).cloned() else {
-                        return;
-                    };
-                    // A second click on it makes it the target.
-                    if r.rail_sel.as_ref() == Some(&key) && r.focus == Focus::Rail {
-                        return self.pick_target();
-                    }
-                    r.rail_sel = Some(key);
-                    r.focus = Focus::Rail;
-                } else if inside(hit.bar, m.column, m.row) {
+                if inside(hit.bar, m.column, m.row) {
                     bar_down(r, &hit, (m.row - hit.bar.y) as usize);
                 } else if inside(hit.text, m.column, m.row) {
-                    r.focus = Focus::File;
                     let vrow = r.top + (m.row - hit.text.y) as usize;
                     let col = (m.column - hit.text.x) as usize;
                     match hit.rows.get(vrow) {
@@ -419,11 +414,46 @@ impl App {
         }
     }
 
-    /// A paste into the note being written, or what is looked for; whether
-    /// the reader took it.
+    /// The mouse while `t`'s box is open: the wheel moves its cursor, a
+    /// click on a session picks it, a click off the box shuts it.
+    fn targets_mouse(&mut self, m: MouseEvent) {
+        let n = self.target_keys().len();
+        let Some(t) = self.reader.as_mut().and_then(|r| r.to.as_mut()) else {
+            return;
+        };
+        let (area, keys) = t.hit.borrow().clone();
+        match m.kind {
+            MouseEventKind::ScrollDown => t.at = (t.at + 1).min(n.saturating_sub(1)),
+            MouseEventKind::ScrollUp => t.at = t.at.saturating_sub(1),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let boxed = Rect {
+                    x: area.x.saturating_sub(1),
+                    y: area.y.saturating_sub(2),
+                    width: area.width + 2,
+                    height: area.height + 3,
+                };
+                if inside(area, m.column, m.row) {
+                    if let Some(key) = keys.get((m.row - area.y) as usize).cloned().flatten() {
+                        self.pick_target(Some(key));
+                    }
+                } else if !inside(boxed, m.column, m.row)
+                    && let Some(r) = self.reader.as_mut()
+                {
+                    r.to = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A paste into the note being written, what is looked for, or `t`'s
+    /// filter; whether the reader took it.
     pub(in crate::tui) fn reader_paste(&mut self, s: &str) -> bool {
         let Some(r) = self.reader.as_mut() else { return false };
-        if let Some(i) = r.input.as_mut() {
+        if let Some(t) = r.to.as_mut() {
+            t.line.insert(&s.replace('\n', " "));
+            t.at = 0;
+        } else if let Some(i) = r.input.as_mut() {
             i.line.insert(s);
             show_input(r);
         } else if let Some(f) = r.find.as_mut().filter(|f| f.typing) {
