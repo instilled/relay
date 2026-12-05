@@ -43,6 +43,7 @@
 use crate::mcp::{self, Caller};
 use crate::store::mail;
 use crate::store::state::{self, HookState, Said};
+use crate::store::wrote;
 use jiff::Timestamp;
 use rl_core::Home;
 use rl_detect::Registry;
@@ -159,6 +160,9 @@ pub async fn hook(home: &Home, words: &Words) {
         let Some(word) = Word::of(hooks, &words.event, &payload, env) else {
             return Ok(());
         };
+        if let Some(file) = hooks.wrote(&words.event, &payload) {
+            record_wrote(home, &target, &hooks.agent, &word, &file, Timestamp::now())?;
+        }
         let path = match &target {
             Target::Held(path) => path.clone(),
             Target::Own => {
@@ -346,6 +350,30 @@ fn hear(
     s.transcript_path = word.transcript_path.or(s.transcript_path);
     s.at = now;
     Heard::Stands(s)
+}
+
+/// A markdown file the session wrote (`file`, as its tool named it: under
+/// the session's folder where it is not absolute), kept as the session's
+/// (`store::wrote`): a held one's in its folder, any other's by its id.
+/// Anything else it wrote is not kept.
+fn record_wrote(home: &Home, target: &Target, agent: &str, word: &Word, file: &str, now: Timestamp) -> io::Result<()> {
+    let path = word.cwd.join(file);
+    if !wrote::is_markdown(&path) {
+        return Ok(());
+    }
+    let to = match target {
+        Target::Held(hook) => hook.with_file_name(wrote::HELD),
+        Target::Own => wrote::path(home, agent, &word.session_id).ok_or_else(|| io::Error::other("bad id"))?,
+    };
+    wrote::record(
+        &to,
+        wrote::Wrote {
+            path,
+            at: now,
+            shown: false,
+            note: None,
+        },
+    )
 }
 
 /// A start in a process that held another session: that one is over.
@@ -543,6 +571,37 @@ mod tests {
         let idle = stands(hear(&codex, "Stop", word("s"), Some(late), None, now));
         let woken = stands(hear(&codex, "PostToolUse", word("s"), Some(idle), None, now));
         assert_eq!(woken.state, Said::Idle, "a tool done never wakes an idle turn");
+    }
+
+    #[test]
+    fn a_markdown_file_written_is_kept_as_the_sessions_and_nothing_else_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path());
+        let now = Timestamp::now();
+        let w = word("s1");
+        record_wrote(&home, &Target::Own, "claude", &w, "/w/docs/plan.md", now).unwrap();
+        record_wrote(&home, &Target::Own, "claude", &w, "notes/b.markdown", now).unwrap();
+        record_wrote(&home, &Target::Own, "claude", &w, "/w/src/main.rs", now).unwrap();
+        let got: Vec<PathBuf> = wrote::load(&wrote::path(&home, "claude", "s1").unwrap())
+            .into_iter()
+            .map(|w| w.path)
+            .collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.contains(&PathBuf::from("/w/docs/plan.md")));
+        assert!(got.contains(&PathBuf::from("/w/notes/b.markdown")), "under its folder");
+        // A held session's, in its folder.
+        let dir = home.session_dir("x");
+        std::fs::create_dir_all(&dir).unwrap();
+        record_wrote(
+            &home,
+            &Target::Held(dir.join(HOOK_FILE)),
+            "claude",
+            &w,
+            "/w/PLAN.md",
+            now,
+        )
+        .unwrap();
+        assert_eq!(wrote::load(&dir.join(wrote::HELD)).len(), 1);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use super::line;
 use super::live::Said;
 use crate::badges::{self, Badges};
 use crate::config::{Config, Grouping, ListPrefs};
+use crate::docs::Plans;
 use crate::git::{self, Checkouts};
 use crate::rows::{self, Context, Head, Line};
 use crate::setup;
@@ -158,6 +159,8 @@ enum Slot {
 pub struct App {
     pub home: Home,
     pub config: Config,
+    /// What makes a file a plan, from `config.reader.plans`.
+    pub plans: Plans,
     /// When `config.json` was last read or written here: one changed since
     /// (`rl mcp` carrying a row on) is read again (`heard_config`).
     config_at: Option<std::time::SystemTime>,
@@ -238,6 +241,11 @@ pub struct App {
     pub picks: JoinSet<super::reader::pick::Found>,
     /// `/open`: the reader over the list, while it is open (`reader`).
     pub reader: Option<Box<super::reader::Reader>>,
+    /// A session `read` paused under the picker and reader (`over`).
+    pub over: Option<super::over::Over>,
+    /// The picker over it is done: the terminal goes back to it next
+    /// (`main_loop`).
+    pub back_to: bool,
     /// What tells a session it has mail, by its harness's name: the notes
     /// the reader sends go through it (tests put a stand-in here).
     pub harnesses: fn(&str) -> Option<&'static dyn rl_detect::harness::Harness>,
@@ -257,9 +265,11 @@ impl App {
     pub fn new(home: Home) -> Result<App> {
         let config_at = config_at(&home);
         let config = Config::load(&home)?;
+        super::help::bind(&config.keys);
         let badges = Badges::new(home.plugins_dir(), badges::EVERY, badges::WAIT);
         let mut app = App {
             home,
+            plans: Plans::new(config.reader.plans.as_deref()),
             config,
             config_at,
             rows: Vec::new(),
@@ -296,6 +306,8 @@ impl App {
             picker: None,
             picks: JoinSet::new(),
             reader: None,
+            over: None,
+            back_to: false,
             harnesses: sources::harness,
             help: false,
             flash: None,
@@ -318,15 +330,15 @@ impl App {
         let _all = trace::span("reload");
         self.heard_config();
         self.read += 1;
-        let rows = read_rows(&self.home, &self.native);
+        let rows = read_rows(&self.home, &self.native, &self.plans);
         self.take_rows(rows);
     }
 
     /// What reading the rows again takes, for `read_rows` off the UI
     /// thread; `read_done` takes what it read.
-    pub fn to_read(&mut self) -> (u64, Home, Said) {
+    pub fn to_read(&mut self) -> (u64, Home, Said, Plans) {
         self.heard_config();
-        (self.read, self.home.clone(), self.native.clone())
+        (self.read, self.home.clone(), self.native.clone(), self.plans.clone())
     }
 
     /// The rows read off the UI thread for `to_read`'s `read`. Passed over
@@ -374,6 +386,8 @@ impl App {
         }
         self.config_at = at;
         if let Ok(c) = Config::load(&self.home) {
+            self.plans = Plans::new(c.reader.plans.as_deref());
+            super::help::bind(&c.keys);
             self.config = c;
         }
     }
@@ -663,13 +677,17 @@ impl App {
 /// Every row, from the session and hook files under `home` and the
 /// harnesses' rows `native` said: the costly part of a reload, which
 /// touches nothing of the list's, so it can be done off the UI thread.
-pub fn read_rows(home: &Home, native: &Said) -> Vec<Row> {
+pub fn read_rows(home: &Home, native: &Said, plans: &Plans) -> Vec<Row> {
     let files = trace::span("reload.files");
     let held = sessions::list(home);
     let hooked = state::list(home, Timestamp::now());
     drop(files);
-    let _made = trace::span("reload.rows");
-    sources::rows(&held, &hooked, &native.rows, &native.answered)
+    let made = trace::span("reload.rows");
+    let mut rows = sources::rows(&held, &hooked, &native.rows, &native.answered);
+    drop(made);
+    let _docs = trace::span("reload.docs");
+    crate::docs::read(home, &mut rows, plans);
+    rows
 }
 
 /// The programs on `PATH`: as kept, else as the scan under way says (waited

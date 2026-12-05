@@ -2,8 +2,10 @@
 //! of its project, in a box over the list, to open one in the reader
 //! without knowing its path. In a git checkout they are git's (tracked and
 //! untracked, `.gitignore` kept), what `git status` says changed or is new
-//! first; elsewhere the folder is walked a few levels down. Found off the
-//! list's thread, so a big repository never holds a key up.
+//! first; elsewhere the folder is walked a few levels down. The files the
+//! row's session wrote come before all of them, its plans first
+//! (`docs`). Found off the list's thread, so a big repository never holds a
+//! key up.
 
 use crate::md::width;
 use crate::rows::Names;
@@ -14,6 +16,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::cell::{Cell, RefCell};
@@ -42,6 +45,8 @@ pub struct Cand {
     pub rel: String,
     pub mark: Option<Mark>,
     pub at: Option<SystemTime>,
+    /// The row's session wrote it: a plan (`true`) or not.
+    pub wrote: Option<bool>,
 }
 
 fn markdown(p: &str) -> bool {
@@ -77,7 +82,12 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
         .into_iter()
         .map(|(rel, mark)| {
             let at = std::fs::metadata(dir.join(&rel)).and_then(|m| m.modified()).ok();
-            Cand { rel, mark, at }
+            Cand {
+                rel,
+                mark,
+                at,
+                wrote: None,
+            }
         })
         .collect();
     order(&mut cands);
@@ -90,6 +100,35 @@ pub fn order(cands: &mut [Cand]) {
         let rank = |c: &Cand| c.mark.map_or(2, |m| m as u8);
         rank(a).cmp(&rank(b)).then(b.at.cmp(&a.at)).then(a.rel.cmp(&b.rel))
     });
+}
+
+/// `first` (files a session wrote, absolute, plans first, each with whether
+/// it is a plan) before the rest of `cands` (found under `dir`), marked so,
+/// in their order; one not among them (outside `dir`, or ignored by git)
+/// is added, by its path from `dir` where it is under it, else whole.
+pub fn put_first(cands: &mut Vec<Cand>, first: &[(PathBuf, bool)], dir: &Path) {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut front = Vec::new();
+    for (path, plan) in first {
+        let rel = path
+            .strip_prefix(&dir)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+        let mut c = match cands.iter().position(|c| c.rel == rel) {
+            Some(i) => cands.remove(i),
+            None if front.iter().any(|c: &Cand| c.rel == rel) => continue,
+            None => Cand {
+                at: std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+                rel,
+                mark: None,
+                wrote: None,
+            },
+        };
+        c.wrote = Some(*plan);
+        front.push(c);
+    }
+    front.append(cands);
+    *cands = front;
 }
 
 /// git's markdown files under `dir` (a folder of the checkout at `root`),
@@ -204,6 +243,8 @@ pub struct Picker {
     pub at: usize,
     /// The session the reader's notes go to.
     pub target: Option<String>,
+    /// What that session wrote, to put first (`put_first`).
+    pub first: Vec<(PathBuf, bool)>,
     pub top: Cell<usize>,
     /// Where its rows were drawn, for the mouse: their area, and which of
     /// the shown files each row is.
@@ -232,16 +273,36 @@ impl Picker {
 /// What a search for files came to: the folder, and the files.
 pub type Found = (PathBuf, Vec<Cand>);
 
+/// What a row's session wrote, plans first, for the picker to put first.
+pub fn written(r: &crate::sources::Row) -> Vec<(PathBuf, bool)> {
+    r.docs
+        .iter()
+        .flat_map(|d| &d.files)
+        .map(|f| (f.path.clone(), f.plan))
+        .collect()
+}
+
 impl App {
     /// `ctrl+p`, or `/open` alone: the picker over the project of the row
     /// under the cursor, its files asked for off the list's thread.
     pub(in crate::tui) fn open_picker(&mut self) {
         let folder = self.line_folder();
-        let name = Names::new(&self.config.list.names).workspace(&folder);
-        let target = match self.selected() {
-            Some(crate::rows::Line::Session(r)) => Some(r.key.clone()),
-            _ => None,
+        let (target, first) = match self.selected() {
+            Some(crate::rows::Line::Session(r)) => (Some(r.key.clone()), written(r)),
+            _ => (None, Vec::new()),
         };
+        self.open_picker_in(folder, target, first);
+    }
+
+    /// The picker over `folder`, its notes going to the row `target`, the
+    /// files `first` before the rest.
+    pub(in crate::tui) fn open_picker_in(
+        &mut self,
+        folder: PathBuf,
+        target: Option<String>,
+        first: Vec<(PathBuf, bool)>,
+    ) {
+        let name = Names::new(&self.config.list.names).workspace(&folder);
         self.peek = None;
         self.help = false;
         self.picker = Some(Picker {
@@ -251,6 +312,7 @@ impl App {
             line: line::Line::default(),
             at: 0,
             target,
+            first,
             top: Cell::new(0),
             hit: RefCell::default(),
         });
@@ -263,6 +325,8 @@ impl App {
     /// Files found: the picker's, where it is still open on that folder.
     pub(in crate::tui) fn picked(&mut self, (folder, cands): Found) {
         if let Some(p) = self.picker.as_mut().filter(|p| p.folder == folder) {
+            let mut cands = cands;
+            put_first(&mut cands, &p.first, &folder);
             p.cands = Some(cands);
             p.at = 0;
         }
@@ -292,10 +356,13 @@ impl App {
     /// A key while the picker is open: typing filters, the arrows (and
     /// `ctrl+j`/`ctrl+k`) move, `enter` opens, `esc` goes back.
     pub(in crate::tui) fn picker_key(&mut self, k: KeyEvent) {
+        let back = self.config.keys.back;
         let Some(p) = self.picker.as_mut() else { return };
         let ctrl = k.modifiers == KeyModifiers::CONTROL;
+        if back.is(&k) {
+            return self.picker_back();
+        }
         match k.code {
-            KeyCode::Esc => self.picker = None,
             KeyCode::Enter => {
                 let at = p.at;
                 self.pick_open(at);
@@ -371,10 +438,12 @@ impl App {
                 let now = Timestamp::now();
                 for (at, &i) in shown.iter().enumerate().skip(top).take(rows_h) {
                     let cand = &c[i];
-                    let mark = match cand.mark {
-                        Some(Mark::Changed) => Span::styled(" ● changed ", theme::needs()),
-                        Some(Mark::New) => Span::styled(" ● new     ", theme::accent()),
-                        None => Span::raw("           "),
+                    let mark = match (cand.wrote, cand.mark) {
+                        (Some(true), _) => Span::styled(" ▤ plan    ", Style::default().fg(theme::ROSE)),
+                        (Some(false), _) => Span::styled(" ▤ wrote   ", theme::accent()),
+                        (_, Some(Mark::Changed)) => Span::styled(" ● changed ", theme::needs()),
+                        (_, Some(Mark::New)) => Span::styled(" ● new     ", theme::accent()),
+                        (_, None) => Span::raw("           "),
                     };
                     let age = cand
                         .at
@@ -495,6 +564,39 @@ mod tests {
             c.iter().map(|c| c.rel.as_str()).collect::<Vec<_>>(),
             ["top.md", "a/b/c/d/deep.md"]
         );
+    }
+
+    #[test]
+    fn what_the_session_wrote_comes_first_plans_first_and_one_outside_is_added() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let c = |rel: &str| Cand {
+            rel: rel.into(),
+            mark: None,
+            at: None,
+            wrote: None,
+        };
+        let mut cands = vec![c("a.md"), c("docs/PLAN.md"), c("notes.md")];
+        let first = vec![
+            (dir.join("docs/PLAN.md"), true),
+            (PathBuf::from("/elsewhere/x.md"), false),
+            (dir.join("notes.md"), false),
+        ];
+        put_first(&mut cands, &first, &dir);
+        let got: Vec<(&str, Option<bool>)> = cands.iter().map(|c| (c.rel.as_str(), c.wrote)).collect();
+        assert_eq!(
+            got,
+            [
+                ("docs/PLAN.md", Some(true)),
+                ("/elsewhere/x.md", Some(false)),
+                ("notes.md", Some(false)),
+                ("a.md", None)
+            ]
+        );
+        // One outside the project is opened by its whole path: joining an
+        // absolute path keeps it (`pick_open`).
+        let outside = Path::new(&cands[1].rel);
+        assert_eq!(dir.join(outside), outside);
     }
 
     #[test]

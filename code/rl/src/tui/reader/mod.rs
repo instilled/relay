@@ -510,6 +510,7 @@ impl App {
                 self.peek = None;
                 self.help = false;
                 self.reader = Some(Box::new(r));
+                self.read_now();
             }
             Err(why) => self.say(why),
         }
@@ -525,11 +526,44 @@ impl App {
         self.reader.as_ref().map(|r| r.looked + POLL)
     }
 
-    /// The reader's file and notes looked at for a change.
+    /// The reader's file and notes looked at for a change: a file that
+    /// changed while it is open is read as it stands now.
     pub fn reader_look(&mut self) {
         let home = self.home.clone();
-        if let Some(r) = self.reader.as_mut() {
-            r.look(&home);
+        if let Some(r) = self.reader.as_mut()
+            && r.look(&home)
+        {
+            self.read_now();
+        }
+    }
+
+    /// The reader's file, as it stands, kept as read (`store::wrote`): a
+    /// plan stops wanting you. The list's tags read so at its next read.
+    fn read_now(&mut self) {
+        let Some(path) = self.reader.as_ref().map(|r| r.path.clone()) else {
+            return;
+        };
+        if let Err(e) = crate::store::wrote::mark_read(&self.home, &path) {
+            self.say(format!("not kept as read: {e}"));
+        }
+        // What the rows say of it, at once.
+        let reads = crate::store::wrote::reads(&self.home);
+        let home = self.home.clone();
+        let mut changed = false;
+        for r in &mut self.rows {
+            if let Some(d) = r.docs.as_mut()
+                && d.open == path
+                && let crate::docs::Tag::Plan(_) = d.tag
+            {
+                let notes = notes::load(&home, &path).unwrap_or_default();
+                let state =
+                    crate::docs::plan_state(crate::store::wrote::changed(&path), reads.get(&path).copied(), &notes);
+                d.tag = crate::docs::Tag::Plan(state);
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild();
         }
     }
 
@@ -562,10 +596,12 @@ impl App {
             let all: mcp::Harnesses = Box::new(harnesses);
             match mcp::deliver(&home, &all, to, mcp::FROM_LIST, "relay", &text) {
                 Ok(said) => {
+                    let now = jiff::Timestamp::now();
                     let kept = notes::change(&home, &doc, |ns| {
                         for n in ns.iter_mut().filter(|n| ids.contains(&n.id)) {
                             n.state = State::Sent;
                             n.sent_to = Some(address.clone());
+                            n.sent_at = Some(now);
                         }
                     });
                     let rest = said.strip_prefix(&format!("sent to {address}")).unwrap_or("");

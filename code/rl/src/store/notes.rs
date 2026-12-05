@@ -37,6 +37,9 @@ pub struct Note {
     /// The session it was sent to, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_to: Option<String>,
+    /// When it was sent: a file changed since wants reading again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
     /// Who replied: the harness of the session that resolved it.
@@ -58,6 +61,7 @@ impl Note {
             text,
             created: Timestamp::now(),
             sent_to: None,
+            sent_at: None,
             reply: None,
             by: None,
         }

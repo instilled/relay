@@ -50,7 +50,11 @@ sessions:
         by: notification_type
         permission_prompt: { state: needs, waiting_for: "permission prompt" }
         idle_prompt: idle
-      PostToolUse: carries-on
+      # A tool done. One that wrote a file says where: a markdown file
+      # written so is shown on the session's row (its plans too).
+      PostToolUse:
+        state: carries-on
+        wrote: { tools: [Write, Edit, MultiEdit], path: tool_input.file_path }
       Stop: idle
       SessionEnd: ended
   # What a hook cannot say: whether a session is in Claude's background, its
