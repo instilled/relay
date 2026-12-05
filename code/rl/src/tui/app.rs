@@ -238,6 +238,9 @@ pub struct App {
     pub picks: JoinSet<super::reader::pick::Found>,
     /// `/open`: the reader over the list, while it is open (`reader`).
     pub reader: Option<Box<super::reader::Reader>>,
+    /// What `git status` says of the reader's file, being asked off the UI
+    /// thread.
+    pub reader_git: JoinSet<(PathBuf, Option<super::reader::Git>)>,
     /// What tells a session it has mail, by its harness's name: the notes
     /// the reader sends go through it (tests put a stand-in here).
     pub harnesses: fn(&str) -> Option<&'static dyn rl_detect::harness::Harness>,
@@ -296,6 +299,7 @@ impl App {
             picker: None,
             picks: JoinSet::new(),
             reader: None,
+            reader_git: JoinSet::new(),
             harnesses: sources::harness,
             help: false,
             flash: None,

@@ -1,6 +1,6 @@
-//! What the reader's pane and rail show, as plain data: the pane's rows
-//! (the document's lines with the notes under the blocks they are on), the
-//! scrollbar's thumb and marks, and the rail's rows. Pure, so the mouse and
+//! What the reader shows, as plain data: the pane's rows (the document's
+//! lines with the notes under the blocks they are on), the scrollbar's
+//! thumb and marks, and the rows of `t`'s box. Pure, so the mouse and
 //! the keys find what was drawn without drawing it.
 
 use crate::md::anchor::Anchor;
@@ -167,15 +167,20 @@ pub fn mark_of(len: usize, h: usize, at: usize) -> usize {
     (at * h / len).min(h - 1)
 }
 
-/// The rail: the list's lines, made small — a project as one quiet line, a
-/// session as its glyph in its state's colour and its name, `▸` before the
-/// one notes go to (`target`). Each with its key, for the mouse.
-pub fn rail(lines: &[ListLine], names: &Names, w: usize, target: Option<&str>) -> Vec<(String, Line<'static>)> {
+/// The rows of `t`'s box: the list's lines, made small — a project as one
+/// quiet line, a session as its glyph in its state's colour and its name,
+/// `▸` before the one notes go to (`target`). A session with its key.
+pub fn targets(
+    lines: &[ListLine],
+    names: &Names,
+    w: usize,
+    target: Option<&str>,
+) -> Vec<(Option<String>, Line<'static>)> {
     lines
         .iter()
         .map(|l| match l {
             ListLine::Group(h) => (
-                h.key.clone(),
+                None,
                 Line::from(Span::styled(fit(&h.name, w).trim_end().to_string(), theme::dim())),
             ),
             ListLine::Session(r) => {
@@ -189,7 +194,7 @@ pub fn rail(lines: &[ListLine], names: &Names, w: usize, target: Option<&str>) -
                 };
                 let name = fit(names.title(r), w.saturating_sub(3)).trim_end().to_string();
                 (
-                    r.key.clone(),
+                    Some(r.key.clone()),
                     Line::from(vec![
                         Span::styled(mark, theme::accent()),
                         Span::styled(icon.to_string(), style),

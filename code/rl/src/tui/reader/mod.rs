@@ -1,7 +1,10 @@
-//! `/open <file>`: a markdown file in a reader over the list, with the list
-//! made small in a rail at its left. You pick out blocks (`v`, or a click)
-//! or a phrase (a drag), write a note on them (`c`), and send the drafts to
-//! a session as one mail (`s`), delivered as `rl mcp`'s `send` delivers.
+//! `/open <file>`: a markdown file in a reader over the whole screen, its
+//! context always in sight above it: the project and path, what git says
+//! of it and its age, where it was opened from and who its notes go to, and
+//! the headings the top line is under. You pick out blocks (`v`, or a
+//! click) or a phrase (a drag), write a note on them (`c`), and send the
+//! drafts to a session as one mail (`s`: to the row it was opened from, or
+//! the one `t` picks), delivered as `rl mcp`'s `send` delivers.
 //! The notes are kept outside the file (`store::notes`) and found again by
 //! their text when the file changes (`md::anchor`); an agent says one is
 //! done with `rl mcp`'s `resolve`, and the reader shows its reply.
@@ -32,9 +35,8 @@ use view::Row;
 
 /// How often the file and its notes are looked at for a change.
 pub const POLL: Duration = Duration::from_secs(1);
-/// The rail's width, and the narrowest terminal it is shown on.
-pub const RAIL_W: u16 = 18;
-pub const RAIL_FROM: u16 = 70;
+/// The shortest terminal the header's third line (the headings) is shown on.
+pub const CRUMBS_FROM: u16 = 12;
 /// Rows a notch of the wheel scrolls the file.
 pub const WHEEL: usize = 3;
 
@@ -55,10 +57,49 @@ pub fn open_link(url: &str) -> Result<(), String> {
         .map_err(|e| format!("{bin}: {e}"))
 }
 
+/// What `git status` says of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    File,
-    Rail,
+pub enum Git {
+    Changed,
+    New,
+    Committed,
+}
+
+/// What `git status` says of the file at `path`; none outside a checkout,
+/// or where git ignores it.
+pub fn git_state(path: &Path) -> Option<Git> {
+    let dir = path.parent()?;
+    let name = path.file_name()?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain", "-z", "--ignored", "--"])
+        .arg(name)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    match out.stdout.get(..2) {
+        None => Some(Git::Committed),
+        Some(b"??") => Some(Git::New),
+        Some(b"!!") => None,
+        Some(_) => Some(Git::Changed),
+    }
+}
+
+/// `t`: the list's sessions in a box over the reader, to pick who the notes
+/// go to. Typing filters; the cursor is among the sessions shown.
+#[derive(Default)]
+pub struct Targets {
+    pub line: line::Line,
+    pub at: usize,
+    pub top: Cell<usize>,
+    /// Where its rows were drawn, for the mouse: their area, and the key of
+    /// the session on each (none on a project's line).
+    pub hit: RefCell<(ratatui::layout::Rect, Vec<Option<String>>)>,
 }
 
 /// What is picked out: blocks from where it began (`anchor`) to the block
@@ -133,9 +174,8 @@ pub struct Shown {
 /// Where things were drawn, for the mouse.
 #[derive(Debug, Default, Clone)]
 pub struct Hit {
-    pub rail: ratatui::layout::Rect,
-    /// The rail's rows' keys, from its first shown.
-    pub rail_keys: Vec<String>,
+    /// Under the header, to the scrollbar: where the wheel scrolls.
+    pub body: ratatui::layout::Rect,
     /// The text: its first column and row, and how many of each.
     pub text: ratatui::layout::Rect,
     /// The scrollbar's column, its rows the text's.
@@ -150,6 +190,10 @@ pub struct Reader {
     /// The file as the header says it: under the folder it was opened from,
     /// else from home.
     pub shown_path: String,
+    /// What the list calls that folder, where the file is under it.
+    pub project: Option<String>,
+    /// What `git status` says of it, as last asked (off the list's thread).
+    pub git: Option<Git>,
     pub src: String,
     stamp: Option<SystemTime>,
     notes_stamp: Option<SystemTime>,
@@ -160,14 +204,12 @@ pub struct Reader {
     pub height: Cell<usize>,
     /// The pane's first row shown.
     pub top: usize,
-    pub focus: Focus,
+    /// The row it was opened from, by key.
+    pub from: Option<String>,
     /// The row notes go to, by key.
     pub target: Option<String>,
-    /// The rail's cursor, by key, and its first row shown.
-    pub rail_sel: Option<String>,
-    pub rail_top: Cell<usize>,
-    /// The rail's cursor moved by a key: the next draw keeps it in sight.
-    pub rail_follow: Cell<bool>,
+    /// `t`'s box, while it is open.
+    pub to: Option<Targets>,
     pub sel: Option<Sel>,
     pub input: Option<Input>,
     pub find: Option<Find>,
@@ -196,16 +238,16 @@ impl Reader {
             src: String::from_utf8_lossy(&bytes).into_owned(),
             path,
             shown_path,
+            project: None,
+            git: None,
             notes,
             shown: RefCell::new(None),
             width: Cell::new(80),
             height: Cell::new(24),
             top: 0,
-            focus: Focus::File,
-            rail_sel: target.clone(),
+            from: target.clone(),
             target,
-            rail_top: Cell::new(0),
-            rail_follow: Cell::new(true),
+            to: None,
             sel: None,
             input: None,
             find: None,
@@ -380,6 +422,33 @@ impl Reader {
         })
     }
 
+    /// When the file last changed, as last looked at.
+    pub fn changed_at(&self) -> Option<SystemTime> {
+        self.stamp
+    }
+
+    /// The headings the pane's top line is under, outermost first; none
+    /// before the first heading.
+    pub fn crumbs(&self) -> Vec<String> {
+        let rows = self.rows();
+        let s = self.shown();
+        let Some(line) = rows.iter().skip(self.top).find_map(|r| match r {
+            Row::Doc(i) => Some(*i),
+            _ => None,
+        }) else {
+            return Vec::new();
+        };
+        let Some(b) = s.doc.lines[..=line].iter().rev().find_map(|l| l.block) else {
+            return Vec::new();
+        };
+        let mut path: Vec<(u8, String)> = Vec::new();
+        for h in s.doc.headings.iter().take_while(|h| h.block <= b) {
+            path.retain(|(level, _)| *level < h.level);
+            path.push((h.level, h.text.clone()));
+        }
+        path.into_iter().map(|(_, t)| t).collect()
+    }
+
     /// How many notes are drafts, waiting to be sent.
     pub fn drafts(&self) -> usize {
         self.notes.iter().filter(|n| n.state == State::Draft).count()
@@ -506,12 +575,48 @@ impl App {
     pub(super) fn open_file(&mut self, path: PathBuf, base: &Path, target: Option<String>) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         match Reader::open(&self.home, path.clone(), shown_path(&path, base), target) {
-            Ok(r) => {
+            Ok(mut r) => {
+                let real = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+                if path.starts_with(&real) {
+                    r.project = Some(Names::new(&self.config.list.names).workspace(base));
+                }
                 self.peek = None;
                 self.help = false;
                 self.reader = Some(Box::new(r));
+                self.ask_git();
             }
             Err(why) => self.say(why),
+        }
+    }
+
+    /// What `git status` says of the reader's file, asked off the list's
+    /// thread; not again while an answer is still to come.
+    fn ask_git(&mut self) {
+        let Some(path) = self.reader.as_ref().map(|r| r.path.clone()) else {
+            return;
+        };
+        if self.reader_git.is_empty() {
+            self.reader_git.spawn_blocking(move || {
+                let g = git_state(&path);
+                (path, g)
+            });
+        }
+    }
+
+    /// What git said of a file: the reader's, where it is still open on it.
+    pub(in crate::tui) fn git_said(&mut self, (path, g): (PathBuf, Option<Git>)) {
+        if let Some(r) = self.reader.as_mut().filter(|r| r.path == path) {
+            r.git = g;
+        }
+    }
+
+    /// Waits for what git says of the reader's file, and takes it.
+    #[cfg(test)]
+    pub async fn git_wait(&mut self) {
+        while let Some(r) = self.reader_git.join_next().await {
+            if let Ok(g) = r {
+                self.git_said(g);
+            }
         }
     }
 
@@ -531,6 +636,7 @@ impl App {
         if let Some(r) = self.reader.as_mut() {
             r.look(&home);
         }
+        self.ask_git();
     }
 
     /// What notes go to, as the reader's header says it.
@@ -538,6 +644,15 @@ impl App {
         let key = self.reader.as_ref()?.target.as_ref()?;
         let r = self.rows.iter().find(|r| &r.key == key)?;
         Some(Names::new(&self.config.list.names).title(r).to_string())
+    }
+
+    /// The row the reader was opened from, as the header says it: its name,
+    /// its harness and how it stands.
+    pub fn from_words(&self) -> Option<(String, String)> {
+        let key = self.reader.as_ref()?.from.as_ref()?;
+        let r = self.rows.iter().find(|r| &r.key == key)?;
+        let name = Names::new(&self.config.list.names).title(r).to_string();
+        Some((name, format!("({} · {})", r.harness, r.words)))
     }
 
     /// `s`: every draft on the file sent to the target as one mail, on a
@@ -549,7 +664,8 @@ impl App {
             return self.say("no drafts to send · v or a click picks a block, c writes a note");
         }
         let Some(row) = r.target.as_ref().and_then(|k| self.rows.iter().find(|x| &x.key == k)) else {
-            return self.say("send the notes to whom? · tab to the rail, pick a session, enter");
+            self.open_targets();
+            return self.say("send the notes to whom? · pick a session, then s");
         };
         let address = Names::new(&self.config.list.names).title(row).to_string();
         let to = Recipient::of_row(&self.home, &self.rows, row, &address);

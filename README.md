@@ -135,7 +135,7 @@ its own (`rl-session`), so closing the terminal or the laptop costs nothing.
 doing (Claude's `claude logs`, a Codex thread's last turns, a held session's screen) and follows the
 cursor as you move; nothing is sent to it. `space` or `esc` shuts it.
 
-`/open docs/plan.md` reads a markdown file beside the list; `c` notes a block, `s` mails the notes to a session.
+`/open docs/plan.md` reads a markdown file full screen; `c` notes a block, `s` mails the notes to a session (`t` picks which).
 
 Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return) to
 `~/.relay/trace.log`.
