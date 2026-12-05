@@ -474,7 +474,8 @@ fn show_input(r: &mut Reader) {
 /// row), the blocks whole.
 fn phrase_sel(r: &Reader, from: (usize, usize), to: (usize, usize)) -> Sel {
     let s = r.shown();
-    let whole = !s.doc.blocks[from.0].phrases() || !s.doc.blocks[to.0].phrases();
+    let phrases = |b: usize| s.doc.blocks.get(b).is_some_and(|x| x.phrases());
+    let whole = !phrases(from.0) || !phrases(to.0);
     if whole || from == to {
         return Sel {
             anchor: from.0,

@@ -407,6 +407,11 @@ impl Reader {
             None => {
                 let q = {
                     let s = self.shown();
+                    // The file changed under the box and the blocks it was on
+                    // are gone.
+                    if input.at.last >= s.doc.blocks.len() {
+                        return Err("the file changed under the note · pick its text again".into());
+                    }
                     anchor::capture(&self.src, &s.doc, input.at)
                 };
                 let n = Note::draft(notes::new_id(home), q, text);
