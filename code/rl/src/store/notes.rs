@@ -1,7 +1,8 @@
 //! Your notes on a document opened in the reader: by its project and its
 //! path inside the checkout (`file_of`), kept outside the document so it
 //! is never touched. A note is a draft until it is sent to a session as
-//! mail, and resolved once an agent says it is done with it (`rl mcp`'s `resolve`), with what it replied.
+//! mail, and resolved once an agent says it is done with it (`rl mcp`'s
+//! `resolve`), with what it replied.
 
 use crate::md::anchor::Quote;
 use jiff::Timestamp;
