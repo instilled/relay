@@ -38,6 +38,7 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | `sessions/<name>/` | a held session: `meta.json`, `state.json` (from the screen), `hook.json` (from its hooks), `exit`, `sock` |
 | `state/<agent>/<id>.json` | a session Relay doesn't hold, as its hooks tell it |
 | `mail/<key>/` | waiting messages; `delivered/` kept 7 days |
+| `notes/<sha256 of path>.json` | your notes on a file in the reader: draft, sent or resolved, each with the text it is on |
 | `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours). Strict |
 | `detect/*.yaml`, `plugins/` | your profile overrides; badge scripts (`gh-pr`) |
 | `drift/` | what Relay noticed a harness change in |
@@ -76,6 +77,12 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   blocking thread once the cursor has rested on a row (150 ms), again every 1.5 s while it stays;
   an answer for a row the cursor has left is dropped, so a slow harness never holds up a key.
   Read only: nothing is sent to the session. `space` or `esc` shuts it.
+- **Reader** (`tui/reader/`). `/open <file>` draws a markdown file (`md`: pulldown-cmark with source
+  offsets, syntect for code) beside the list made small (the rail). A note is on blocks or a phrase
+  and keeps their text and some around it (`md::anchor`), so it is found again when the file
+  changes (looked at every second), else shown as orphaned; notes live in `notes/`, never in the
+  file. `s` sends the drafts as one mail from `you` to the session picked, through the same
+  `mcp::deliver` as `send`; an agent answers with `resolve`.
 
 ## Harnesses
 
@@ -140,10 +147,11 @@ over (name, pin, colour, place, mail) and hides the old one (`ListPrefs::carry`)
 
 ## Mail and MCP
 
-`rl mcp` is hand-written JSON-RPC 2.0 on stdio with three tools: `who`, `send(to, text)`, `inbox`.
+`rl mcp` is hand-written JSON-RPC 2.0 on stdio with five tools: `who`, `send(to, text)`, `inbox`,
+and for the reader's notes `notes(path)` (a file's sent, unresolved ones) and `resolve(id, reply?)`.
 The caller is `RL_SESSION` under a held session, else the harness's answer (`Harness::caller`), else
 the `from` / `as` it passes. `send` writes a file under `mail/<key>/`, then asks the recipient's
-harness to `notify` and says what came of it. `inbox` claims files by rename and moves them to
+harness to `notify` and says what came of it (`mcp::deliver`, which the reader's `s` uses too). `inbox` claims files by rename and moves them to
 `delivered/` once the reply is written: delivery is at least once. A busy Claude hears of mail
 through its hooks (`UserPromptSubmit`, `Stop`), the only output `rl hook` writes.
 

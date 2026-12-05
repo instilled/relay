@@ -19,6 +19,10 @@ pub const BAD: Color = Color::Rgb(0xD9, 0x4A, 0x48); // red
 pub const LIVE: Color = Color::Rgb(0x37, 0x8A, 0xDD); // blue
 /// Drifted out of touch: a stale run.
 pub const STALE: Color = Color::Rgb(0x7F, 0x77, 0xDD); // purple
+/// Done with: a note an agent resolved.
+pub const MINT: Color = Color::Rgb(0x4F, 0xC2, 0x9A); // mint
+/// Behind a phrase a note is on.
+pub const MARKED: Color = Color::Rgb(0x4A, 0x3F, 0x1C); // dark amber
 
 /// A workspace name and other things worth the eye: bright on both themes.
 pub fn name() -> Style {

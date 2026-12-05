@@ -231,6 +231,11 @@ pub struct App {
     pub hit: RefCell<ListHit>,
     /// How tall the list was, for paging.
     pub list_h: Cell<u16>,
+    /// `/open`: the reader over the list, while it is open (`reader`).
+    pub reader: Option<Box<super::reader::Reader>>,
+    /// What tells a session it has mail, by its harness's name: the notes
+    /// the reader sends go through it (tests put a stand-in here).
+    pub harnesses: fn(&str) -> Option<&'static dyn rl_detect::harness::Harness>,
     /// Whether the keys stand as a grid in the footer's place (`^h`).
     pub help: bool,
     pub flash: Option<(String, Instant)>,
@@ -283,6 +288,8 @@ impl App {
             scroll: Cell::new(0),
             hit: RefCell::default(),
             list_h: Cell::new(0),
+            reader: None,
+            harnesses: sources::harness,
             help: false,
             flash: None,
             arm: None,

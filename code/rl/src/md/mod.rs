@@ -629,7 +629,8 @@ impl P<'_> {
         }
         let in_list = self.ctx.iter().any(|c| matches!(c, Ctx::List(_))).then_some(self.lists);
         let follows_row = row.is_some_and(|(_, n)| n > 0);
-        let gap = !self.out.parts.is_empty() && !(in_list.is_some() && in_list == self.in_list) && !follows_row;
+        let same_list = in_list.is_some() && in_list == self.in_list;
+        let gap = !(self.out.parts.is_empty() || same_list || follows_row);
         self.in_list = in_list;
         self.out.parts.push(Part {
             kind,

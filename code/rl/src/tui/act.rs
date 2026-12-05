@@ -332,6 +332,12 @@ impl App {
             self.native.rows.retain(|r| sources::key_of(r) != key);
         }
         self.reload();
+        // Notes sent meanwhile are marked so in their file: the reader shows
+        // them so at once.
+        let home = self.home.clone();
+        if let Some(r) = self.reader.as_mut() {
+            r.notes_again(&home);
+        }
         if let Some(c) = d.setup {
             self.checked(c);
         }
@@ -356,7 +362,7 @@ impl App {
             }
         }
         if let Some(hand) = d.hand {
-            if matches!(self.mode, Mode::List) {
+            if matches!(self.mode, Mode::List) && self.reader.is_none() {
                 self.hand = Some(hand);
             } else {
                 self.say(format!("{} carries on · enter on it attaches", hand.title));

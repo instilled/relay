@@ -366,6 +366,9 @@ fn headline_spans(title: &str) -> Vec<Span<'static>> {
 
 impl App {
     pub fn draw(&self, f: &mut Frame) {
+        if self.reader.is_some() {
+            return self.draw_reader(f);
+        }
         let foot = self.foot_lines(f.area().width);
         let a = areas(f.area(), self.line_h(), foot.len() as u16);
         let lines = self.lines();
