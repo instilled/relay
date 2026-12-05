@@ -187,14 +187,27 @@ impl App {
         ends(spans, right, w)
     }
 
-    /// The header's second line: the row the reader was opened from, who
-    /// the notes go to, and how many there are.
+    /// The header's second line: the session that wrote the file (else the
+    /// row the reader was opened from), whether it is a plan, who the notes
+    /// go to, and how many there are.
     fn reader_who(&self, r: &Reader, w: usize) -> Line<'static> {
         let mut from = Vec::new();
-        if let Some((name, how)) = self.from_words() {
-            from.push(Span::styled("from ", theme::dim()));
+        let by = self.by_words();
+        let who = match &by {
+            Some((name, how, _)) => Some(("by ", name.clone(), how.clone())),
+            None => self.from_words().map(|(name, how)| ("from ", name, how)),
+        };
+        if let Some((word, name, how)) = who {
+            from.push(Span::styled(word, theme::dim()));
             from.push(Span::styled(name, theme::name()));
             from.push(Span::styled(format!(" {how} · "), theme::dim()));
+        }
+        if by.is_some_and(|(_, _, plan)| plan) {
+            from.push(Span::styled("plan", Style::default().fg(theme::ROSE)));
+            if let Some(words) = self.plan_words() {
+                from.push(Span::styled(format!(" · {words}"), theme::dim()));
+            }
+            from.push(Span::styled(" · ", theme::dim()));
         }
         let mut to = vec![Span::styled("notes → ", theme::dim())];
         match self.target_name() {
@@ -221,6 +234,7 @@ impl App {
         left.extend(to);
         ends(left, right, w)
     }
+
     /// The pane's rows from `top`, `h` of them.
     fn pane_lines(&self, r: &Reader, rows: &[Row], top: usize, h: usize) -> Vec<Line<'static>> {
         let s = r.shown();
@@ -310,6 +324,7 @@ impl App {
                 theme::dim(),
             );
         }
+        let back = self.config.keys.back.label();
         let drafts = r.drafts();
         let send = if drafts > 0 {
             format!("s send ({drafts})")
@@ -329,7 +344,7 @@ impl App {
                 "type to filter".into(),
                 "↑↓ move".into(),
                 "enter sends notes to it".into(),
-                "esc cancels".into(),
+                format!("{back} cancels"),
             ]
         } else if r.sel.is_some() {
             vec![
@@ -339,7 +354,7 @@ impl App {
                 "x delete".into(),
                 send,
                 "t to".into(),
-                "esc lets go".into(),
+                format!("{back} lets go"),
             ]
         } else {
             let mut h = vec![
@@ -351,7 +366,7 @@ impl App {
                 "c note".into(),
                 send,
                 "t to".into(),
-                "esc back".into(),
+                format!("{back} back"),
             ];
             if r.find.is_some() {
                 h.insert(4, "n/N next".into());

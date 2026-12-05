@@ -43,7 +43,15 @@ impl App {
 
     fn key_file(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let back = self.config.keys.back.is(&k) || (k.code, k.modifiers) == (KeyCode::Char('q'), KeyModifiers::NONE);
         let Some(r) = self.reader.as_mut() else { return };
+        // `back` (or `q`) lets go of a selection or a search first.
+        if back {
+            if r.sel.take().is_none() && r.find.take().is_none() {
+                self.reader_back();
+            }
+            return;
+        }
         let h = r.height.get().max(1);
         let page = h.saturating_sub(2).max(1) as isize;
         let half = (h / 2).max(1) as isize;
@@ -51,11 +59,6 @@ impl App {
             KeyCode::Char('d') if ctrl => r.scroll(half),
             KeyCode::Char('u') if ctrl => r.scroll(-half),
             _ if ctrl => {}
-            KeyCode::Esc | KeyCode::Char('q') => {
-                if r.sel.take().is_none() && r.find.take().is_none() {
-                    self.close_reader();
-                }
-            }
             KeyCode::Char('j') | KeyCode::Down => step(r, 1),
             KeyCode::Char('k') | KeyCode::Up => step(r, -1),
             KeyCode::Char(' ') | KeyCode::PageDown => r.scroll(page),
@@ -131,16 +134,15 @@ impl App {
         let keys = self.target_keys();
         let n = keys.len();
         let ctrl = k.modifiers == KeyModifiers::CONTROL;
-        let Some(t) = self.reader.as_mut().and_then(|r| r.to.as_mut()) else {
+        let back = self.config.keys.back.is(&k);
+        let Some(r) = self.reader.as_mut() else { return };
+        if back {
+            r.to = None;
             return;
-        };
+        }
+        let Some(t) = r.to.as_mut() else { return };
         let step = |t: &mut Targets, by: isize| t.at = t.at.saturating_add_signed(by).min(n.saturating_sub(1));
         match k.code {
-            KeyCode::Esc => {
-                if let Some(r) = self.reader.as_mut() {
-                    r.to = None;
-                }
-            }
             KeyCode::Enter => {
                 let key = keys.get(t.at).cloned();
                 self.pick_target(key);
@@ -196,8 +198,13 @@ impl App {
     }
 
     fn key_outline(&mut self, k: KeyEvent) {
+        let back = self.config.keys.back.is(&k);
         let Some(r) = self.reader.as_mut() else { return };
         let Some(at) = r.outline else { return };
+        if back {
+            r.outline = None;
+            return;
+        }
         let n = r.shown().doc.headings.len();
         match k.code {
             KeyCode::Char('j') | KeyCode::Down => r.outline = Some((at + 1).min(n.saturating_sub(1))),

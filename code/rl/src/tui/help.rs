@@ -15,6 +15,8 @@ pub enum Id {
     Enter,
     Peek,
     Detach,
+    Read,
+    Back,
     Start,
     Find,
     Commands,
@@ -56,10 +58,11 @@ const fn key(id: Id, keys: &'static str, does: &'static str) -> Key {
 
 /// Every key the list has, the ones used most first; the grid fills its
 /// rows in this order.
-pub const KEYS: [Key; 28] = [
+pub const KEYS: [Key; 30] = [
     key(Id::Enter, "enter", "to attach"),
     key(Id::Peek, "space", "to peek"),
     key(Id::Detach, "ctrl+\\", "to detach"),
+    key(Id::Read, "ctrl+]", "to read its plan"),
     key(Id::Find, "ctrl+f", "to find"),
     key(Id::Commands, "/", "for commands"),
     key(Id::Complete, "tab", "to complete"),
@@ -81,6 +84,7 @@ pub const KEYS: [Key; 28] = [
     key(Id::Open, "/open path", "to read by path"),
     key(Id::ReaderMove, "]/[ o /", "to jump (reader)"),
     key(Id::ReaderNote, "v c s t", "to note (reader)"),
+    key(Id::Back, "esc", "to step back (reader)"),
     key(Id::Setup, "/setup", "to set up relay"),
     key(Id::Report, "/report", "to report drift"),
     key(Id::Quit, "ctrl+c twice", "to quit"),
@@ -112,16 +116,46 @@ pub fn get(id: Id) -> &'static Key {
     KEYS.iter().find(|k| k.id == id).expect("every id is in the table")
 }
 
+/// The keys you set (`config.json`'s `keys`), as the list last read them:
+/// what the table says for `detach`, `read` and `back` (`bind`).
+static BOUND: std::sync::RwLock<Option<crate::keys::Keys>> = std::sync::RwLock::new(None);
+
+/// The keys you set, for the table to say from now on. Not under test,
+/// where every list is one of many at once and the table says the defaults.
+pub fn bind(keys: &crate::keys::Keys) {
+    if cfg!(test) {
+        return;
+    }
+    if let Ok(mut b) = BOUND.write() {
+        *b = Some(*keys);
+    }
+}
+
+/// A key's keys as you set them: the table's own, but for the ones you can
+/// set.
+pub fn keys(k: &Key) -> String {
+    keys_with(k, BOUND.read().ok().and_then(|b| *b))
+}
+
+fn keys_with(k: &Key, bound: Option<crate::keys::Keys>) -> String {
+    match (k.id, bound) {
+        (Id::Detach, Some(b)) => b.detach.label(),
+        (Id::Read, Some(b)) => b.read.label(),
+        (Id::Back, Some(b)) => b.back.label(),
+        _ => k.keys.to_string(),
+    }
+}
+
 /// A key in words: `ctrl+r to rename`.
 pub fn text(k: &Key) -> String {
-    format!("{} {}", k.keys, k.does)
+    format!("{} {}", keys(k), k.does)
 }
 
 /// A key in the footer's words: its keys, and what it does there and then
 /// (`ctrl+x twice to remove`), or what the table says.
 pub fn hint(id: Id, does: Option<&str>) -> String {
     let k = get(id);
-    format!("{} {}", k.keys, does.unwrap_or(k.does))
+    format!("{} {}", keys(k), does.unwrap_or(k.does))
 }
 
 /// What `^h`, `F1` and `esc` do to the grid before anything else sees the
@@ -175,7 +209,7 @@ pub fn grid(width: usize) -> Vec<Line<'static>> {
         .map(|row| {
             let mut spans = Vec::new();
             for (i, k) in row.iter().enumerate() {
-                spans.push(Span::raw(k.keys));
+                spans.push(Span::raw(keys(k)));
                 spans.push(Span::styled(format!(" {}", k.does), theme::dim()));
                 if i + 1 < row.len() {
                     spans.push(Span::raw(" ".repeat(colw.saturating_sub(width_of(&text(k))))));
@@ -275,6 +309,21 @@ mod tests {
         }
         assert_eq!(get(Id::Detach).keys, "ctrl+\\");
         assert_eq!(get(Id::Move).keys, "↑↓ ctrl+j/k");
+    }
+
+    #[test]
+    fn the_keys_you_set_are_the_ones_said() {
+        let set = crate::keys::Keys::parse(&crate::keys::KeysFile {
+            detach: "ctrl+g".into(),
+            read: "ctrl+_".into(),
+            back: "q".into(),
+        })
+        .unwrap();
+        assert_eq!(keys_with(get(Id::Detach), Some(set)), "ctrl+g");
+        assert_eq!(keys_with(get(Id::Read), Some(set)), "ctrl+_");
+        assert_eq!(keys_with(get(Id::Back), Some(set)), "q");
+        assert_eq!(keys_with(get(Id::Enter), Some(set)), "enter");
+        assert_eq!(keys_with(get(Id::Read), None), "ctrl+]");
     }
 
     #[test]

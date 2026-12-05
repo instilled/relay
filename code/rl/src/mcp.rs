@@ -23,6 +23,7 @@ use crate::sources::{self, NativeLister, Row, Source};
 use crate::store::mail::{self, Message};
 use crate::store::sessions::{self, Held};
 use crate::store::state;
+use crate::store::wrote;
 use anyhow::Result;
 use jiff::Timestamp;
 use rl_core::Home;
@@ -198,6 +199,7 @@ impl Server {
             },
             "notes" => (self.notes(&args), None),
             "resolve" => (self.resolve_note(&args), None),
+            "show" => (self.show(&args), None),
             _ => return (error(id, -32602, &format!("unknown tool: {name}")), None),
         };
         let reply = ok(
@@ -392,6 +394,45 @@ impl Server {
         let notes =
             crate::store::notes::load(&self.home, &doc).map_err(|e| format!("could not read its notes: {e}"))?;
         Ok(crate::store::notes::open_text(&doc, &notes))
+    }
+
+    /// `show(path, note?)`: the caller asks you to read a file. It is kept
+    /// as one its session wrote, a plan whatever its path
+    /// (`store::wrote`), so its row's tag says so and it wants you until you
+    /// have read it. A relative path is under the folder the server runs in
+    /// (the agent's).
+    fn show(&self, args: &Value) -> Result<String, String> {
+        let path =
+            arg(args, "path").ok_or("show needs `path`: the file to read, absolute or relative to your folder")?;
+        let doc = doc_path(path);
+        if !doc.is_file() {
+            return Err(format!("no such file: {path}"));
+        }
+        let to = match (&self.caller.relay_session, &self.caller.session_id) {
+            (Some(name), _) if !name.contains('/') => wrote::held_path(&self.home, name),
+            (_, Some(id)) => {
+                wrote::path(&self.home, &self.caller.harness, id).ok_or("this session's id is not one Relay keeps")?
+            }
+            _ => return Err("Relay does not know which session this is, so it cannot show the file on its row".into()),
+        };
+        let note = arg(args, "note")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        wrote::record(
+            &to,
+            wrote::Wrote {
+                path: doc.clone(),
+                at: Timestamp::now(),
+                shown: true,
+                note,
+            },
+        )
+        .map_err(|e| format!("could not keep it: {e}"))?;
+        Ok(format!(
+            "{} will appear on your row in Relay's list as a plan to read; their notes on it come to you as mail (see notes and resolve)",
+            rl_core::display_path(&doc)
+        ))
     }
 
     /// Note `id` resolved, with what you say of it (`reply`): the reader
@@ -759,6 +800,19 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "show",
+            "description": "Ask the person using Relay to read a file (a plan, a spec): it appears on your session's row in their list as a plan to read, and they can write notes on it in Relay's reader and send them to you.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file, absolute or relative to your folder." },
+                    "note": { "type": "string", "description": "What it is, or what you want from them, briefly." },
+                },
+                "required": ["path"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "resolve",
             "description": "Mark a note from Relay's reader as done, with an optional reply the reader shows under it.",
             "inputSchema": {
@@ -1056,13 +1110,13 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_five_tools_with_schemas() {
+    fn tools_list_has_six_tools_with_schemas() {
         let f = fixture();
         let s = server(&f, Caller::default());
         let r = drive(&s, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })]);
         let tools = r[0]["result"]["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["who", "send", "inbox", "notes", "resolve"]);
+        assert_eq!(names, ["who", "send", "inbox", "notes", "show", "resolve"]);
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
         assert_eq!(tools[1]["inputSchema"]["required"], json!(["to", "text"]));
     }
@@ -1783,6 +1837,39 @@ mod tests {
         let s = server(&f, Caller::default());
         let r = drive(&s, &[call(1, "nope", json!({}))]);
         assert_eq!(r[0]["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn show_keeps_the_file_as_a_plan_of_the_callers_session() {
+        use crate::store::wrote;
+        let f = fixture();
+        let doc = f.home.path().join("notes.md");
+        std::fs::write(&doc, "# Notes\n").unwrap();
+        let doc = doc.canonicalize().unwrap();
+        let said = ok_text(
+            &server(&f, claude_caller("conv-s")),
+            "show",
+            json!({ "path": doc.to_str().unwrap(), "note": "the plan for the login" }),
+        );
+        assert!(said.contains("will appear on your row"), "{said}");
+        let kept = wrote::load(&wrote::path(&f.home, "claude", "conv-s").unwrap());
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].shown && kept[0].path == doc, "{kept:?}");
+        assert_eq!(kept[0].note.as_deref(), Some("the plan for the login"));
+        // A held session's, in its folder.
+        ok_text(
+            &server(&f, held_caller("api")),
+            "show",
+            json!({ "path": doc.to_str().unwrap() }),
+        );
+        assert_eq!(wrote::load(&wrote::held_path(&f.home, "api")).len(), 1);
+        // No file, no session: said, and nothing kept.
+        let s = server(&f, claude_caller("conv-s"));
+        let r = drive(&s, &[call(1, "show", json!({ "path": "/nowhere/x.md" }))]);
+        assert_eq!(r[0]["result"]["isError"], true);
+        let s = server(&f, Caller::default());
+        let r = drive(&s, &[call(2, "show", json!({ "path": doc.to_str().unwrap() }))]);
+        assert_eq!(r[0]["result"]["isError"], true);
     }
 
     #[test]

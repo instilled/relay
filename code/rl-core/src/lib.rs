@@ -110,6 +110,16 @@ impl Home {
     pub fn notes_dir(&self) -> PathBuf {
         self.0.join("notes")
     }
+    /// The markdown files a session Relay does not hold wrote, as its hooks
+    /// told (or it asked you to read with `show`): `wrote/<agent>/<id>.json`.
+    /// A held session keeps its own in its folder (`wrote.json`).
+    pub fn wrote_dir(&self) -> PathBuf {
+        self.0.join("wrote")
+    }
+    /// Which files you have read in the reader, and as they stood then.
+    pub fn read_json(&self) -> PathBuf {
+        self.0.join("read.json")
+    }
     pub fn config_json(&self) -> PathBuf {
         self.0.join("config.json")
     }

@@ -604,7 +604,8 @@ async fn the_header_says_what_git_says_of_the_file() {
         press(&mut app, KeyCode::Enter);
         app.git_wait().await;
         let line = screen(&app, 100, 30)[0].clone();
-        assert!(line.starts_with(&format!(" shop › {file}")), "{line}");
+        // A checkout's file is shown under its project and branch.
+        assert!(line.starts_with(&format!(" shop ⎇ trunk › {file}")), "{line}");
         assert!(line.trim_end().ends_with(&format!("{says} 0s")), "{line}");
         press(&mut app, KeyCode::Esc);
     }

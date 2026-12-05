@@ -14,9 +14,11 @@ Gemini, Antigravity, …). It gives every agent three tools:
 | `send(to, text)` | leaves a message for one of them, by address or by the name you gave the row (`ctrl+r`). A wrong address is an error with close matches. |
 | `inbox` | its waiting messages, oldest first, which it then has read. `inbox(recent: true)` shows again those of the last 7 days and changes nothing: for an agent that lost them (context compacted, client crashed). |
 
-Two more are for the notes you write on a file in the list's reader (`/open`) and send with `s`:
-`notes(path)` lists a file's sent notes not yet resolved, and `resolve(id, reply?)` marks one done;
-the reader shows the reply under the note. The mail itself says everything, so an agent without
+Three more are for the list's reader (`/open`), where you write notes on a file and send them with
+`s`: `show(path, note?)` asks you to read a file (relative to the agent's folder): it appears on
+the agent's row as `▤ plan · read me` until you read it. `notes(path)` lists a file's sent notes
+not yet resolved, and `resolve(id, reply?)` marks one done; the reader shows the reply under the
+note. The mail itself says everything, so an agent without
 these tools can act on it too. Mail from the list is from `you`.
 
 A message is a file under `~/.relay/mail/` and waits there until the recipient calls `inbox`. How

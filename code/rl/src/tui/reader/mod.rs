@@ -194,6 +194,8 @@ pub struct Reader {
     pub project: Option<String>,
     /// What `git status` says of it, as last asked (off the list's thread).
     pub git: Option<Git>,
+    /// How it stood as a plan when opened, before reading it marked it read.
+    pub was: Option<crate::docs::PlanState>,
     pub src: String,
     stamp: Option<SystemTime>,
     notes_stamp: Option<SystemTime>,
@@ -240,6 +242,7 @@ impl Reader {
             shown_path,
             project: None,
             git: None,
+            was: None,
             notes,
             shown: RefCell::new(None),
             width: Cell::new(80),
@@ -558,7 +561,7 @@ impl App {
     /// `/open`: the file `arg` names in the reader, its notes going to the
     /// session under the cursor.
     pub(super) fn open_reader(&mut self, arg: &str) {
-        let base = self.line_folder();
+        let base = self.reading_folder();
         let path = match file_of(arg, &base) {
             Ok(p) => p,
             Err(why) => return self.say(why),
@@ -574,15 +577,33 @@ impl App {
     /// to the row `target`.
     pub(super) fn open_file(&mut self, path: PathBuf, base: &Path, target: Option<String>) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
-        match Reader::open(&self.home, path.clone(), shown_path(&path, base), target) {
+        // In a checkout, the file is shown from the checkout's root, under
+        // its project's name and the checkout's branch.
+        let dir = path.parent().unwrap_or(&path).to_path_buf();
+        let top = crate::git::toplevel(&dir).map(|t| std::fs::canonicalize(&t).unwrap_or(t));
+        let shown = match &top {
+            Some(t) => shown_path(&path, t),
+            None => shown_path(&path, base),
+        };
+        match Reader::open(&self.home, path.clone(), shown, target) {
             Ok(mut r) => {
+                let names = Names::new(&self.config.list.names);
                 let real = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
-                if path.starts_with(&real) {
-                    r.project = Some(Names::new(&self.config.list.names).workspace(base));
+                if top.is_some() {
+                    let project = crate::git::project(&dir).unwrap_or_else(|| real.clone());
+                    let branch = crate::git::checkout(&dir).map(|c| c.head().to_string());
+                    r.project = Some(match branch.filter(|b| !b.is_empty()) {
+                        Some(b) => format!("{} ⎇ {b}", names.workspace(&project)),
+                        None => names.workspace(&project),
+                    });
+                } else if path.starts_with(&real) {
+                    r.project = Some(names.workspace(base));
                 }
+                r.was = self.plan_was(&path);
                 self.peek = None;
                 self.help = false;
                 self.reader = Some(Box::new(r));
+                self.read_now();
                 self.ask_git();
             }
             Err(why) => self.say(why),
@@ -630,11 +651,44 @@ impl App {
         self.reader.as_ref().map(|r| r.looked + POLL)
     }
 
-    /// The reader's file and notes looked at for a change.
+    /// The reader's file and notes looked at for a change: a file that
+    /// changed while it is open is read as it stands now.
     pub fn reader_look(&mut self) {
         let home = self.home.clone();
-        if let Some(r) = self.reader.as_mut() {
-            r.look(&home);
+        if let Some(r) = self.reader.as_mut()
+            && r.look(&home)
+        {
+            self.read_now();
+        }
+    }
+
+    /// The reader's file, as it stands, kept as read (`store::wrote`): a
+    /// plan stops wanting you. The list's tags read so at its next read.
+    fn read_now(&mut self) {
+        let Some(path) = self.reader.as_ref().map(|r| r.path.clone()) else {
+            return;
+        };
+        if let Err(e) = crate::store::wrote::mark_read(&self.home, &path) {
+            self.say(format!("not kept as read: {e}"));
+        }
+        // What the rows say of it, at once.
+        let reads = crate::store::wrote::reads(&self.home);
+        let home = self.home.clone();
+        let mut changed = false;
+        for r in &mut self.rows {
+            if let Some(d) = r.docs.as_mut()
+                && d.open == path
+                && let crate::docs::Tag::Plan(_) = d.tag
+            {
+                let notes = notes::load(&home, &path).unwrap_or_default();
+                let state =
+                    crate::docs::plan_state(crate::store::wrote::changed(&path), reads.get(&path).copied(), &notes);
+                d.tag = crate::docs::Tag::Plan(state);
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild();
         }
         self.ask_git();
     }
@@ -653,6 +707,50 @@ impl App {
         let r = self.rows.iter().find(|r| &r.key == key)?;
         let name = Names::new(&self.config.list.names).title(r).to_string();
         Some((name, format!("({} · {})", r.harness, r.words)))
+    }
+
+    /// The session that wrote the reader's file last, as the rows have it
+    /// (`store::wrote`, or git's guess for one whose hooks don't tell): its
+    /// name, its harness and how it stands, and whether the file is a plan.
+    pub fn by_words(&self) -> Option<(String, String, bool)> {
+        let path = &self.reader.as_ref()?.path;
+        let (r, f) = self
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let f = r.docs.as_ref()?.files.iter().find(|f| &f.path == path)?;
+                Some((r, f))
+            })
+            .max_by_key(|(_, f)| f.at)?;
+        let name = Names::new(&self.config.list.names).title(r).to_string();
+        Some((name, format!("({} · {})", r.harness, r.words), f.plan))
+    }
+
+    /// What the header says of a plan: whether it changed after its notes
+    /// went (as it stood when opened, before reading it marked it read), or
+    /// that notes on it are out.
+    pub fn plan_words(&self) -> Option<&'static str> {
+        let r = self.reader.as_ref()?;
+        if r.was == Some(crate::docs::PlanState::Updated) {
+            Some("updated")
+        } else if r.notes.iter().any(|n| n.state == State::Sent) {
+            Some("✓ sent")
+        } else {
+            None
+        }
+    }
+
+    /// How the reader's file stood as a plan, before it is read now.
+    fn plan_was(&self, path: &Path) -> Option<crate::docs::PlanState> {
+        self.rows
+            .iter()
+            .filter_map(|r| r.docs.as_ref())
+            .any(|d| d.files.iter().any(|f| f.plan && f.path == path))
+            .then(|| {
+                let notes = notes::load(&self.home, path).unwrap_or_default();
+                let reads = crate::store::wrote::reads(&self.home);
+                crate::docs::plan_state(crate::store::wrote::changed(path), reads.get(path).copied(), &notes)
+            })
     }
 
     /// `s`: every draft on the file sent to the target as one mail, on a
@@ -678,10 +776,12 @@ impl App {
             let all: mcp::Harnesses = Box::new(harnesses);
             match mcp::deliver(&home, &all, to, mcp::FROM_LIST, "relay", &text) {
                 Ok(said) => {
+                    let now = jiff::Timestamp::now();
                     let kept = notes::change(&home, &doc, |ns| {
                         for n in ns.iter_mut().filter(|n| ids.contains(&n.id)) {
                             n.state = State::Sent;
                             n.sent_to = Some(address.clone());
+                            n.sent_at = Some(now);
                         }
                     });
                     let rest = said.strip_prefix(&format!("sent to {address}")).unwrap_or("");
