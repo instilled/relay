@@ -44,7 +44,10 @@ impl App {
         // A key armed by its first press stays armed only until the very next
         // key: its own second press acts, anything else disarms it.
         let armed = self.arm.take();
-        // The reader, while it is open, has every key.
+        // The picker, then the reader, while open, have every key.
+        if self.picker.is_some() {
+            return self.picker_key(k);
+        }
         if self.reader.is_some() {
             return self.reader_key(k, armed);
         }
@@ -266,6 +269,7 @@ impl App {
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => self.rename_here("ctrl+r"),
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_pin("ctrl+t"),
             (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.cycle_colour(),
+            (KeyCode::Char('p'), KeyModifiers::CONTROL) => self.open_picker(),
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                 if armed == Some(Arm::Quit) {
                     self.quit = true;
@@ -298,6 +302,9 @@ impl App {
     /// moves leaves it be: the wheel's cursor is never pulled back to
     /// wherever the pointer rests. All only over the list itself.
     pub fn mouse(&mut self, m: MouseEvent) {
+        if self.picker.is_some() {
+            return self.picker_mouse(m);
+        }
         if self.reader.is_some() {
             return self.reader_mouse(m);
         }
@@ -335,6 +342,11 @@ impl App {
     /// elsewhere into the command line, its newlines kept (`\r\n` and `\r`
     /// as `\n`): a prompt or a script of several lines, which `enter` starts.
     pub fn paste(&mut self, s: &str) {
+        if let Some(p) = self.picker.as_mut() {
+            p.line.insert(&s.replace(['\r', '\n'], " "));
+            p.at = 0;
+            return;
+        }
         if self.reader.is_some() {
             let s = s.replace("\r\n", "\n").replace('\r', "\n");
             self.reader_paste(&s);

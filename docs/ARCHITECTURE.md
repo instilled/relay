@@ -77,7 +77,8 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   blocking thread once the cursor has rested on a row (150 ms), again every 1.5 s while it stays;
   an answer for a row the cursor has left is dropped, so a slow harness never holds up a key.
   Read only: nothing is sent to the session. `space` or `esc` shuts it.
-- **Reader** (`tui/reader/`). `/open <file>` draws a markdown file (`md`: pulldown-cmark with source
+- **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of the project's markdown
+  files from `git ls-files`, changed and new first, found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
   offsets, syntect for code) beside the list made small (the rail). A note is on blocks or a phrase
   and keeps their text and some around it (`md::anchor`), so it is found again when the file
   changes (looked at every second), else shown as orphaned; notes live in `notes/`, never in the

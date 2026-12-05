@@ -11,6 +11,7 @@
 
 mod draw;
 mod keys;
+pub mod pick;
 pub mod view;
 
 #[cfg(test)]
@@ -497,7 +498,14 @@ impl App {
             Some(ListLine::Session(r)) => Some(r.key.clone()),
             _ => None,
         };
-        match Reader::open(&self.home, path.clone(), shown_path(&path, &base), target) {
+        self.open_file(path, &base, target);
+    }
+
+    /// The file at `path` in the reader, shown from `base`, its notes going
+    /// to the row `target`.
+    pub(super) fn open_file(&mut self, path: PathBuf, base: &Path, target: Option<String>) {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        match Reader::open(&self.home, path.clone(), shown_path(&path, base), target) {
             Ok(r) => {
                 self.peek = None;
                 self.help = false;

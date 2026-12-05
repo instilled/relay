@@ -231,6 +231,11 @@ pub struct App {
     pub hit: RefCell<ListHit>,
     /// How tall the list was, for paging.
     pub list_h: Cell<u16>,
+    /// `ctrl+p` or `/open` alone: the markdown files of a project to pick
+    /// from, while it is open (`reader::pick`).
+    pub picker: Option<super::reader::pick::Picker>,
+    /// Its files being found, off the UI thread.
+    pub picks: JoinSet<super::reader::pick::Found>,
     /// `/open`: the reader over the list, while it is open (`reader`).
     pub reader: Option<Box<super::reader::Reader>>,
     /// What tells a session it has mail, by its harness's name: the notes
@@ -288,6 +293,8 @@ impl App {
             scroll: Cell::new(0),
             hit: RefCell::default(),
             list_h: Cell::new(0),
+            picker: None,
+            picks: JoinSet::new(),
             reader: None,
             harnesses: sources::harness,
             help: false,

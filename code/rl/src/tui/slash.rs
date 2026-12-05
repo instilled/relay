@@ -6,7 +6,8 @@
 //!
 //! `tab` completes the command's name, then its argument where there are
 //! only so many: a colour, or for `/rename` the name the row has now; for
-//! `/project`, a folder; for `/open`, a markdown file.
+//! `/project`, a folder; for `/open`, a markdown file (alone, it opens
+//! the picker of the project's files).
 //!
 //! The table and the completion are pure; running a command is `impl App`.
 
@@ -297,6 +298,7 @@ impl App {
             Verb::Stop => self.stop_here(),
             Verb::Rm => self.rm_here(),
             Verb::Project => self.add_project(folder.unwrap_or_default()),
+            Verb::Open if arg.is_empty() => self.open_picker(),
             Verb::Open => self.open_reader(&arg),
             Verb::Agents => self.toggle_agents(),
             Verb::Shells => self.toggle_shells(),

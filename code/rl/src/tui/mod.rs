@@ -184,6 +184,11 @@ impl App {
                 // The peek pane: the row under the cursor asked once it has
                 // settled, and again while it stays; what came, shown.
                 () = until(peek_at) => self.ask_peek(),
+                Some(found) = self.picks.join_next(), if !self.picks.is_empty() => {
+                    if let Ok(f) = found {
+                        self.picked(f);
+                    }
+                }
                 // The reader's file and notes, looked at for a change.
                 () = until(reader_at) => self.reader_look(),
                 Some(peeked) = self.peeks.join_next(), if !self.peeks.is_empty() => {

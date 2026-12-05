@@ -506,3 +506,90 @@ async fn a_change_on_disk_is_read_again_the_view_kept_on_its_block_and_a_lost_no
     assert!(s.contains("1 note whose text is gone from the file:"), "{s}");
     assert!(s.contains("┊ on “drop on move”"), "{s}");
 }
+
+fn git(dir: &Path, args: &[&str]) {
+    let st = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(st.success());
+}
+
+/// The fixture's project as a git checkout: the plan committed and since
+/// changed, a README new.
+fn checkout(f: &Fixture) {
+    git(&f.repo, &["init", "-q", "-b", "trunk"]);
+    git(&f.repo, &["config", "user.email", "t@example.com"]);
+    git(&f.repo, &["config", "user.name", "t"]);
+    git(&f.repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(f.repo.join("old.md"), "# Old\n").unwrap();
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-q", "-m", "one"]);
+    std::fs::write(f.repo.join("docs/plan.md"), doc() + "\nMore.\n").unwrap();
+    std::fs::write(f.repo.join("README.md"), "# Read me\n").unwrap();
+}
+
+#[tokio::test]
+async fn ctrl_p_picks_from_the_projects_markdown_changed_and_new_first_and_enter_reads_it() {
+    let f = fixture();
+    checkout(&f);
+    let mut app = list(&f);
+    app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    assert!(shown(&app).contains("looking…"));
+    app.pick_wait().await;
+    let s = shown(&app);
+    assert!(s.contains("open · shop"), "{s}");
+    let changed = find(&app, "● changed").1;
+    let new = find(&app, "● new").1;
+    let old = find(&app, "old.md").1;
+    assert!(changed < new && new < old, "{s}");
+    assert!(s.lines().nth(changed as usize).unwrap().contains("docs/plan.md"), "{s}");
+    // Typing filters: the letters in order, case aside.
+    typed(&mut app, "RDM");
+    let s = shown(&app);
+    assert!(s.contains("README.md") && !s.contains("old.md"), "{s}");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.picker.is_none());
+    let r = app.reader.as_ref().expect("the reader");
+    assert_eq!(r.shown_path, "README.md");
+    assert_eq!(
+        r.target.as_deref(),
+        Some("n:claude:ab12cd34"),
+        "notes go to the row it was opened on"
+    );
+}
+
+#[tokio::test]
+async fn bare_open_opens_the_picker_a_click_reads_and_esc_goes_back() {
+    let f = fixture();
+    checkout(&f);
+    let mut app = list(&f);
+    typed(&mut app, "/open");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.picker.is_some());
+    app.pick_wait().await;
+    press(&mut app, KeyCode::Esc);
+    assert!(app.picker.is_none() && app.reader.is_none());
+    typed(&mut app, "/open");
+    press(&mut app, KeyCode::Enter);
+    app.pick_wait().await;
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.picker.as_ref().unwrap().at, 1);
+    let at = find(&app, "old.md");
+    click(&mut app, at);
+    assert_eq!(app.reader.as_ref().expect("the reader").shown_path, "old.md");
+}
+
+#[tokio::test]
+async fn a_project_without_markdown_says_so() {
+    let f = fixture();
+    std::fs::remove_file(f.repo.join("docs/plan.md")).unwrap();
+    let mut app = list(&f);
+    app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.pick_wait().await;
+    assert!(shown(&app).contains("no markdown files in shop"), "{}", shown(&app));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.reader.is_none(), "nothing to open");
+}

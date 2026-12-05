@@ -384,6 +384,9 @@ impl App {
         if pane > 0 {
             self.draw_peek(f, peek);
         }
+        if self.picker.is_some() {
+            self.draw_picker(f, a.list);
+        }
         f.render_widget(Paragraph::new(self.bottom_lines(a.line.width)), a.line);
         let footer = Rect {
             x: a.footer.x + TEXT_INDENT,
@@ -617,6 +620,9 @@ impl App {
         }
         if let Some(m) = self.flashing() {
             return m.to_string();
+        }
+        if self.picker.is_some() {
+            return "type to filter · ↑↓ move · enter or a click opens it in the reader · esc back".into();
         }
         if matches!(self.mode, Mode::Rename(_)) {
             return "type a name · enter keeps it · empty goes back to its own · esc cancels".into();
