@@ -105,6 +105,7 @@ impl App {
             KeyCode::Char('e') => self.edit_note(),
             KeyCode::Char('s') => self.send_notes(),
             KeyCode::Char('t') => self.open_targets(),
+            KeyCode::Char('w') => self.next_copy(),
             _ => {}
         }
     }

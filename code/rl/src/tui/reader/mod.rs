@@ -57,6 +57,10 @@ pub fn open_link(url: &str) -> Result<(), String> {
         .map_err(|e| format!("{bin}: {e}"))
 }
 
+/// What git says of the reader's file: its state, and its copies across
+/// the project's worktrees (`pick::copies_of`).
+pub type GitSaid = (PathBuf, Option<Git>, Vec<(PathBuf, String)>);
+
 /// What `git status` says of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Git {
@@ -194,6 +198,9 @@ pub struct Reader {
     pub project: Option<String>,
     /// What `git status` says of it, as last asked (off the list's thread).
     pub git: Option<Git>,
+    /// The copies of it in the project's worktrees whose text differs,
+    /// itself among them, with their branches; none where there are none.
+    pub copies: Vec<(PathBuf, String)>,
     /// How it stood as a plan when opened, before reading it marked it read.
     pub was: Option<crate::docs::PlanState>,
     pub src: String,
@@ -242,6 +249,7 @@ impl Reader {
             shown_path,
             project: None,
             git: None,
+            copies: Vec::new(),
             was: None,
             notes,
             shown: RefCell::new(None),
@@ -619,15 +627,33 @@ impl App {
         if self.reader_git.is_empty() {
             self.reader_git.spawn_blocking(move || {
                 let g = git_state(&path);
-                (path, g)
+                let copies = pick::copies_of(&path);
+                (path, g, copies)
             });
         }
     }
 
     /// What git said of a file: the reader's, where it is still open on it.
-    pub(in crate::tui) fn git_said(&mut self, (path, g): (PathBuf, Option<Git>)) {
+    pub(in crate::tui) fn git_said(&mut self, (path, g, copies): GitSaid) {
         if let Some(r) = self.reader.as_mut().filter(|r| r.path == path) {
             r.git = g;
+            r.copies = copies;
+        }
+    }
+
+    /// `w`: the next copy of the file in the project's worktrees, its
+    /// notes (kept by its path in the project) and who they go to kept.
+    pub(in crate::tui) fn next_copy(&mut self) {
+        let Some(r) = self.reader.as_ref() else { return };
+        let Some(at) = r.copies.iter().position(|(p, _)| *p == r.path) else {
+            return self.say("no other copy of it in the project's worktrees");
+        };
+        let (next, _) = r.copies[(at + 1) % r.copies.len()].clone();
+        let (target, copies) = (r.target.clone(), r.copies.clone());
+        let base = next.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.open_file(next, &base, target);
+        if let Some(r) = self.reader.as_mut() {
+            r.copies = copies;
         }
     }
 

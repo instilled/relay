@@ -226,12 +226,31 @@ impl App {
         // Where it is narrow, who the notes go to is worth more than where
         // the reader came from.
         let room = w.saturating_sub(4 + spans_width(&right));
+        // The file's other copies in the project's worktrees, where there
+        // is room for them too.
+        let others: Vec<&str> = r
+            .copies
+            .iter()
+            .filter(|(p, _)| *p != r.path)
+            .map(|(_, b)| b.as_str())
+            .collect();
+        let also = match others.as_slice() {
+            [] => Vec::new(),
+            bs => vec![Span::styled(
+                format!(" · also ⎇ {} · w switch", bs.join(", ⎇ ")),
+                theme::dim(),
+            )],
+        };
         let mut left = if spans_width(&from) + spans_width(&to) <= room {
             from
         } else {
             Vec::new()
         };
+        let fits = spans_width(&left) + spans_width(&to) + spans_width(&also) <= room;
         left.extend(to);
+        if fits {
+            left.extend(also);
+        }
         ends(left, right, w)
     }
 
@@ -370,6 +389,9 @@ impl App {
             ];
             if r.find.is_some() {
                 h.insert(4, "n/N next".into());
+            }
+            if r.copies.len() > 1 {
+                h.insert(h.len() - 1, "w copy".into());
             }
             h
         };

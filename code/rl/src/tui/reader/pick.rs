@@ -52,6 +52,9 @@ pub struct Cand {
     pub wrote: Option<bool>,
     /// The branch of the other worktree it is in; none in the picker's own.
     pub branch: Option<String>,
+    /// The other copies of the same path in the project's worktrees whose
+    /// text differs from this one's (and from each other's).
+    pub copies: Vec<Cand>,
 }
 
 /// Where a file stands in the picker: what the session wrote and what
@@ -107,6 +110,7 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
                 at,
                 wrote: None,
                 branch: None,
+                copies: Vec::new(),
             }
         })
         .collect();
@@ -118,13 +122,120 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
 /// files, then those of the project's other worktrees (newest first), then
 /// the rest of its own.
 pub fn found(dir: &Path) -> Vec<Cand> {
-    let own = candidates(dir);
-    let (marked, rest): (Vec<Cand>, Vec<Cand>) = own.into_iter().partition(|c| c.mark.is_some());
-    let mut out = marked;
-    out.extend(elsewhere(dir));
-    out.extend(rest);
+    let mut out = fold(candidates(dir), elsewhere(dir));
+    // Stable: its own groups keep their order; the other worktrees' files
+    // go newest first.
+    out.sort_by(|a, b| {
+        let by_age = if group(a) == 1 && group(b) == 1 {
+            b.at.cmp(&a.at)
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        group(a).cmp(&group(b)).then(by_age)
+    });
     out.truncate(MOST);
     out
+}
+
+/// One file per path: `own` (the picker's checkout, in order) and
+/// `others` (changed and new in the other worktrees, newest first) folded
+/// by their path inside the checkout. The copy shown is its own where it
+/// changed, else the newest changed elsewhere, else its own; the rest are
+/// its `copies`, those with the same text as one kept left out.
+pub fn fold(own: Vec<Cand>, others: Vec<Cand>) -> Vec<Cand> {
+    let mut by_rel: std::collections::BTreeMap<String, Vec<Cand>> = Default::default();
+    let mut order: Vec<String> = Vec::new();
+    for c in others {
+        if !by_rel.contains_key(&c.rel) {
+            order.push(c.rel.clone());
+        }
+        by_rel.entry(c.rel.clone()).or_default().push(c);
+    }
+    let mut out = Vec::new();
+    for c in own {
+        let rest = by_rel.remove(&c.rel).unwrap_or_default();
+        out.push(one_of(Some(c), rest));
+    }
+    for rel in order {
+        if let Some(rest) = by_rel.remove(&rel) {
+            out.push(one_of(None, rest));
+        }
+    }
+    out
+}
+
+/// The copy to show of one path, with the others that differ as its
+/// `copies`.
+fn one_of(own: Option<Cand>, others: Vec<Cand>) -> Cand {
+    let mut all: Vec<Cand> = Vec::new();
+    match own {
+        Some(o) if o.mark.is_some() => {
+            all.push(o);
+            all.extend(others);
+        }
+        Some(o) => {
+            // A copy elsewhere with its text is its own, unchanged here.
+            all.extend(others.into_iter().filter(|c| !same(&c.full, &o.full)));
+            all.push(o);
+        }
+        None => all.extend(others),
+    }
+    let mut kept: Vec<Cand> = Vec::new();
+    for c in all {
+        if !kept.iter().any(|k| same(&k.full, &c.full)) {
+            kept.push(c);
+        }
+    }
+    let mut first = kept.remove(0);
+    first.copies = kept;
+    first
+}
+
+/// Whether the files at `a` and `b` hold the same bytes.
+pub fn same(a: &Path, b: &Path) -> bool {
+    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    if a == b {
+        return true;
+    }
+    match (len(a), len(b)) {
+        (Some(x), Some(y)) if x == y => std::fs::read(a).ok() == std::fs::read(b).ok(),
+        _ => false,
+    }
+}
+
+/// Every copy of the file at `path` across its project's worktrees whose
+/// text differs, itself among them, each with its checkout's branch, in
+/// the order git lists the worktrees. Just itself where there are none.
+pub fn copies_of(path: &Path) -> Vec<(PathBuf, String)> {
+    let Some(dir) = path.parent() else {
+        return Vec::new();
+    };
+    let Some(top) = crate::git::toplevel(dir) else {
+        return Vec::new();
+    };
+    let top = std::fs::canonicalize(&top).unwrap_or(top);
+    let Ok(rel) = path.strip_prefix(&top) else {
+        return Vec::new();
+    };
+    let list = git(dir, &["worktree", "list", "--porcelain", "-z"]).unwrap_or_default();
+    let mut ring: Vec<(PathBuf, String)> = Vec::new();
+    for (wt, branch) in worktrees(&list) {
+        let wt = std::fs::canonicalize(&wt).unwrap_or(wt);
+        let p = wt.join(rel);
+        let me = wt == top;
+        if !me && !p.is_file() {
+            continue;
+        }
+        let p = if me { path.to_path_buf() } else { p };
+        if me || !ring.iter().any(|(k, _)| same(k, &p)) {
+            if me {
+                // Itself stays, whatever copy it matches.
+                ring.retain(|(k, _)| !same(k, &p));
+            }
+            ring.push((p, branch));
+        }
+    }
+    if ring.len() < 2 { Vec::new() } else { ring }
 }
 
 /// The most files taken from the other worktrees together.
@@ -157,6 +268,7 @@ pub fn elsewhere(dir: &Path) -> Vec<Cand> {
                 mark: Some(mark),
                 wrote: None,
                 branch: Some(branch.clone()),
+                copies: Vec::new(),
             });
         }
     }
@@ -244,6 +356,7 @@ pub fn put_first(cands: &mut Vec<Cand>, first: &[(PathBuf, bool)], dir: &Path) {
                 mark: None,
                 wrote: None,
                 branch: None,
+                copies: Vec::new(),
             },
         };
         c.wrote = Some(*plan);
@@ -351,6 +464,8 @@ pub struct Picker {
     pub line: line::Line,
     /// The cursor, among those the filter leaves.
     pub at: usize,
+    /// The files whose other copies are listed under them (`→`).
+    pub open: std::collections::BTreeSet<usize>,
     /// The session the reader's notes go to.
     pub target: Option<String>,
     /// What that session wrote, to put first (`put_first`).
@@ -362,16 +477,46 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// The files the filter leaves, by their place in `cands`.
-    pub fn shown(&self) -> Vec<usize> {
+    /// The files the filter leaves, by their place in `cands`, each
+    /// followed by its copies where it is open (the copy's place in
+    /// `copies`).
+    pub fn shown(&self) -> Vec<(usize, Option<usize>)> {
         let q = self.line.text().trim();
-        self.cands
-            .iter()
-            .flatten()
-            .enumerate()
-            .filter(|(_, c)| matches(&c.rel, q) || c.branch.as_deref().is_some_and(|b| matches(b, q)))
-            .map(|(i, _)| i)
-            .collect()
+        let on_branch = |c: &Cand| c.branch.as_deref().is_some_and(|b| matches(b, q));
+        let mut out = Vec::new();
+        for (i, c) in self.cands.iter().flatten().enumerate() {
+            if matches(&c.rel, q) || on_branch(c) || c.copies.iter().any(on_branch) {
+                out.push((i, None));
+                if self.open.contains(&i) {
+                    out.extend((0..c.copies.len()).map(|j| (i, Some(j))));
+                }
+            }
+        }
+        out
+    }
+
+    /// The file (or copy) at `(i, j)`.
+    pub fn cand(&self, (i, j): (usize, Option<usize>)) -> Option<&Cand> {
+        let c = self.cands.as_ref()?.get(i)?;
+        match j {
+            Some(j) => c.copies.get(j),
+            None => Some(c),
+        }
+    }
+
+    /// `→`: the copies of the file under the cursor listed under it; `←`:
+    /// folded again, the cursor back on it.
+    fn unfold(&mut self, open: bool) {
+        let Some(&(i, j)) = self.shown().get(self.at) else {
+            return;
+        };
+        if open {
+            if j.is_none() && self.cand((i, None)).is_some_and(|c| !c.copies.is_empty()) {
+                self.open.insert(i);
+            }
+        } else if self.open.remove(&i) {
+            self.at = self.shown().iter().position(|&s| s == (i, None)).unwrap_or(0);
+        }
     }
 
     fn step(&mut self, by: isize) {
@@ -426,6 +571,7 @@ impl App {
             cands: None,
             line: line::Line::default(),
             at: 0,
+            open: Default::default(),
             target,
             first,
             top: Cell::new(0),
@@ -460,11 +606,8 @@ impl App {
     /// The file under the picker's cursor in the reader.
     fn pick_open(&mut self, at: usize) {
         let Some(p) = self.picker.take() else { return };
-        let Some(&i) = p.shown().get(at) else {
+        let Some(full) = p.shown().get(at).and_then(|&s| p.cand(s)).map(|c| c.full.clone()) else {
             self.picker = Some(p);
-            return;
-        };
-        let Some(full) = p.cands.as_ref().map(|c| c[i].full.clone()) else {
             return;
         };
         self.open_file(full, &p.folder, p.target);
@@ -486,6 +629,8 @@ impl App {
             }
             KeyCode::Down => p.step(1),
             KeyCode::Up => p.step(-1),
+            KeyCode::Right => p.unfold(true),
+            KeyCode::Left => p.unfold(false),
             KeyCode::Char('j') if ctrl => p.step(1),
             KeyCode::Char('k') if ctrl => p.step(-1),
             KeyCode::PageDown => p.step(10),
@@ -511,7 +656,19 @@ impl App {
                     && m.row >= area.y
                     && m.row < area.y + area.height;
                 if let Some(&Some(at)) = rows.get(m.row.wrapping_sub(area.y) as usize).filter(|_| inside) {
-                    self.pick_open(at);
+                    // A click on `+N` lists the copies (or folds them).
+                    let on_more = m.column + 6 >= area.x + area.width;
+                    let s = p.shown().get(at).copied();
+                    let has = s.and_then(|s| p.cand(s)).is_some_and(|c| !c.copies.is_empty());
+                    match s {
+                        Some((i, None)) if on_more && has => {
+                            if !p.open.remove(&i) {
+                                p.open.insert(i);
+                            }
+                            p.at = at;
+                        }
+                        _ => self.pick_open(at),
+                    }
                 }
             }
             _ => {}
@@ -555,11 +712,11 @@ impl App {
             Some(c) => {
                 let now = Timestamp::now();
                 let own = p.branch.as_deref().unwrap_or(&p.name);
-                for (at, &i) in shown.iter().enumerate().skip(top) {
-                    let cand = &c[i];
-                    let g = group(cand);
-                    let before = at.checked_sub(1).map(|b| group(&c[shown[b]]));
-                    if before.map_or(g > 0 && at > 0, |b| b != g) && hits.len() < rows_h {
+                for (at, &(i, j)) in shown.iter().enumerate().skip(top) {
+                    let Some(cand) = p.cand((i, j)) else { continue };
+                    let g = group(&c[i]);
+                    let before = at.checked_sub(1).map(|b| group(&c[shown[b].0]));
+                    if j.is_none() && before.map_or(g > 0 && at > 0, |b| b != g) && hits.len() < rows_h {
                         let words = match g {
                             1 => " ── other worktrees ──".to_string(),
                             _ => format!(" ── {own}, everything else ──"),
@@ -582,12 +739,21 @@ impl App {
                         .and_then(|t| Timestamp::try_from(t).ok())
                         .map(|t| rl_core::time::fmt_age(t, now))
                         .unwrap_or_default();
-                    let tail = match &cand.branch {
+                    let mut tail = match &cand.branch {
                         Some(b) => format!("⎇ {}  {age}", fit_left(b, 20)),
+                        None if j.is_some() => format!("⎇ {own}  {age}"),
                         None => age,
                     };
+                    if j.is_none() && !cand.copies.is_empty() {
+                        let arrow = if p.open.contains(&i) { "▾" } else { "▸" };
+                        tail = format!("{tail}  +{} {arrow}", cand.copies.len());
+                    }
                     let room = inner_w.saturating_sub(11 + width(&tail) + 2);
-                    let path = fit_left(&cand.rel, room);
+                    let rel = match j {
+                        Some(_) => format!("  ↳ {}", cand.rel),
+                        None => cand.rel.clone(),
+                    };
+                    let path = fit_left(&rel, room);
                     let pad = inner_w.saturating_sub(11 + width(&path) + width(&tail) + 1);
                     let mut l = Line::from(vec![
                         mark,
@@ -716,6 +882,7 @@ mod tests {
             at: None,
             wrote: None,
             branch: None,
+            copies: Vec::new(),
         };
         let mut cands = vec![c("a.md"), c("docs/PLAN.md"), c("notes.md")];
         let first = vec![
@@ -779,22 +946,61 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
         touch(&main.join("README.md"), 600);
         touch(&b.join("spec.md"), 60);
 
+        // A path changed the same way in two other worktrees, and left as
+        // it was in its own: one row, the copies that differ under it.
+        std::fs::write(b.join("README.md"), "changed").unwrap();
+        touch(&b.join("README.md"), 900);
+
         let got = found(&a);
-        let view: Vec<(&str, Option<&str>, u8)> = got
+        let view: Vec<(&str, Option<&str>, u8, usize)> = got
             .iter()
-            .map(|c| (c.rel.as_str(), c.branch.as_deref(), group(c)))
+            .map(|c| (c.rel.as_str(), c.branch.as_deref(), group(c), c.copies.len()))
             .collect();
         assert_eq!(
             view,
             [
-                ("plan.md", None, 0),
-                ("spec.md", Some("feat-b"), 1),
-                ("README.md", Some("trunk"), 1),
-                ("README.md", None, 2),
-            ]
+                ("plan.md", None, 0, 0),
+                ("spec.md", Some("feat-b"), 1, 0),
+                ("README.md", Some("trunk"), 1, 1),
+            ],
+            "one row per path"
         );
         assert_eq!(got[1].full, b.join("spec.md"));
         assert_eq!(got[1].mark, Some(Mark::New));
+        // The README shown is the newest changed one; b's has its text, so
+        // only its own (unchanged) is a copy.
+        assert_eq!(got[2].copies[0].full, a.join("README.md"));
+        assert_eq!(got[2].copies[0].branch, None);
+
+        // The reader's copies of it: those whose text differs, in git's
+        // order, itself among them.
+        let ring: Vec<String> = copies_of(&a.join("README.md")).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(ring, ["trunk", "feat-a"]);
+        assert!(copies_of(&b.join("spec.md")).is_empty(), "no copy elsewhere");
+
+        // `→` lists a row's copies under it, `←` folds them.
+        let mut p = Picker {
+            folder: a.clone(),
+            name: "main".into(),
+            branch: Some("feat-a".into()),
+            cands: Some(got),
+            line: line::Line::default(),
+            at: 2,
+            open: Default::default(),
+            target: None,
+            first: Vec::new(),
+            top: Cell::new(0),
+            hit: RefCell::default(),
+        };
+        p.unfold(true);
+        assert_eq!(p.shown(), [(0, None), (1, None), (2, None), (2, Some(0))]);
+        p.step(1);
+        assert_eq!(
+            p.cand(p.shown()[p.at]).map(|c| c.full.clone()),
+            Some(a.join("README.md"))
+        );
+        p.unfold(false);
+        assert_eq!((p.shown().len(), p.at), (3, 2));
         // The session in `a` reads its own copy; one in the main checkout
         // reads the project.
         assert_eq!(crate::tui::app::own_checkout(Some(&a)), Some(a.clone()));

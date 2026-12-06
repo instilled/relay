@@ -243,7 +243,7 @@ pub struct App {
     pub reader: Option<Box<super::reader::Reader>>,
     /// What `git status` says of the reader's file, being asked off the UI
     /// thread.
-    pub reader_git: JoinSet<(PathBuf, Option<super::reader::Git>)>,
+    pub reader_git: JoinSet<super::reader::GitSaid>,
     /// A session `read` paused under the picker and reader (`over`).
     pub over: Option<super::over::Over>,
     /// The picker over it is done: the terminal goes back to it next
