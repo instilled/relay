@@ -233,7 +233,7 @@ async fn a_click_on_the_tag_opens_it_and_ctrl_p_puts_what_it_wrote_first() {
     let s = shown(&app);
     let (plan, notes) = (
         s.find("▤ plan    PLAN.md").unwrap(),
-        s.find("▤ wrote   docs/notes.md").unwrap(),
+        s.find("▤ wrote   notes.md").unwrap(),
     );
     assert!(plan < notes, "{s}");
 }

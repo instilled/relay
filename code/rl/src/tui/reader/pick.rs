@@ -434,6 +434,69 @@ pub fn matches(path: &str, q: &str) -> bool {
     q.chars().flat_map(char::to_lowercase).all(|c| p.any(|x| x == c))
 }
 
+/// A path's file name and its folder (`·` for the checkout's root).
+pub fn split_rel(rel: &str) -> (&str, &str) {
+    match rel.rfind('/') {
+        Some(i) => (&rel[i + 1..], &rel[..i]),
+        None => (rel, "·"),
+    }
+}
+
+/// Which characters of `text` the letters of `q` fall on, first come
+/// first taken, case aside; none where `q` is empty or doesn't match.
+pub fn hits_in(text: &str, q: &str) -> Option<Vec<bool>> {
+    let mut want = q.chars().flat_map(char::to_lowercase).peekable();
+    want.peek()?;
+    let mut out = Vec::new();
+    for c in text.chars() {
+        let hit = want.peek().is_some_and(|w| c.to_lowercase().any(|l| l == *w));
+        if hit {
+            want.next();
+        }
+        out.push(hit);
+    }
+    want.peek().is_none().then_some(out)
+}
+
+/// `s` in `w` columns, cut in the middle (`…` where it is cut), so both
+/// ends of a folder stay.
+pub fn fit_mid(s: &str, w: usize) -> String {
+    if width(s) <= w {
+        return s.to_string();
+    }
+    if w < 3 {
+        return fit_left(s, w);
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let keep = w - 1;
+    let (head, tail) = (keep / 2, keep - keep / 2);
+    let mut out: String = chars[..head.min(chars.len())].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len().saturating_sub(tail)..]);
+    out
+}
+
+/// `text` in `base`, the characters `hits` marks in `hi`.
+fn lit(text: &str, hits: Option<&[bool]>, base: Style, hi: Style) -> Vec<Span<'static>> {
+    let Some(hits) = hits else {
+        return vec![Span::styled(text.to_string(), base)];
+    };
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut run = String::new();
+    let mut on = false;
+    for (c, &h) in text.chars().zip(hits.iter().chain(std::iter::repeat(&false))) {
+        if h != on && !run.is_empty() {
+            out.push(Span::styled(std::mem::take(&mut run), if on { hi } else { base }));
+        }
+        on = h;
+        run.push(c);
+    }
+    if !run.is_empty() {
+        out.push(Span::styled(run, if on { hi } else { base }));
+    }
+    out
+}
+
 /// `s` in `w` columns, cut from the left (`…` where it is cut).
 pub fn fit_left(s: &str, w: usize) -> String {
     if width(s) <= w {
@@ -483,13 +546,23 @@ impl Picker {
     pub fn shown(&self) -> Vec<(usize, Option<usize>)> {
         let q = self.line.text().trim();
         let on_branch = |c: &Cand| c.branch.as_deref().is_some_and(|b| matches(b, q));
+        let cands = self.cands.as_deref().unwrap_or_default();
+        let mut kept: Vec<usize> = (0..cands.len())
+            .filter(|&i| {
+                let c = &cands[i];
+                matches(&c.rel, q) || on_branch(c) || c.copies.iter().any(on_branch)
+            })
+            .collect();
+        // Within a group, a match in the file's name before one only in
+        // its folder (or branch).
+        if !q.is_empty() {
+            kept.sort_by_key(|&i| (group(&cands[i]), !matches(split_rel(&cands[i].rel).0, q)));
+        }
         let mut out = Vec::new();
-        for (i, c) in self.cands.iter().flatten().enumerate() {
-            if matches(&c.rel, q) || on_branch(c) || c.copies.iter().any(on_branch) {
-                out.push((i, None));
-                if self.open.contains(&i) {
-                    out.extend((0..c.copies.len()).map(|j| (i, Some(j))));
-                }
+        for i in kept {
+            out.push((i, None));
+            if self.open.contains(&i) {
+                out.extend((0..cands[i].copies.len()).map(|j| (i, Some(j))));
             }
         }
         out
@@ -712,6 +785,19 @@ impl App {
             Some(c) => {
                 let now = Timestamp::now();
                 let own = p.branch.as_deref().unwrap_or(&p.name);
+                let q = p.line.text().trim();
+                // The names' column: as wide as the longest shown, within
+                // bounds, so the names line up and the folders after them.
+                let longest = shown
+                    .iter()
+                    .skip(top)
+                    .take(rows_h)
+                    .filter_map(|&s| p.cand(s))
+                    .map(|c| width(split_rel(&c.rel).0) + 2)
+                    .max()
+                    .unwrap_or(12);
+                let name_w = longest.clamp(12, (inner_w / 2).clamp(12, 36));
+                let hi = theme::accent().add_modifier(ratatui::style::Modifier::BOLD);
                 for (at, &(i, j)) in shown.iter().enumerate().skip(top) {
                     let Some(cand) = p.cand((i, j)) else { continue };
                     let g = group(&c[i]);
@@ -748,19 +834,48 @@ impl App {
                         let arrow = if p.open.contains(&i) { "▾" } else { "▸" };
                         tail = format!("{tail}  +{} {arrow}", cand.copies.len());
                     }
-                    let room = inner_w.saturating_sub(11 + width(&tail) + 2);
-                    let rel = match j {
-                        Some(_) => format!("  ↳ {}", cand.rel),
-                        None => cand.rel.clone(),
+                    let (name, folder) = split_rel(&cand.rel);
+                    let name = match j {
+                        Some(_) => format!("↳ {name}"),
+                        None => name.to_string(),
                     };
-                    let path = fit_left(&rel, room);
-                    let pad = inner_w.saturating_sub(11 + width(&path) + width(&tail) + 1);
-                    let mut l = Line::from(vec![
-                        mark,
-                        Span::raw(path),
-                        Span::raw(" ".repeat(pad)),
-                        Span::styled(format!("{tail} "), theme::dim()),
-                    ]);
+                    // The letters typed, lit where they fall: in the name
+                    // where it matches alone, else across the folder and
+                    // name.
+                    let (name_hits, folder_hits) = match (hits_in(split_rel(&cand.rel).0, q), j) {
+                        (_, Some(_)) => (None, None),
+                        (Some(h), None) => (Some(h), None),
+                        (None, None) => match hits_in(&cand.rel, q) {
+                            Some(h) if folder != "·" => {
+                                let n = folder.chars().count();
+                                (Some(h[n + 1..].to_vec()), Some(h[..n].to_vec()))
+                            }
+                            h => (h, None),
+                        },
+                    };
+                    let shown_name = fit_left(&name, name_w.saturating_sub(1));
+                    let name_cut = shown_name != name;
+                    let mut spans = vec![mark];
+                    spans.extend(lit(
+                        &shown_name,
+                        name_hits.as_deref().filter(|_| !name_cut),
+                        theme::name(),
+                        hi,
+                    ));
+                    spans.push(Span::raw(" ".repeat(name_w.saturating_sub(width(&shown_name)))));
+                    let room = inner_w.saturating_sub(11 + name_w + width(&tail) + 2);
+                    let shown_folder = fit_mid(folder, room);
+                    let folder_cut = shown_folder != folder;
+                    spans.extend(lit(
+                        &shown_folder,
+                        folder_hits.as_deref().filter(|_| !folder_cut),
+                        theme::dim(),
+                        hi,
+                    ));
+                    let pad = inner_w.saturating_sub(11 + name_w + width(&shown_folder) + width(&tail) + 1);
+                    spans.push(Span::raw(" ".repeat(pad)));
+                    spans.push(Span::styled(format!("{tail} "), theme::dim()));
+                    let mut l = Line::from(spans);
                     if at == p.at {
                         l = l.style(theme::selected());
                     }
@@ -1005,6 +1120,51 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
         // reads the project.
         assert_eq!(crate::tui::app::own_checkout(Some(&a)), Some(a.clone()));
         assert_eq!(crate::tui::app::own_checkout(Some(&main)), None);
+    }
+
+    #[test]
+    fn a_row_shows_the_name_first_and_lights_the_letters_typed() {
+        assert_eq!(split_rel("docs/superpowers/plan.md"), ("plan.md", "docs/superpowers"));
+        assert_eq!(split_rel("README.md"), ("README.md", "·"));
+        assert_eq!(
+            hits_in("plan.md", "pm"),
+            Some(vec![true, false, false, false, false, true, false])
+        );
+        assert_eq!(hits_in("plan.md", "x"), None);
+        assert_eq!(hits_in("plan.md", ""), None);
+        assert_eq!(fit_mid("docs/superpowers/plans", 12), "docs/…/plans");
+        assert_eq!(fit_mid("docs", 12), "docs");
+    }
+
+    #[test]
+    fn a_match_in_the_name_comes_before_one_only_in_the_folder() {
+        let c = |rel: &str| Cand {
+            rel: rel.into(),
+            full: PathBuf::from("/r").join(rel),
+            mark: None,
+            at: None,
+            wrote: None,
+            branch: None,
+            copies: Vec::new(),
+        };
+        let mut p = Picker {
+            folder: "/r".into(),
+            name: "r".into(),
+            branch: None,
+            cands: Some(vec![c("plans/notes.md"), c("docs/plan.md")]),
+            line: line::Line::default(),
+            at: 0,
+            open: Default::default(),
+            target: None,
+            first: Vec::new(),
+            top: Cell::new(0),
+            hit: RefCell::default(),
+        };
+        assert_eq!(p.shown(), [(0, None), (1, None)], "no filter: as found");
+        for ch in "plan".chars() {
+            p.line.key(&KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(p.shown(), [(1, None), (0, None)]);
     }
 
     #[test]
