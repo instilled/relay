@@ -10,6 +10,7 @@ pub mod git;
 pub mod guide;
 pub mod hook;
 pub mod mcp;
+pub mod md;
 pub mod query;
 pub mod rank;
 pub mod rows;

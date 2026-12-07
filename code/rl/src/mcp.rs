@@ -1,7 +1,8 @@
 //! `rl mcp --harness <h>`: a stdio MCP server so agents can message each
-//! other. JSON-RPC 2.0, one message per line. Three tools: `who` (the list's
-//! rows), `send` (drop a file in the recipient's mail folder) and `inbox`
-//! (take your own mail). The recipient is told it has mail as its harness
+//! other. JSON-RPC 2.0, one message per line. Five tools: `who` (the list's
+//! rows), `send` (drop a file in the recipient's mail folder), `inbox` (take
+//! your own mail), and for the notes you write in the reader (`/open`),
+//! `notes` (a file's open ones) and `resolve` (say one is done). The recipient is told it has mail as its harness
 //! tells one (`Harness::notify`): Codex's thread has it queued (`codex queue
 //! … --resume`); an idle Claude of its own background is stopped and carried
 //! on with the mail's line as its prompt, one that has ended carried on so,
@@ -25,7 +26,7 @@ use crate::store::state;
 use anyhow::Result;
 use jiff::Timestamp;
 use rl_core::Home;
-use rl_detect::harness::{Harness, Mail, Notified};
+use rl_detect::harness::{Harness, Mail, Notified, Session};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Write};
@@ -195,6 +196,8 @@ impl Server {
                 Ok((text, claimed)) => (Ok(text), claimed),
                 Err(e) => (Err(e), None),
             },
+            "notes" => (self.notes(&args), None),
+            "resolve" => (self.resolve_note(&args), None),
             _ => return (error(id, -32602, &format!("unknown tool: {name}")), None),
         };
         let reply = ok(
@@ -328,7 +331,7 @@ impl Server {
         let held = sessions::list(&self.home);
         // A held session is found by its name alone; the harnesses are not
         // asked.
-        let (key, address, me, (row_key, mut to), tell) = if let Some(h) = held.iter().find(|h| h.meta.name == to) {
+        let (key, address, me, (row_key, to), tell) = if let Some(h) = held.iter().find(|h| h.meta.name == to) {
             let row = sources::rows(std::slice::from_ref(h), &[], &[], &BTreeSet::new()).remove(0);
             (
                 to.to_string(),
@@ -364,56 +367,44 @@ impl Server {
         let from = me
             .or_else(|| arg(args, "from").map(str::to_string))
             .ok_or("send needs `from`: your own address (who lists it); this session's address is not known")?;
-        let m = Message {
-            from,
-            to: address.clone(),
-            text: text.to_string(),
-            at: Timestamp::now(),
-        };
-        mail::send(&self.home, &key, &m).map_err(|e| format!("could not leave the message: {e}"))?;
-        // What its harness needs to tell it: the name you gave it, and
-        // whether you are attached to it from the list now.
-        let titles = Config::load(&self.home).map(|c| c.list.names).unwrap_or_default();
-        to.relay_name = titles.get(&row_key).filter(|t| !t.is_empty()).cloned();
-        to.attached = crate::store::attached::is(&self.home, &to.harness, &to.id);
-        let told = (self.harnesses)(&to.harness).filter(|_| tell).map(|h| {
-            h.notify(
-                &to,
-                &Mail {
-                    from: m.from.clone(),
-                    from_harness: self.caller.harness.clone(),
-                },
-            )
-        });
-        if let Some(Notified::Woken(forked)) = &told {
-            // Told now: its `Stop` hook does not tell of the same mail again.
-            let _ = mail::set_told(&self.home, &key, m.at);
-            // Woken as a new session on its conversation: its mail, your
-            // name, pin, colour and place for it are the new one's; the old
-            // row is hidden.
-            if let Some(f) = forked {
-                self.carried(&key, &row_key, &to.harness, f);
-            }
-        }
-        let told = told.map(|n| n.words(&to.harness)).unwrap_or_default();
-        Ok(format!("sent to {address}{told}"))
+        deliver(
+            &self.home,
+            &self.harnesses,
+            Recipient {
+                key,
+                address,
+                row_key,
+                session: to,
+                tell,
+            },
+            &from,
+            &self.caller.harness,
+            text,
+        )
     }
 
-    /// The session under mail key `key` (row `row_key`) carried on as `f`:
-    /// what is sent to it goes to `f` from now on, `f` reads what waits for
-    /// it, and what the list keeps for its row is `f`'s row's (`carry`).
-    fn carried(&self, key: &str, row_key: &str, harness: &str, f: &rl_detect::harness::Forked) {
-        if let Err(e) = mail::moved(&self.home, key, &f.session_id) {
-            eprintln!("rl mcp: mail for {key} not moved to {}: {e}", f.session_id);
-        }
-        let to = format!("n:{harness}:{}", f.id);
-        let kept = Config::load(&self.home).and_then(|mut c| {
-            c.list.carry(row_key, &to, Timestamp::now());
-            c.save(&self.home)
-        });
-        if let Err(e) = kept {
-            eprintln!("rl mcp: {row_key} not carried to {to}: {e:#}");
-        }
+    /// The notes sent on the file at `path` and not resolved yet: their
+    /// ids, lines, what they are on and what they say. A relative path is
+    /// under the folder the server runs in (the agent's).
+    fn notes(&self, args: &Value) -> Result<String, String> {
+        let path = arg(args, "path").ok_or("notes needs `path`: the file the notes are on")?;
+        let doc = doc_path(path);
+        let notes =
+            crate::store::notes::load(&self.home, &doc).map_err(|e| format!("could not read its notes: {e}"))?;
+        Ok(crate::store::notes::open_text(&doc, &notes))
+    }
+
+    /// Note `id` resolved, with what you say of it (`reply`): the reader
+    /// shows it so, under the note.
+    fn resolve_note(&self, args: &Value) -> Result<String, String> {
+        let id = arg(args, "id").ok_or("resolve needs `id`: a note's, as notes or the mail lists them")?;
+        let by = if self.caller.harness.is_empty() {
+            "agent"
+        } else {
+            &self.caller.harness
+        };
+        let doc = crate::store::notes::resolve(&self.home, id, arg(args, "reply"), by)?;
+        Ok(format!("resolved {id} on {}", rl_core::display_path(&doc)))
     }
 
     /// Your mail, claimed: the reply's text and the mail to deliver once it
@@ -476,6 +467,126 @@ impl Server {
             .collect::<Vec<_>>()
             .join("\n\n");
         Ok((text, Some(claimed)))
+    }
+}
+
+/// The sender mail from the list goes out as: you, at the keyboard.
+pub const FROM_LIST: &str = "you";
+
+/// A session mail is for, found: where its mail is kept, what it is
+/// called, its row on the list, and whether its harness is told now (not
+/// where it was carried on as a session not listed yet).
+#[derive(Debug, Clone)]
+pub struct Recipient {
+    pub key: String,
+    pub address: String,
+    pub row_key: String,
+    pub session: Session,
+    pub tell: bool,
+}
+
+impl Recipient {
+    /// The session of `row`, one of the list's `rows`, called `address`:
+    /// its mail key is a held session's name, else its conversation id;
+    /// where it was carried on as another on the list, that one.
+    pub fn of_row(home: &Home, rows: &[Row], row: &Row, address: &str) -> Recipient {
+        let key = mail_key(row);
+        let now = mail::now(home, &key);
+        let (row, tell) = match rows.iter().find(|r| mail_key(r) == now) {
+            _ if now == key => (row, true),
+            Some(r) => (r, true),
+            None => (row, false),
+        };
+        Recipient {
+            key: now,
+            address: address.to_string(),
+            row_key: row.key.clone(),
+            session: row.session.clone(),
+            tell,
+        }
+    }
+}
+
+/// Where a row's mail is kept: a held session's name, else its
+/// conversation id (the last part of its key, where none is known).
+fn mail_key(r: &Row) -> String {
+    match r.source {
+        Source::Held => r.session.id.clone(),
+        _ if !r.session.session_id.is_empty() => r.session.session_id.clone(),
+        _ => r.key.rsplit(':').next().unwrap_or_default().to_string(),
+    }
+}
+
+/// Mail from `from` (of `from_harness`) left for `to` and its harness asked
+/// to tell it, as `rl mcp`'s `send` and the reader's notes both do: an idle
+/// Claude is woken (and carried on as a new session where that is what
+/// waking it began), a Codex has it queued, a busy one hears of it from its
+/// hooks, a held one by its ping or at its next inbox. What came of it, in
+/// words; why not, where the mail could not be left.
+pub fn deliver(
+    home: &Home,
+    harnesses: &Harnesses,
+    to: Recipient,
+    from: &str,
+    from_harness: &str,
+    text: &str,
+) -> Result<String, String> {
+    let Recipient {
+        key,
+        address,
+        row_key,
+        session: mut to,
+        tell,
+    } = to;
+    let m = Message {
+        from: from.to_string(),
+        to: address.clone(),
+        text: text.to_string(),
+        at: Timestamp::now(),
+    };
+    mail::send(home, &key, &m).map_err(|e| format!("could not leave the message: {e}"))?;
+    // What its harness needs to tell it: the name you gave it, and
+    // whether you are attached to it from the list now.
+    let titles = Config::load(home).map(|c| c.list.names).unwrap_or_default();
+    to.relay_name = titles.get(&row_key).filter(|t| !t.is_empty()).cloned();
+    to.attached = crate::store::attached::is(home, &to.harness, &to.id);
+    let told = harnesses(&to.harness).filter(|_| tell).map(|h| {
+        h.notify(
+            &to,
+            &Mail {
+                from: m.from.clone(),
+                from_harness: from_harness.to_string(),
+            },
+        )
+    });
+    if let Some(Notified::Woken(forked)) = &told {
+        // Told now: its `Stop` hook does not tell of the same mail again.
+        let _ = mail::set_told(home, &key, m.at);
+        // Woken as a new session on its conversation: its mail, your
+        // name, pin, colour and place for it are the new one's; the old
+        // row is hidden.
+        if let Some(f) = forked {
+            carried(home, &key, &row_key, &to.harness, f);
+        }
+    }
+    let told = told.map(|n| n.words(&to.harness)).unwrap_or_default();
+    Ok(format!("sent to {address}{told}"))
+}
+
+/// The session under mail key `key` (row `row_key`) carried on as `f`:
+/// what is sent to it goes to `f` from now on, `f` reads what waits for
+/// it, and what the list keeps for its row is `f`'s row's (`carry`).
+fn carried(home: &Home, key: &str, row_key: &str, harness: &str, f: &rl_detect::harness::Forked) {
+    if let Err(e) = mail::moved(home, key, &f.session_id) {
+        tracing::warn!("mail for {key} not moved to {}: {e}", f.session_id);
+    }
+    let to = format!("n:{harness}:{}", f.id);
+    let kept = Config::load(home).and_then(|mut c| {
+        c.list.carry(row_key, &to, Timestamp::now());
+        c.save(home)
+    });
+    if let Err(e) = kept {
+        tracing::warn!("{row_key} not carried to {to}: {e:#}");
     }
 }
 
@@ -553,6 +664,19 @@ fn resolve<'a>(entries: &'a [Entry], to: &str) -> Result<&'a Entry, String> {
     })
 }
 
+/// The file `path` names, as the reader keeps its notes: `~` is home, a
+/// relative one is under this process's folder, links resolved where it is
+/// there.
+fn doc_path(path: &str) -> std::path::PathBuf {
+    let p = crate::tui::expand(path);
+    let p = if p.is_absolute() {
+        p
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    std::fs::canonicalize(&p).unwrap_or(p)
+}
+
 fn dedup(keys: Vec<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     keys.into_iter().filter(|k| seen.insert(k.clone())).collect()
@@ -619,6 +743,31 @@ fn tools() -> Value {
                         "description": "Your own address. Only needed where this session's address is not known (see who).",
                     },
                 },
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "notes",
+            "description": "The notes someone wrote on a file in Relay's reader and sent you, not resolved yet: each one's id, the lines and text it is on, and what it says.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file, absolute or relative to your folder." },
+                },
+                "required": ["path"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "resolve",
+            "description": "Mark a note from Relay's reader as done, with an optional reply the reader shows under it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The note's id, as the mail or notes lists it." },
+                    "reply": { "type": "string", "description": "What you did about it, briefly." },
+                },
+                "required": ["id"],
                 "additionalProperties": false,
             },
         },
@@ -907,13 +1056,13 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_three_tools_with_schemas() {
+    fn tools_list_has_five_tools_with_schemas() {
         let f = fixture();
         let s = server(&f, Caller::default());
         let r = drive(&s, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })]);
         let tools = r[0]["result"]["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["who", "send", "inbox"]);
+        assert_eq!(names, ["who", "send", "inbox", "notes", "resolve"]);
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
         assert_eq!(tools[1]["inputSchema"]["required"], json!(["to", "text"]));
     }
@@ -1634,5 +1783,65 @@ mod tests {
         let s = server(&f, Caller::default());
         let r = drive(&s, &[call(1, "nope", json!({}))]);
         assert_eq!(r[0]["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn notes_lists_a_files_sent_notes_and_resolve_marks_one_done_with_a_reply() {
+        use crate::md::anchor::Quote;
+        use crate::store::notes::{self, Note, State};
+        let f = fixture();
+        let doc = f.home.path().join("plan.md");
+        std::fs::write(&doc, "# Plan\n").unwrap();
+        let doc = doc.canonicalize().unwrap();
+        let q = Quote {
+            quote: "Plan".into(),
+            phrase: true,
+            before: String::new(),
+            after: String::new(),
+            lines: (1, 1),
+        };
+        let mut sent = Note::draft("n0a1".into(), q.clone(), "say more".into());
+        sent.state = State::Sent;
+        let draft = Note::draft("n0b2".into(), q, "not yet".into());
+        notes::save(&f.home, &doc, &[sent, draft]).unwrap();
+        let s = server(&f, claude_caller("conv-x"));
+        let listed = ok_text(&s, "notes", json!({ "path": doc.to_str().unwrap() }));
+        assert!(
+            listed.contains("n0a1 · line 1") && listed.contains("say more"),
+            "{listed}"
+        );
+        assert!(!listed.contains("n0b2"), "a draft was not sent: {listed}");
+        let r = drive(&s, &[call(1, "notes", json!({}))]);
+        assert_eq!(r[0]["result"]["isError"], true);
+        assert!(ok_text(&s, "resolve", json!({ "id": "n0a1", "reply": "done" })).starts_with("resolved n0a1"));
+        let n = notes::load(&f.home, &doc).unwrap().remove(0);
+        assert_eq!(n.state, State::Resolved);
+        assert_eq!((n.reply.as_deref(), n.by.as_deref()), (Some("done"), Some("claude")));
+        let r = drive(&s, &[call(2, "resolve", json!({ "id": "n9999" }))]);
+        assert_eq!(r[0]["result"]["isError"], true);
+    }
+
+    #[test]
+    fn mail_from_the_list_is_from_you_and_goes_where_sends_does() {
+        let f = fixture();
+        held(&f.home, "api-claude", None);
+        let rows = sources::rows(&sessions::list(&f.home), &[], &[], &BTreeSet::new());
+        let to = Recipient::of_row(&f.home, &rows, &rows[0], "api-claude");
+        assert_eq!((to.key.as_str(), to.tell), ("api-claude", true));
+        let none: Harnesses = Box::new(|_| None);
+        assert_eq!(
+            deliver(&f.home, &none, to, FROM_LIST, "relay", "notes"),
+            Ok("sent to api-claude".to_string())
+        );
+        let got = mail::waiting(&f.home, "api-claude");
+        assert_eq!((got[0].from.as_str(), got[0].text.as_str()), ("you", "notes"));
+        // Carried on as another: its mail goes to that one.
+        mail::moved(&f.home, "api-claude", "conv-new").unwrap();
+        let to = Recipient::of_row(&f.home, &rows, &rows[0], "api-claude");
+        assert_eq!(
+            (to.key.as_str(), to.tell),
+            ("conv-new", false),
+            "not listed: left for it"
+        );
     }
 }
