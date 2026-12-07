@@ -669,7 +669,14 @@ impl App {
 
     /// The reader shut: back to the list as it was.
     pub fn close_reader(&mut self) {
-        self.reader = None;
+        // The worktree it is in asked again at once, so a hint of it
+        // changed goes as soon as it can.
+        if let Some(r) = self.reader.take()
+            && let Some(root) = r.path.parent().and_then(crate::docs::sweep::checkout_of)
+        {
+            self.sweeps.refresh(root);
+            self.sweep_now = true;
+        }
     }
 
     /// When the reader next looks at its file.
@@ -702,14 +709,22 @@ impl App {
         let home = self.home.clone();
         let mut changed = false;
         for r in &mut self.rows {
+            // Changed in its worktree, unread: read now.
             if let Some(d) = r.docs.as_mut()
-                && d.open == path
-                && let crate::docs::Tag::Plan(_) = d.tag
+                && d.unread.contains(&path)
+            {
+                if !d.read(&path) {
+                    r.docs = None;
+                }
+                changed = true;
+            }
+            if let Some(d) = r.docs.as_mut()
+                && d.plan() == Some(path.as_path())
             {
                 let notes = notes::load(&home, &path).unwrap_or_default();
                 let state =
                     crate::docs::plan_state(crate::store::wrote::changed(&path), reads.get(&path).copied(), &notes);
-                d.tag = crate::docs::Tag::Plan(state);
+                d.plan_is(state);
                 changed = true;
             }
         }

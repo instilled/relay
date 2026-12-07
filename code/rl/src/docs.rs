@@ -4,12 +4,16 @@
 //! What a session wrote comes from its hooks where its harness's tell of the
 //! files its tools write (Claude's `PostToolUse`; `store::wrote`), and from
 //! the files it asked you to read (`rl mcp`'s `show`). For one whose
-//! harness's do not (Codex, a held Gemini), `git status` in its checkout
-//! says: a markdown file changed or new there since the session started is
-//! taken to be its own, asked only of sessions working or active lately and
-//! kept a few seconds (`STATUS_FOR`). Two such sessions in one checkout
-//! cannot be told apart: a file goes to the one active last, which may be
-//! the wrong one.
+//! harness's do not (Codex, a held Gemini), working or active lately, in a
+//! worktree of its own, `git status` there says (`sweep`): a markdown file
+//! changed or new since the session started is taken to be its own. Two
+//! such sessions in one worktree cannot be told apart: a file goes to the
+//! one active last, which may be the wrong one. In the project's main
+//! checkout, shared, git says nothing of whose a file is: hooks only.
+//!
+//! What `git status` says of a session's own worktree also tells every agent
+//! row in it, Claude's included, of the markdown changed there since you
+//! last read it (`read.json`): `▤ README.md · changed`, `▤ 3 md changed`.
 //!
 //! A file is a plan when its path under its checkout's root matches one of
 //! `reader.plans` (`PLANS` where you set none), or when its session asked
@@ -26,8 +30,8 @@ use rl_core::Home;
 use rl_core::state::{RunKind, RunState};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+
+pub mod sweep;
 
 /// What makes a file a plan where `reader.plans` says nothing: superpowers'
 /// specs and plans, a `PLAN.md` anywhere, and any `*.plan.md`.
@@ -37,8 +41,6 @@ pub const PLANS: [&str; 3] = [
     r"\.plan\.md$",
 ];
 
-/// How long a checkout's `git status` is kept before it is asked again.
-const STATUS_FOR: Duration = Duration::from_secs(5);
 /// A session at rest this long is not asked of: what changes now is not its.
 const RECENT: SignedDuration = SignedDuration::from_mins(15);
 /// How many of a plan's first lines a peek shows.
@@ -137,11 +139,17 @@ pub fn plan_state(changed: Option<Timestamp>, read: Option<Timestamp>, notes: &[
     PlanState::Quiet
 }
 
-/// What a row's tag says: its newest plan and how it stands, else its
-/// newest other markdown file.
+/// What a row's tag says: its newest plan and how it stands, else the
+/// markdown changed in its worktree you have not read, else its newest
+/// other markdown file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tag {
     Plan(PlanState),
+    /// `n` files changed since you read them; `name` the newest's.
+    Changed {
+        name: String,
+        n: usize,
+    },
     Other(String),
 }
 
@@ -154,7 +162,19 @@ impl Tag {
             Tag::Plan(PlanState::Sent) => "▤ plan · ✓ sent".into(),
             Tag::Plan(PlanState::Updated) => "▤ plan · updated".into(),
             Tag::Plan(PlanState::Quiet) => "▤ plan".into(),
+            Tag::Changed { name, n: 1 } => format!("▤ {name} · changed"),
+            Tag::Changed { n, .. } => format!("▤ {n} md changed"),
             Tag::Other(name) => format!("▤ {name}"),
+        }
+    }
+
+    /// `words` in `room` columns: one changed file counted rather than
+    /// named where its name does not fit.
+    pub fn words_in(&self, room: usize) -> String {
+        let w = self.words();
+        match self {
+            Tag::Changed { n, .. } if w.chars().count() > room => format!("▤ {n} md changed"),
+            _ => w,
         }
     }
 
@@ -178,8 +198,12 @@ pub struct DocFile {
 pub struct Docs {
     /// Plans first, each newest first.
     pub files: Vec<DocFile>,
+    /// The markdown changed or new in its own worktree that you have not
+    /// read as it stands, newest first.
+    pub unread: Vec<PathBuf>,
     pub tag: Tag,
-    /// What the tag (and `read`) opens: the newest plan, else the newest file.
+    /// What the tag opens: the newest plan, else the newest changed file
+    /// unread, else the newest file. Several unread: the picker.
     pub open: PathBuf,
     /// The plan's first lines, while it wants you: what a peek shows.
     pub head: Vec<String>,
@@ -194,6 +218,74 @@ impl Docs {
     pub fn plan(&self) -> Option<&Path> {
         self.files.iter().find(|f| f.plan).map(|f| f.path.as_path())
     }
+
+    /// Whether the tag opens the picker rather than one file: several
+    /// changed unread.
+    pub fn opens_picker(&self) -> bool {
+        matches!(self.tag, Tag::Changed { n, .. } if n > 1)
+    }
+
+    /// `path` read as it stands: no longer unread, and the tag again where
+    /// no plan has something to say. False where nothing is left to say.
+    pub fn read(&mut self, path: &Path) -> bool {
+        let before = self.unread.len();
+        self.unread.retain(|p| p != path);
+        if self.unread.len() != before
+            && !matches!(self.tag, Tag::Plan(s) if s != PlanState::Quiet)
+            && let Some((tag, open)) = quiet_tag(&self.files, &self.unread)
+        {
+            self.tag = tag;
+            self.open = open;
+        }
+        !(self.files.is_empty() && self.unread.is_empty())
+    }
+
+    /// Its plan stands so now (read, or notes on it changed).
+    pub fn plan_is(&mut self, state: PlanState) {
+        self.tag = Tag::Plan(state);
+        if let Some(plan) = self.plan() {
+            self.open = plan.to_path_buf();
+        }
+        if state == PlanState::Quiet
+            && let Some((tag, open)) = quiet_tag(&self.files, &self.unread)
+        {
+            self.tag = tag;
+            self.open = open;
+        }
+    }
+}
+
+/// The tag where no plan has something to say, and what it opens: the
+/// changed files unread, else its newest plan, quiet, else the newest file
+/// written.
+fn quiet_tag(files: &[DocFile], unread: &[PathBuf]) -> Option<(Tag, PathBuf)> {
+    let name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    if let Some(first) = unread.first() {
+        return Some((
+            Tag::Changed {
+                name: name(first),
+                n: unread.len(),
+            },
+            first.clone(),
+        ));
+    }
+    let first = files.first()?;
+    let tag = match first.plan {
+        true => Tag::Plan(PlanState::Quiet),
+        false => Tag::Other(name(&first.path)),
+    };
+    Some((tag, first.path.clone()))
+}
+
+/// Whether a session counts as active: working, starting, waiting on you,
+/// or at it within `RECENT`.
+pub fn active(r: &Row, now: Timestamp) -> bool {
+    matches!(r.state, RunState::Working | RunState::Starting | RunState::NeedsInput)
+        || r.state_at.is_some_and(|at| now.duration_since(at) < RECENT)
 }
 
 /// Whether a row's harness tells of the files its tools write.
@@ -212,13 +304,10 @@ pub fn file_of(home: &Home, r: &Row) -> Option<PathBuf> {
     }
 }
 
-/// Whether `git status` is asked for a row: an agent whose hooks tell
-/// nothing of what it writes, working or active within `RECENT`.
+/// Whether what `git status` says changed is taken to be a row's: an agent
+/// whose hooks tell nothing of what it writes, active (`active`).
 fn asks_git(r: &Row, now: Timestamp) -> bool {
-    r.kind == RunKind::Agent
-        && !hooks_tell(&r.harness)
-        && (matches!(r.state, RunState::Working | RunState::Starting | RunState::NeedsInput)
-            || r.state_at.is_some_and(|at| now.duration_since(at) < RECENT))
+    r.kind == RunKind::Agent && !hooks_tell(&r.harness) && active(r, now)
 }
 
 /// A row that may have written what `git status` shows changed in its
@@ -282,53 +371,11 @@ pub fn parse_status(out: &[u8]) -> Vec<String> {
     paths
 }
 
-type Status = Vec<(PathBuf, Timestamp)>;
-
-/// The markdown files changed or new in the checkout at `root`, and when
-/// each last changed: asked of git at most every `STATUS_FOR`.
-fn changed_in(root: &Path) -> Status {
-    static KEPT: Mutex<Option<HashMap<PathBuf, (Instant, Status)>>> = Mutex::new(None);
-    if let Ok(kept) = KEPT.lock()
-        && let Some((at, s)) = kept.as_ref().and_then(|k| k.get(root))
-        && at.elapsed() < STATUS_FOR
-    {
-        return s.clone();
-    }
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            "--",
-            "*.md",
-            "*.markdown",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    let status: Status = match out {
-        Ok(o) if o.status.success() => parse_status(&o.stdout)
-            .into_iter()
-            .map(|p| root.join(p))
-            .filter(|p| wrote::is_markdown(p))
-            .filter_map(|p| wrote::changed(&p).map(|at| (p, at)))
-            .collect(),
-        _ => Vec::new(),
-    };
-    if let Ok(mut kept) = KEPT.lock() {
-        kept.get_or_insert_with(HashMap::new)
-            .insert(root.to_path_buf(), (Instant::now(), status.clone()));
-    }
-    status
-}
-
-/// Each row's files and tag, read from `home` (and git, for the rows whose
-/// hooks tell nothing), set on the rows. The list's read does this, off the
-/// list's thread.
-pub fn read(home: &Home, rows: &mut [Row], plans: &Plans) {
+/// Each row's files and tag, read from `home` and from what `git status`
+/// last said of the sessions' own worktrees (`changed`, by checkout:
+/// `sweep::Sweeps::changed`), set on the rows. The list's read does this,
+/// off the list's thread; git itself is asked by the sweeps, not here.
+pub fn read(home: &Home, rows: &mut [Row], plans: &Plans, changed: &HashMap<PathBuf, sweep::Changed>) {
     let now = Timestamp::now();
     let mut tops: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     let mut top = |dir: &Path| {
@@ -336,24 +383,37 @@ pub fn read(home: &Home, rows: &mut [Row], plans: &Plans) {
             .or_insert_with(|| crate::git::toplevel(dir))
             .clone()
     };
+    // Each agent's own worktree, where it has one. A session in the main
+    // checkout shares it with the others there: git cannot say whose a
+    // change is, so it is told of by hooks only.
+    let mut owns: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    let own: Vec<Option<PathBuf>> = rows
+        .iter()
+        .map(|r| {
+            (r.kind == RunKind::Agent)
+                .then(|| {
+                    owns.entry(r.cwd.clone())
+                        .or_insert_with(|| sweep::checkout_of(&r.cwd))
+                        .clone()
+                })
+                .flatten()
+        })
+        .collect();
     // Who may have written what git shows changed.
     let cands: Vec<Candidate> = rows
         .iter()
-        .filter(|r| asks_git(r, now))
-        .filter_map(|r| {
+        .zip(&own)
+        .filter(|(r, _)| asks_git(r, now))
+        .filter_map(|(r, own)| {
             Some(Candidate {
                 key: r.key.clone(),
-                root: top(&r.cwd)?,
+                root: own.clone()?,
                 started: r.started,
                 active: r.state_at,
             })
         })
         .collect();
-    let mut roots: Vec<PathBuf> = cands.iter().map(|c| c.root.clone()).collect();
-    roots.sort();
-    roots.dedup();
-    let changed: HashMap<PathBuf, Status> = roots.into_iter().map(|r| (r.clone(), changed_in(&r))).collect();
-    let mut from_git = attribute(&cands, &changed);
+    let mut from_git = attribute(&cands, changed);
     let reads = wrote::reads(home);
     // What a hook kept is its session's: git's say does not take it.
     let kept: HashMap<String, Vec<Wrote>> = rows
@@ -362,22 +422,39 @@ pub fn read(home: &Home, rows: &mut [Row], plans: &Plans) {
         .filter(|(_, w)| !w.is_empty())
         .collect();
     let told: std::collections::HashSet<PathBuf> = kept.values().flatten().map(|w| w.path.clone()).collect();
-    for r in rows.iter_mut() {
+    for (r, own) in rows.iter_mut().zip(own) {
         let mut files = kept.get(&r.key).cloned().unwrap_or_default();
         for w in from_git.remove(&r.key).unwrap_or_default() {
             if !told.contains(&w.path) && !files.iter().any(|f| f.path == w.path) {
                 files.push(w);
             }
         }
-        r.docs = docs_of(home, files, plans, &reads, &mut top, &r.cwd);
+        let unread = own
+            .and_then(|root| changed.get(&root))
+            .map(|c| unread(c, &reads))
+            .unwrap_or_default();
+        r.docs = docs_of(home, files, unread, plans, &reads, &mut top, &r.cwd);
     }
+}
+
+/// Of the files `changed`, those not read as they stand now (`read.json`
+/// keeps when each stood as you read it), newest first.
+pub fn unread(changed: &[(PathBuf, Timestamp)], reads: &Reads) -> Vec<PathBuf> {
+    let mut out: Vec<&(PathBuf, Timestamp)> = changed
+        .iter()
+        .filter(|(p, at)| reads.get(p).is_none_or(|r| r < at))
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out.into_iter().map(|(p, _)| p.clone()).collect()
 }
 
 /// The files `wrote` as a row's: those still there, plans first; and its
 /// tag.
+#[allow(clippy::too_many_arguments)]
 fn docs_of(
     home: &Home,
     wrote: Vec<Wrote>,
+    unread: Vec<PathBuf>,
     plans: &Plans,
     reads: &Reads,
     top: &mut impl FnMut(&Path) -> Option<PathBuf>,
@@ -407,18 +484,21 @@ fn docs_of(
         .collect();
     files.sort_by(|a, b| b.plan.cmp(&a.plan).then(b.at.cmp(&a.at)));
     files.dedup_by(|a, b| a.path == b.path);
-    let first = files.first()?;
-    let (tag, open) = if first.plan {
-        let notes = notes::load(home, &first.path).unwrap_or_default();
-        let state = plan_state(wrote::changed(&first.path), reads.get(&first.path).copied(), &notes);
-        (Tag::Plan(state), first.path.clone())
-    } else {
-        let name = first
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        (Tag::Other(name), first.path.clone())
+    let (tag, open) = match files.first() {
+        // A plan that says something leads; a quiet one gives way to what
+        // changed unread.
+        Some(first)
+            if first.plan
+                && let state = plan_state(
+                    wrote::changed(&first.path),
+                    reads.get(&first.path).copied(),
+                    &notes::load(home, &first.path).unwrap_or_default(),
+                )
+                && (state != PlanState::Quiet || unread.is_empty()) =>
+        {
+            (Tag::Plan(state), first.path.clone())
+        }
+        _ => quiet_tag(&files, &unread)?,
     };
     let head = if tag.wants() {
         std::fs::read_to_string(&open)
@@ -427,7 +507,13 @@ fn docs_of(
     } else {
         Vec::new()
     };
-    Some(Docs { files, tag, open, head })
+    Some(Docs {
+        files,
+        unread,
+        tag,
+        open,
+        head,
+    })
 }
 
 #[cfg(test)]
@@ -515,6 +601,91 @@ mod tests {
         assert_eq!(Tag::Plan(Unsent(1)).words(), "▤ plan · 1 note unsent");
         assert_eq!(Tag::Plan(Unsent(3)).words(), "▤ plan · 3 notes unsent");
         assert_eq!(Tag::Other("notes.md".into()).words(), "▤ notes.md");
+    }
+
+    #[test]
+    fn a_changed_file_is_unread_until_read_as_it_stands_and_again_once_it_changes() {
+        let changed = vec![(PathBuf::from("/w/a.md"), ts(100)), (PathBuf::from("/w/b.md"), ts(200))];
+        let mut reads = Reads::new();
+        assert_eq!(unread(&changed, &reads), [Path::new("/w/b.md"), Path::new("/w/a.md")]);
+        reads.insert("/w/a.md".into(), ts(100));
+        reads.insert("/w/b.md".into(), ts(150));
+        assert_eq!(unread(&changed, &reads), [Path::new("/w/b.md")], "b changed since");
+        reads.insert("/w/b.md".into(), ts(200));
+        assert!(unread(&changed, &reads).is_empty());
+    }
+
+    #[test]
+    fn the_changed_tag_names_one_counts_several_and_counts_one_where_it_does_not_fit() {
+        let one = Tag::Changed {
+            name: "README.md".into(),
+            n: 1,
+        };
+        assert_eq!(one.words(), "▤ README.md · changed");
+        assert_eq!(one.words_in(40), "▤ README.md · changed");
+        assert_eq!(one.words_in(12), "▤ 1 md changed");
+        let three = Tag::Changed {
+            name: "x.md".into(),
+            n: 3,
+        };
+        assert_eq!(three.words(), "▤ 3 md changed");
+        assert!(!one.wants() && !three.wants(), "never wants you");
+        assert_eq!(
+            Tag::Plan(PlanState::ReadMe).words_in(3),
+            "▤ plan · read me",
+            "cut where drawn"
+        );
+    }
+
+    #[test]
+    fn a_plan_with_something_to_say_leads_a_quiet_one_gives_way_to_what_changed() {
+        let file = |p: &str, plan: bool| DocFile {
+            path: p.into(),
+            plan,
+            at: ts(1),
+        };
+        let mut d = Docs {
+            files: vec![file("/w/PLAN.md", true), file("/w/x.md", false)],
+            unread: vec!["/w/README.md".into(), "/w/b.md".into()],
+            tag: Tag::Plan(PlanState::ReadMe),
+            open: "/w/PLAN.md".into(),
+            head: Vec::new(),
+        };
+        // Read, one changed file: the plan still has its say.
+        assert!(d.read(Path::new("/w/b.md")));
+        assert_eq!(d.tag, Tag::Plan(PlanState::ReadMe));
+        // The plan read: quiet, it gives way.
+        d.plan_is(PlanState::Quiet);
+        assert_eq!(
+            d.tag,
+            Tag::Changed {
+                name: "README.md".into(),
+                n: 1
+            }
+        );
+        assert_eq!(d.open, Path::new("/w/README.md"));
+        assert!(!d.opens_picker());
+        // That read too: the plan again.
+        assert!(d.read(Path::new("/w/README.md")));
+        assert_eq!(
+            (d.tag.clone(), d.open.clone()),
+            (Tag::Plan(PlanState::Quiet), "/w/PLAN.md".into())
+        );
+        // Nothing written, the last changed one read: nothing to say.
+        let mut d = Docs {
+            files: Vec::new(),
+            unread: vec!["/w/a.md".into(), "/w/b.md".into()],
+            tag: Tag::Changed {
+                name: "a.md".into(),
+                n: 2,
+            },
+            open: "/w/a.md".into(),
+            head: Vec::new(),
+        };
+        assert!(d.opens_picker());
+        assert!(d.read(Path::new("/w/a.md")));
+        assert_eq!(d.tag.words(), "▤ b.md · changed");
+        assert!(!d.read(Path::new("/w/b.md")));
     }
 
     #[test]

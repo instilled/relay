@@ -8,6 +8,7 @@ use super::live::Said;
 use crate::badges::{self, Badges};
 use crate::config::{Config, Grouping, ListPrefs};
 use crate::docs::Plans;
+use crate::docs::sweep::Sweeps;
 use crate::git::{self, Checkouts};
 use crate::rows::{self, Context, Head, Line};
 use crate::setup;
@@ -174,6 +175,12 @@ pub struct App {
     read: u64,
     /// The checkouts of the projects' folders.
     pub checkouts: Checkouts,
+    /// What `git status` last said of the sessions' own worktrees: the
+    /// markdown changed there (`docs::sweep`), asked off the UI thread.
+    pub sweeps: Sweeps,
+    /// A sweep is to start now (`main_loop`): the reader closed on a file
+    /// in a session's worktree.
+    pub sweep_now: bool,
     badges: Badges,
     /// How each row's pull request stands, by its URL, as `gh` last said.
     pub prs: HashMap<String, String>,
@@ -279,6 +286,8 @@ impl App {
             native: Said::default(),
             read: 0,
             checkouts: Checkouts::new(),
+            sweeps: Sweeps::default(),
+            sweep_now: false,
             badges,
             prs: HashMap::new(),
             awaiting: None,
@@ -334,15 +343,34 @@ impl App {
         let _all = trace::span("reload");
         self.heard_config();
         self.read += 1;
-        let rows = read_rows(&self.home, &self.native, &self.plans);
+        let rows = read_rows(&self.home, &self.native, &self.plans, &self.sweeps);
         self.take_rows(rows);
     }
 
     /// What reading the rows again takes, for `read_rows` off the UI
     /// thread; `read_done` takes what it read.
-    pub fn to_read(&mut self) -> (u64, Home, Said, Plans) {
+    pub fn to_read(&mut self) -> (u64, Home, Said, Plans, Sweeps) {
         self.heard_config();
-        (self.read, self.home.clone(), self.native.clone(), self.plans.clone())
+        (
+            self.read,
+            self.home.clone(),
+            self.native.clone(),
+            self.plans.clone(),
+            self.sweeps.clone(),
+        )
+    }
+
+    /// What a sweep of the sessions' worktrees takes (`Sweeps::sweep`, off
+    /// the UI thread): each agent's folder, and whether it is active.
+    pub fn to_sweep(&self) -> (Sweeps, Vec<(PathBuf, bool)>) {
+        let now = Timestamp::now();
+        let sessions = self
+            .rows
+            .iter()
+            .filter(|r| r.kind == rl_core::state::RunKind::Agent)
+            .map(|r| (r.cwd.clone(), crate::docs::active(r, now)))
+            .collect();
+        (self.sweeps.clone(), sessions)
     }
 
     /// The rows read off the UI thread for `to_read`'s `read`. Passed over
@@ -692,7 +720,7 @@ impl App {
 /// Every row, from the session and hook files under `home` and the
 /// harnesses' rows `native` said: the costly part of a reload, which
 /// touches nothing of the list's, so it can be done off the UI thread.
-pub fn read_rows(home: &Home, native: &Said, plans: &Plans) -> Vec<Row> {
+pub fn read_rows(home: &Home, native: &Said, plans: &Plans, sweeps: &Sweeps) -> Vec<Row> {
     let files = trace::span("reload.files");
     let held = sessions::list(home);
     let hooked = state::list(home, Timestamp::now());
@@ -701,7 +729,7 @@ pub fn read_rows(home: &Home, native: &Said, plans: &Plans) -> Vec<Row> {
     let mut rows = sources::rows(&held, &hooked, &native.rows, &native.answered);
     drop(made);
     let _docs = trace::span("reload.docs");
-    crate::docs::read(home, &mut rows, plans);
+    crate::docs::read(home, &mut rows, plans, &sweeps.changed());
     rows
 }
 
@@ -727,7 +755,5 @@ fn config_at(home: &Home) -> Option<std::time::SystemTime> {
 /// The linked worktree `cwd` is in, if it is in one: a session there reads
 /// its own copy of the project's files.
 pub fn own_checkout(cwd: Option<&std::path::Path>) -> Option<PathBuf> {
-    let cwd = cwd?;
-    let top = crate::git::toplevel(cwd)?;
-    (crate::git::project(cwd).as_ref() != Some(&top) && top.is_dir()).then_some(top)
+    crate::git::own_checkout(cwd?)
 }

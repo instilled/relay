@@ -13,7 +13,9 @@
 //! Besides the phases, `note` lines: `@<ms since born> <what>` — every input
 //! event the list reads (`key …`, `mouse <kind> <col>,<row>`, `paste`) and
 //! when the screen was taken back (`screen.taken`) and its settle done
-//! (`screen.settled`), so what came in a handover can be read off.
+//! (`screen.settled`), so what came in a handover can be read off; and each
+//! sweep of the sessions' worktrees for changed markdown (`docs::sweep`):
+//! `sweep asked <n> of <m> checkouts in <ms> ms`.
 
 use rl_core::Home;
 use std::io::Write;
