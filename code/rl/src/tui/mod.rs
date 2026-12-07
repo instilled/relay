@@ -20,19 +20,26 @@ mod line;
 mod live;
 mod mark;
 mod onboard;
+mod over;
 mod peek;
+mod reader;
 mod remove;
 mod report;
 mod select;
 mod slash;
-mod theme;
+pub(crate) mod theme;
 pub mod wizard;
 
+#[cfg(test)]
+mod changed_tests;
+#[cfg(test)]
+mod over_tests;
 #[cfg(test)]
 mod tests;
 
 pub use app::App;
 use app::{Hand, To};
+pub use cmdline::expand;
 
 use crate::store::sessions;
 use crate::{attach, badges, sources, trace};
@@ -128,6 +135,9 @@ impl App {
         // the tick, and what the harnesses say are read there, so a key
         // meanwhile is not kept waiting.
         let mut reads = Reads::default();
+        // The sessions' worktrees, asked what markdown changed in them.
+        let mut sweeper = Sweeper::default();
+        sweeper.ask(self);
         // What woke the list, and when: timed to its frame (`trace`).
         let mut woke: Option<(&'static str, Option<std::time::Instant>)> = None;
         while !self.quit {
@@ -136,6 +146,7 @@ impl App {
                 trace::since(why, at);
             }
             let peek_at = self.peek_due().map(tokio::time::Instant::from_std);
+            let reader_at = self.reader_due().map(tokio::time::Instant::from_std);
             tokio::select! {
                 ev = input.next() => {
                     woke = Some(("frame.key", trace::now()));
@@ -153,6 +164,13 @@ impl App {
                     woke = Some(("frame.tick", trace::now()));
                     self.regit();
                     reads.ask(self);
+                    sweeper.ask(self);
+                }
+                new = sweeper.next() => {
+                    if new {
+                        reads.ask(self);
+                    }
+                    sweeper.again(self);
                 }
                 () = native.changed() => {
                     woke = Some(("frame.native", trace::now()));
@@ -181,6 +199,18 @@ impl App {
                 // The peek pane: the row under the cursor asked once it has
                 // settled, and again while it stays; what came, shown.
                 () = until(peek_at) => self.ask_peek(),
+                Some(found) = self.picks.join_next(), if !self.picks.is_empty() => {
+                    if let Ok(f) = found {
+                        self.picked(f);
+                    }
+                }
+                // The reader's file and notes, looked at for a change.
+                () = until(reader_at) => self.reader_look(),
+                Some(said) = self.reader_git.join_next(), if !self.reader_git.is_empty() => {
+                    if let Ok(g) = said {
+                        self.git_said(g);
+                    }
+                }
                 Some(peeked) = self.peeks.join_next(), if !self.peeks.is_empty() => {
                     woke = Some(("frame.peek", trace::now()));
                     if let Ok(p) = peeked {
@@ -191,10 +221,19 @@ impl App {
             if std::mem::take(&mut self.ask_native) {
                 native.ask_now();
             }
+            if std::mem::take(&mut self.sweep_now) {
+                sweeper.ask(self);
+            }
             // A key, or a conversation carried on, gives the terminal away:
             // the session gets it, passed through; the list comes back when
-            // it lets go. The harnesses are not asked meanwhile.
-            if let Some(hand) = self.hand.take() {
+            // it lets go. The harnesses are not asked meanwhile. A session
+            // `read` paused, once its picker is done, gets it back.
+            let next = match self.hand.take() {
+                Some(hand) => Some((hand, None, None)),
+                None if std::mem::take(&mut self.back_to) => self.over.take().map(|o| (o.hand, o.paused, o.mark)),
+                None => None,
+            };
+            if let Some((hand, paused, here)) = next {
                 // What woke the list is not timed over the attach.
                 woke = None;
                 trace::begin(match hand.to {
@@ -204,8 +243,12 @@ impl App {
                 drop(input);
                 hand_screen();
                 native.pause();
-                let words = tokio::select! {
-                    words = hand_over(&self.home, &hand) => words,
+                let watch = attach::Watch {
+                    detach: self.config.keys.detach,
+                    read: Some(self.config.keys.read),
+                };
+                let handed = tokio::select! {
+                    handed = hand_over(&self.home, &hand, paused, here, watch) => handed,
                     // Dropping the attach lets go: a held session's
                     // connection closes (it keeps running), raw mode is
                     // given back.
@@ -226,7 +269,11 @@ impl App {
                 // The list read again and drawn while the terminal settles;
                 // then what came in the handover is dropped.
                 let back = trace::span("return.back");
-                self.back(&hand.key, words);
+                match handed {
+                    Handed::Back(words) => self.back(&hand.key, words),
+                    // `read`: the session goes on under the picker.
+                    Handed::Read(paused, here) => self.read_over(hand, paused, here),
+                }
                 drop(back);
                 self.frame(terminal, &mut title)?;
                 trace::end("return.held");
@@ -320,9 +367,9 @@ impl Reads {
             self.again = true;
             return;
         }
-        let (at, home, native) = app.to_read();
+        let (at, home, native, plans, sweeps) = app.to_read();
         self.task = Some(tokio::task::spawn_blocking(move || {
-            (at, app::read_rows(&home, &native))
+            (at, app::read_rows(&home, &native, &plans, &sweeps))
         }));
     }
 
@@ -342,6 +389,45 @@ impl Reads {
         let read = task.await.ok();
         self.task = None;
         read
+    }
+}
+
+/// The sessions' worktrees asked what markdown changed in them
+/// (`docs::sweep`), off the UI thread: never more than one sweep at a
+/// time, one asked meanwhile run once after it.
+#[derive(Default)]
+struct Sweeper {
+    task: Option<tokio::task::JoinHandle<bool>>,
+    again: bool,
+}
+
+impl Sweeper {
+    /// A sweep of the checkouts due now, or once the one under way is done.
+    fn ask(&mut self, app: &App) {
+        if self.task.is_some() {
+            self.again = true;
+            return;
+        }
+        let (sweeps, sessions) = app.to_sweep();
+        self.task = Some(tokio::task::spawn_blocking(move || sweeps.sweep(&sessions)));
+    }
+
+    /// The sweep asked for while the last one ran, now.
+    fn again(&mut self, app: &App) {
+        if std::mem::take(&mut self.again) {
+            self.ask(app);
+        }
+    }
+
+    /// Whether the sweep under way found something new, once it is done.
+    /// Never, with none under way.
+    async fn next(&mut self) -> bool {
+        let Some(task) = self.task.as_mut() else {
+            return std::future::pending().await;
+        };
+        let new = task.await.unwrap_or(false);
+        self.task = None;
+        new
     }
 }
 
@@ -369,7 +455,7 @@ impl App {
                 Some(Err(e)) => return Err(e.into()),
                 None => self.quit = true,
             }
-            if self.quit || self.hand.is_some() || taken == BURST {
+            if self.quit || self.hand.is_some() || self.back_to || taken == BURST {
                 break;
             }
             // Polled with this task's own waker: what is not there yet wakes
@@ -418,30 +504,69 @@ pub(crate) fn guard_panics() {
     });
 }
 
-/// The terminal handed to what `enter` asked for, until it is let go of or
-/// ends; then what came of it, in words for the footer.
-async fn hand_over(home: &Home, hand: &Hand) -> String {
+/// What came of handing the terminal over.
+enum Handed {
+    /// Let go of, or ended: the words for the footer.
+    Back(String),
+    /// `read`: the session goes on — a native one paused here, with the mark
+    /// that says you are attached to it — while the list's picker has the
+    /// screen.
+    Read(
+        Option<Box<attach::native::Paused>>,
+        Option<crate::store::attached::Mark>,
+    ),
+}
+
+/// The terminal handed to what `enter` asked for (or given back to one
+/// `read` paused), until it is let go of, ends or `read` is pressed; then
+/// what came of it.
+async fn hand_over(
+    home: &Home,
+    hand: &Hand,
+    paused: Option<Box<attach::native::Paused>>,
+    here: Option<crate::store::attached::Mark>,
+    watch: attach::Watch,
+) -> Handed {
     let title = &hand.title;
     match &hand.to {
-        To::Held(meta) => match attach::held::attach(home, meta).await {
-            Ok(ended) => back_words(title, &ended),
-            Err(e) => format!("attach {title}: {e:#}"),
+        To::Held(meta) => match attach::held::attach(home, meta, watch).await {
+            Ok(attach::Ended::Read) => Handed::Read(None, None),
+            Ok(ended) => Handed::Back(back_words(title, &ended)),
+            Err(e) => Handed::Back(format!("attach {title}: {e:#}")),
         },
         To::Argv { argv } => {
             // Mail for it meanwhile is left to its hooks: it is not stopped
-            // under you.
-            let _here = mark(home, &hand.key);
-            match attach::native::hold(argv, None, title).await {
-                Ok(attach::native::Back::Detached) => back_words(title, &attach::Ended::Detached),
-                Ok(attach::native::Back::Ended(exit)) => back_words(title, &attach::held::exit_words(title, &exit).0),
-                Err(e) => format!("attach {title}: {e:#}"),
-            }
+            // under you, nor while the picker is over it.
+            let here = here.or_else(|| mark(home, &hand.key));
+            let ran = match paused {
+                Some(p) => attach::native::resume(*p, title, watch).await,
+                None => attach::native::hold(argv, None, title, watch).await,
+            };
+            native_handed(title, ran, here)
         }
-        To::Here { argv, cwd } => match attach::native::hold(argv, Some(cwd), title).await {
-            Ok(attach::native::Back::Detached) => back_words(title, &attach::Ended::Detached),
-            Ok(attach::native::Back::Ended(exit)) => back_words(title, &attach::held::exit_words(title, &exit).0),
-            Err(e) => format!("attach {title}: {e:#}"),
-        },
+        To::Here { argv, cwd } => {
+            let ran = match paused {
+                Some(p) => attach::native::resume(*p, title, watch).await,
+                None => attach::native::hold(argv, Some(cwd), title, watch).await,
+            };
+            native_handed(title, ran, None)
+        }
+    }
+}
+
+/// What came of a native attach.
+fn native_handed(
+    title: &str,
+    ran: anyhow::Result<attach::native::Back>,
+    here: Option<crate::store::attached::Mark>,
+) -> Handed {
+    match ran {
+        Ok(attach::native::Back::Read(p)) => Handed::Read(Some(p), here),
+        Ok(attach::native::Back::Detached) => Handed::Back(back_words(title, &attach::Ended::Detached)),
+        Ok(attach::native::Back::Ended(exit)) => {
+            Handed::Back(back_words(title, &attach::held::exit_words(title, &exit).0))
+        }
+        Err(e) => Handed::Back(format!("attach {title}: {e:#}")),
     }
 }
 
@@ -458,7 +583,9 @@ fn mark(home: &Home, key: &str) -> Option<crate::store::attached::Mark> {
 /// What the footer says once an attach is over.
 pub fn back_words(title: &str, ended: &attach::Ended) -> String {
     match ended {
-        attach::Ended::Detached | attach::Ended::Left => format!("let go of {title} · it keeps going"),
+        attach::Ended::Detached | attach::Ended::Read | attach::Ended::Left => {
+            format!("let go of {title} · it keeps going")
+        }
         attach::Ended::Exit { how, .. } => format!("{title} ended ({how})"),
         attach::Ended::Closed => format!("lost the connection to {title} · it may still be going"),
     }

@@ -105,6 +105,21 @@ impl Home {
     pub fn attached_dir(&self) -> PathBuf {
         self.0.join("attached")
     }
+    /// Your notes on files opened in the reader (`/open`): one file per
+    /// document, named by its path, kept outside the document.
+    pub fn notes_dir(&self) -> PathBuf {
+        self.0.join("notes")
+    }
+    /// The markdown files a session Relay does not hold wrote, as its hooks
+    /// told (or it asked you to read with `show`): `wrote/<agent>/<id>.json`.
+    /// A held session keeps its own in its folder (`wrote.json`).
+    pub fn wrote_dir(&self) -> PathBuf {
+        self.0.join("wrote")
+    }
+    /// Which files you have read in the reader, and as they stood then.
+    pub fn read_json(&self) -> PathBuf {
+        self.0.join("read.json")
+    }
     pub fn config_json(&self) -> PathBuf {
         self.0.join("config.json")
     }
@@ -173,6 +188,7 @@ mod tests {
         assert_eq!(home.sessions_dir(), Path::new("/h/sessions"));
         assert_eq!(home.state_dir(), Path::new("/h/state"));
         assert_eq!(home.mail_dir(), Path::new("/h/mail"));
+        assert_eq!(home.notes_dir(), Path::new("/h/notes"));
         assert_eq!(home.config_json(), Path::new("/h/config.json"));
         assert_eq!(home.session_socket_for("a"), Path::new("/h/sessions/a/sock"));
     }

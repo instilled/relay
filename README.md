@@ -135,6 +135,9 @@ its own (`rl-session`), so closing the terminal or the laptop costs nothing.
 doing (Claude's `claude logs`, a Codex thread's last turns, a held session's screen) and follows the
 cursor as you move; nothing is sent to it. `space` or `esc` shuts it.
 
+`/open docs/plan.md` reads a markdown file full screen; `c` notes a block, `s` mails the notes to a session (`t` picks which).
+A plan a session wrote shows on its row as `▤ plan · read me`; `ctrl+]` reads it, from the list or attached.
+
 Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return) to
 `~/.relay/trace.log`.
 
@@ -235,7 +238,7 @@ empty thread (no name, no prompt yet) isn't listed.
 
 ## Messaging
 
-After setup, every agent has three tools from Relay's MCP server: `who`, `send` and `inbox`. Ask in
+After setup, every agent has three messaging tools from Relay's MCP server: `who`, `send` and `inbox`. Ask in
 plain words:
 
 > ask the codex session in moonbase to review my diff and send me what it finds

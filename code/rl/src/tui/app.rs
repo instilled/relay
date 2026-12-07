@@ -7,6 +7,8 @@ use super::line;
 use super::live::Said;
 use crate::badges::{self, Badges};
 use crate::config::{Config, Grouping, ListPrefs};
+use crate::docs::Plans;
+use crate::docs::sweep::Sweeps;
 use crate::git::{self, Checkouts};
 use crate::rows::{self, Context, Head, Line};
 use crate::setup;
@@ -158,6 +160,8 @@ enum Slot {
 pub struct App {
     pub home: Home,
     pub config: Config,
+    /// What makes a file a plan, from `config.reader.plans`.
+    pub plans: Plans,
     /// When `config.json` was last read or written here: one changed since
     /// (`rl mcp` carrying a row on) is read again (`heard_config`).
     config_at: Option<std::time::SystemTime>,
@@ -171,6 +175,12 @@ pub struct App {
     read: u64,
     /// The checkouts of the projects' folders.
     pub checkouts: Checkouts,
+    /// What `git status` last said of the sessions' own worktrees: the
+    /// markdown changed there (`docs::sweep`), asked off the UI thread.
+    pub sweeps: Sweeps,
+    /// A sweep is to start now (`main_loop`): the reader closed on a file
+    /// in a session's worktree.
+    pub sweep_now: bool,
     badges: Badges,
     /// How each row's pull request stands, by its URL, as `gh` last said.
     pub prs: HashMap<String, String>,
@@ -231,6 +241,24 @@ pub struct App {
     pub hit: RefCell<ListHit>,
     /// How tall the list was, for paging.
     pub list_h: Cell<u16>,
+    /// `ctrl+p` or `/open` alone: the markdown files of a project to pick
+    /// from, while it is open (`reader::pick`).
+    pub picker: Option<super::reader::pick::Picker>,
+    /// Its files being found, off the UI thread.
+    pub picks: JoinSet<super::reader::pick::Found>,
+    /// `/open`: the reader over the list, while it is open (`reader`).
+    pub reader: Option<Box<super::reader::Reader>>,
+    /// What `git status` says of the reader's file, being asked off the UI
+    /// thread.
+    pub reader_git: JoinSet<super::reader::GitSaid>,
+    /// A session `read` paused under the picker and reader (`over`).
+    pub over: Option<super::over::Over>,
+    /// The picker over it is done: the terminal goes back to it next
+    /// (`main_loop`).
+    pub back_to: bool,
+    /// What tells a session it has mail, by its harness's name: the notes
+    /// the reader sends go through it (tests put a stand-in here).
+    pub harnesses: fn(&str) -> Option<&'static dyn rl_detect::harness::Harness>,
     /// Whether the keys stand as a grid in the footer's place (`^h`).
     pub help: bool,
     pub flash: Option<(String, Instant)>,
@@ -247,15 +275,19 @@ impl App {
     pub fn new(home: Home) -> Result<App> {
         let config_at = config_at(&home);
         let config = Config::load(&home)?;
+        super::help::bind(&config.keys);
         let badges = Badges::new(home.plugins_dir(), badges::EVERY, badges::WAIT);
         let mut app = App {
             home,
+            plans: Plans::new(config.reader.plans.as_deref()),
             config,
             config_at,
             rows: Vec::new(),
             native: Said::default(),
             read: 0,
             checkouts: Checkouts::new(),
+            sweeps: Sweeps::default(),
+            sweep_now: false,
             badges,
             prs: HashMap::new(),
             awaiting: None,
@@ -283,6 +315,13 @@ impl App {
             scroll: Cell::new(0),
             hit: RefCell::default(),
             list_h: Cell::new(0),
+            picker: None,
+            picks: JoinSet::new(),
+            reader: None,
+            reader_git: JoinSet::new(),
+            over: None,
+            back_to: false,
+            harnesses: sources::harness,
             help: false,
             flash: None,
             arm: None,
@@ -304,15 +343,34 @@ impl App {
         let _all = trace::span("reload");
         self.heard_config();
         self.read += 1;
-        let rows = read_rows(&self.home, &self.native);
+        let rows = read_rows(&self.home, &self.native, &self.plans, &self.sweeps);
         self.take_rows(rows);
     }
 
     /// What reading the rows again takes, for `read_rows` off the UI
     /// thread; `read_done` takes what it read.
-    pub fn to_read(&mut self) -> (u64, Home, Said) {
+    pub fn to_read(&mut self) -> (u64, Home, Said, Plans, Sweeps) {
         self.heard_config();
-        (self.read, self.home.clone(), self.native.clone())
+        (
+            self.read,
+            self.home.clone(),
+            self.native.clone(),
+            self.plans.clone(),
+            self.sweeps.clone(),
+        )
+    }
+
+    /// What a sweep of the sessions' worktrees takes (`Sweeps::sweep`, off
+    /// the UI thread): each agent's folder, and whether it is active.
+    pub fn to_sweep(&self) -> (Sweeps, Vec<(PathBuf, bool)>) {
+        let now = Timestamp::now();
+        let sessions = self
+            .rows
+            .iter()
+            .filter(|r| r.kind == rl_core::state::RunKind::Agent)
+            .map(|r| (r.cwd.clone(), crate::docs::active(r, now)))
+            .collect();
+        (self.sweeps.clone(), sessions)
     }
 
     /// The rows read off the UI thread for `to_read`'s `read`. Passed over
@@ -360,6 +418,8 @@ impl App {
         }
         self.config_at = at;
         if let Ok(c) = Config::load(&self.home) {
+            self.plans = Plans::new(c.reader.plans.as_deref());
+            super::help::bind(&c.keys);
             self.config = c;
         }
     }
@@ -622,6 +682,17 @@ impl App {
         here.filter(|p| p.is_dir()).unwrap_or_else(|| self.started_in.clone())
     }
 
+    /// Where the reader looks for the row under the cursor: the checkout
+    /// its session works in, where that is a worktree of its project, else
+    /// the project (`line_folder`).
+    pub fn reading_folder(&self) -> PathBuf {
+        let cwd = match self.selected() {
+            Some(Line::Session(r)) => Some(r.cwd.clone()),
+            _ => None,
+        };
+        own_checkout(cwd.as_deref()).unwrap_or_else(|| self.line_folder())
+    }
+
     /// What the line typed would start, if anything is typed.
     pub fn detected(&self) -> Option<cmdline::Detected<'static>> {
         self.detected_in(self.cmd.line.text())
@@ -649,13 +720,17 @@ impl App {
 /// Every row, from the session and hook files under `home` and the
 /// harnesses' rows `native` said: the costly part of a reload, which
 /// touches nothing of the list's, so it can be done off the UI thread.
-pub fn read_rows(home: &Home, native: &Said) -> Vec<Row> {
+pub fn read_rows(home: &Home, native: &Said, plans: &Plans, sweeps: &Sweeps) -> Vec<Row> {
     let files = trace::span("reload.files");
     let held = sessions::list(home);
     let hooked = state::list(home, Timestamp::now());
     drop(files);
-    let _made = trace::span("reload.rows");
-    sources::rows(&held, &hooked, &native.rows, &native.answered)
+    let made = trace::span("reload.rows");
+    let mut rows = sources::rows(&held, &hooked, &native.rows, &native.answered);
+    drop(made);
+    let _docs = trace::span("reload.docs");
+    crate::docs::read(home, &mut rows, plans, &sweeps.changed());
+    rows
 }
 
 /// The programs on `PATH`: as kept, else as the scan under way says (waited
@@ -675,4 +750,10 @@ pub(super) fn commands_of<'a>(
 /// When `config.json` in `home` was last changed; None where it is not.
 fn config_at(home: &Home) -> Option<std::time::SystemTime> {
     std::fs::metadata(home.config_json()).and_then(|m| m.modified()).ok()
+}
+
+/// The linked worktree `cwd` is in, if it is in one: a session there reads
+/// its own copy of the project's files.
+pub fn own_checkout(cwd: Option<&std::path::Path>) -> Option<PathBuf> {
+    crate::git::own_checkout(cwd?)
 }

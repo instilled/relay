@@ -38,7 +38,10 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | `sessions/<name>/` | a held session: `meta.json`, `state.json` (from the screen), `hook.json` (from its hooks), `exit`, `sock` |
 | `state/<agent>/<id>.json` | a session Relay doesn't hold, as its hooks tell it |
 | `mail/<key>/` | waiting messages; `delivered/` kept 7 days |
-| `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours). Strict |
+| `notes/<project>-<hash>/<path>.json` | your notes on a file in the reader, by its path inside its checkout (every worktree of a repo shares them; outside git, `notes/<sha256 of path>.json`): draft, sent or resolved, each with the text it is on |
+| `wrote/<agent>/<id>.json`, `sessions/<name>/wrote.json` | the markdown a session wrote (its hooks) or asked you to read (`show`), newest first |
+| `read.json` | each file you have read in the reader, as it stood (its last change) then |
+| `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.plans`. Strict |
 | `detect/*.yaml`, `plugins/` | your profile overrides; badge scripts (`gh-pr`) |
 | `drift/` | what Relay noticed a harness change in |
 | `trace.log` | phase timings, only under `RL_TRACE=1` |
@@ -58,7 +61,8 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   as its prompt; `!` runs the line in a held shell; `/` is a command.
 - **Attach.** A held session: its socket, the screen, then live bytes; `ctrl+\` detaches: the byte
   `0x1c`, or the escape a terminal sends once the program has switched on an enhanced keyboard
-  (kitty `ESC[92;5u`, xterm `ESC[27;5;92~`; `attach::find_detach`). A native
+  (kitty `ESC[92;5u`, xterm `ESC[27;5;92~`; `keys::find`, any ctrl key in all three; `keys.detach`
+  and `keys.read` in `config.json` must be ctrl keys, `keys.back` is any). A native
   one: its harness's attach argv in this terminal (`attach::native`). Which a row gets is
   `Harness::attach`. Going, the screen is handed over inside a synchronized update
   (`tui::hand_screen`), so the shell's screen from before `rl` never shows in between; it ends when
@@ -76,6 +80,48 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   blocking thread once the cursor has rested on a row (150 ms), again every 1.5 s while it stays;
   an answer for a row the cursor has left is dropped, so a slow harness never holds up a key.
   Read only: nothing is sent to the session. `space` or `esc` shuts it.
+- **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of markdown files from
+  `git ls-files`: on a session, its own checkout's first (its worktree where it has one; changed
+  and new before the rest), then what changed only in the project's other worktrees, with their
+  branch; on no session, every checkout's together, newest first; one row per path inside the
+  checkout, its copies with other text under `→`; found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
+  offsets, syntect for code) over the whole screen, under a header that keeps its context in sight:
+  project, branch and path inside the checkout (and the branches holding other text of it, `w`
+  to switch), what `git status` says of it (asked off the UI thread with the file's check)
+  and its age, the row it was opened from, who notes go to, and the headings the top line is
+  under. A note is on blocks or a phrase
+  and keeps their text and some around it (`md::anchor`), so it is found again when the file
+  changes (looked at every second), else shown as orphaned; notes live in `notes/`, never in the
+  file. `s` sends the drafts as one mail from `you` to the row it was opened from, or the one `t`
+  picks, through the same `mcp::deliver` as `send`; an agent answers with `resolve`. Where a
+  session wrote the file, the header says `by` it, and `plan` for a plan.
+- **What a session wrote** (`docs.rs`, `store/wrote.rs`). Claude's `PostToolUse` (Write, Edit,
+  MultiEdit; the profile's `wrote`) has `rl hook` keep each markdown file it wrote. For a session
+  whose hooks don't say (Codex, a held one), working or lately active, in a worktree of its own: a
+  changed markdown file there modified since it started is its; two in one worktree, the one active
+  last (a guess); the main checkout is shared, so hooks only. `git --no-optional-locks status` of
+  each session's own worktree (`docs/sweep.rs`: off the UI thread, one sweep at a time, one call
+  per worktree, every 10s where a session is active, else 60s, and at once when the reader closes
+  on a file there) also tells every agent row in it of markdown changed since you read it
+  (`read.json`): `▤ README.md · changed`, `▤ N md changed` (teal, never wanting you; a plan with
+  something to say leads; a click reads it, or the picker with them next, `•`). MCP
+  `show(path, note?)` keeps one as a plan whatever its path. A file is a plan if its path from the
+  checkout's root matches `reader.plans` (defaults `^docs/superpowers/(specs|plans)/.*\.md$`,
+  `(^|/)PLAN\.md$`, `\.plan\.md$`; yours replace them; a bad regex is skipped and said in the
+  footer and by `rl doctor`). The row's tag says the newest: `▤ plan · read me` until you read it,
+  `· N notes unsent`, `· ✓ sent`, `· updated` once it changed after the notes went; other markdown
+  quietly by name. A plan to read wants you as a waiting session does (sort, `◌ hidden N`, the
+  header's `· N plans` for those under hidden rows). `ctrl+]` (`keys.read`) or a click on the tag
+  reads it; `ctrl+p` lists what the row wrote first, then what changed unread; `space` shows a
+  plan's first lines.
+- **Read while attached.** `keys.read` is watched in both attach loops and never reaches the
+  session. A held one is let go of (`Ended::Read`; the holder keeps its screen) and attached
+  again after; a native one is paused (`attach::native::Paused`): its pty kept, its output
+  drained and dropped. The list shows the picker over its project, then the reader (full screen,
+  as from the list), notes going to it; `back` steps out, from the picker to the session. Taken again, what the program asked of
+  the terminal (alt screen, modes, kitty keyboard; `AltScreen::again`) is asked again, and it is
+  made a row shorter and given its size back 200 ms later: a size the same as before sends no
+  SIGWINCH, and a bare SIGWINCH does not make every program draw in full.
 
 ## Harnesses
 
@@ -140,10 +186,12 @@ over (name, pin, colour, place, mail) and hides the old one (`ListPrefs::carry`)
 
 ## Mail and MCP
 
-`rl mcp` is hand-written JSON-RPC 2.0 on stdio with three tools: `who`, `send(to, text)`, `inbox`.
+`rl mcp` is hand-written JSON-RPC 2.0 on stdio with six tools: `who`, `send(to, text)`, `inbox`,
+and for the reader `notes(path)` (a file's sent, unresolved ones), `show(path, note?)` (a file to
+read, on the caller's row) and `resolve(id, reply?)`.
 The caller is `RL_SESSION` under a held session, else the harness's answer (`Harness::caller`), else
 the `from` / `as` it passes. `send` writes a file under `mail/<key>/`, then asks the recipient's
-harness to `notify` and says what came of it. `inbox` claims files by rename and moves them to
+harness to `notify` and says what came of it (`mcp::deliver`, which the reader's `s` uses too). `inbox` claims files by rename and moves them to
 `delivered/` once the reply is written: delivery is at least once. A busy Claude hears of mail
 through its hooks (`UserPromptSubmit`, `Stop`), the only output `rl hook` writes.
 

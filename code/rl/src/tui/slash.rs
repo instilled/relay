@@ -6,7 +6,8 @@
 //!
 //! `tab` completes the command's name, then its argument where there are
 //! only so many: a colour, or for `/rename` the name the row has now; for
-//! `/project`, a folder.
+//! `/project`, a folder; for `/open`, a markdown file (alone, it opens
+//! the picker of the project's files).
 //!
 //! The table and the completion are pure; running a command is `impl App`.
 
@@ -33,6 +34,8 @@ pub enum Arg {
     /// A folder: `~` is home, a relative one is under the folder the line
     /// starts in.
     Folder,
+    /// A file, found as a folder is.
+    File,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +47,7 @@ pub enum Verb {
     Stop,
     Rm,
     Project,
+    Open,
     Agents,
     Shells,
     Hidden,
@@ -75,7 +79,7 @@ const fn cmd(name: &'static str, arg: Arg, verb: Verb) -> Cmd {
 }
 
 /// Every command, in the order `tab` offers them.
-pub const CMDS: [Cmd; 16] = [
+pub const CMDS: [Cmd; 17] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
@@ -88,6 +92,7 @@ pub const CMDS: [Cmd; 16] = [
     cmd("stop", Arg::Nothing, Verb::Stop),
     cmd("rm", Arg::Nothing, Verb::Rm),
     cmd("project", Arg::Folder, Verb::Project),
+    cmd("open", Arg::File, Verb::Open),
     cmd("agents", Arg::Nothing, Verb::Agents),
     cmd("shells", Arg::Nothing, Verb::Shells),
     cmd("hidden", Arg::Nothing, Verb::Hidden),
@@ -181,6 +186,7 @@ pub fn candidates(
             .collect(),
         Some(Arg::Harness) => defaults.iter().filter(|d| d.starts_with(arg)).cloned().collect(),
         Some(Arg::Folder) => super::cmdline::paths(arg, folder, true),
+        Some(Arg::File) => super::reader::complete(arg, folder),
         _ => vec![],
     };
     (start, out)
@@ -292,6 +298,8 @@ impl App {
             Verb::Stop => self.stop_here(),
             Verb::Rm => self.rm_here(),
             Verb::Project => self.add_project(folder.unwrap_or_default()),
+            Verb::Open if arg.is_empty() => self.open_picker(),
+            Verb::Open => self.open_reader(&arg),
             Verb::Agents => self.toggle_agents(),
             Verb::Shells => self.toggle_shells(),
             Verb::Hidden => self.toggle_hidden(),
@@ -535,6 +543,25 @@ mod tests {
         assert_eq!(c(&abs).1, [format!("{}/shop/", here.display())], "an absolute one");
         assert_eq!(c("/project ~").1, ["~/"]);
         assert_eq!(typed("/project ~/code"), Typed::Known("project"));
+    }
+
+    #[test]
+    fn open_completes_folders_and_markdown_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(here.join("docs")).unwrap();
+        std::fs::write(here.join("docs/plan.md"), "").unwrap();
+        std::fs::write(here.join("data.bin"), "").unwrap();
+        std::fs::write(here.join("README.md"), "").unwrap();
+        let c = |t: &str| candidates(t, t.len(), None, &[], &here);
+        assert_eq!(c("/op").1, ["/open"]);
+        assert_eq!(
+            c("/open "),
+            (6, vec!["README.md".into(), "docs/".into()]),
+            "no other files"
+        );
+        assert_eq!(c("/open docs/").1, ["docs/plan.md"]);
+        assert_eq!(typed("/open docs/plan.md"), Typed::Known("open"));
     }
 
     #[test]

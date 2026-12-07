@@ -1,8 +1,10 @@
 //! `config.json` in the Relay home: the harnesses `new` offers, the header
 //! badges, the setup changes you declined, and how the list stands — its grouping, its toggles, and what you
-//! moved, hid, pinned, renamed and coloured, and the projects you added. Strict: a field this does not know is an
-//! error, not something to carry along.
+//! moved, hid, pinned, renamed and coloured, and the projects you added; the keys you set (`keys`) and what the
+//! reader takes for a plan (`reader.plans`). Strict: a field this does not know is an error, not something to carry
+//! along.
 
+use crate::keys::{Keys, KeysFile};
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use rl_core::Home;
@@ -21,6 +23,26 @@ pub struct Config {
     pub badges: Vec<String>,
     pub setup: SetupPrefs,
     pub list: ListPrefs,
+    /// `detach`, `read` and `back` (`keys`), checked as they were read.
+    pub keys: Keys,
+    pub reader: ReaderPrefs,
+}
+
+/// The reader's section.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ReaderPrefs {
+    /// Regexes over a markdown file's path under its project's root that
+    /// make it a plan (`docs::Plans`). Left out: `docs::PLANS`. A list
+    /// given replaces them; one that is no regex is passed over and said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plans: Option<Vec<String>>,
+}
+
+impl ReaderPrefs {
+    fn is_empty(&self) -> bool {
+        self.plans.is_none()
+    }
 }
 
 /// What you told setup.
@@ -179,6 +201,10 @@ struct File {
     setup: SetupPrefs,
     #[serde(default)]
     list: ListPrefs,
+    #[serde(default, skip_serializing_if = "KeysFile::is_default")]
+    keys: KeysFile,
+    #[serde(default, skip_serializing_if = "ReaderPrefs::is_empty")]
+    reader: ReaderPrefs,
 }
 
 fn default_badges() -> Vec<String> {
@@ -206,9 +232,12 @@ impl Config {
                 badges: default_badges(),
                 setup: SetupPrefs::default(),
                 list: ListPrefs::default(),
+                keys: KeysFile::default(),
+                reader: ReaderPrefs::default(),
             },
             Err(e) => return Err(e).with_context(|| format!("{}", path.display())),
         };
+        let keys = Keys::parse(&file.keys).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         if let Some((k, v)) = file.list.colors.iter().find(|(_, v)| crate::colour::parse(v).is_none()) {
             anyhow::bail!(
                 "{}: colour {v:?} for {k:?} is not a name (red, blue, ...) or #rrggbb",
@@ -230,6 +259,8 @@ impl Config {
             badges: file.badges,
             setup: file.setup,
             list: file.list,
+            keys,
+            reader: file.reader,
         })
     }
 
@@ -242,6 +273,8 @@ impl Config {
             badges: self.badges.clone(),
             setup: self.setup.clone(),
             list: self.list.clone(),
+            keys: self.keys.file(),
+            reader: self.reader.clone(),
         };
         std::fs::create_dir_all(home.path())?;
         rl_core::atomic::write_json(&home.config_json(), &file)?;
@@ -355,6 +388,58 @@ mod tests {
         }
         std::fs::write(home.config_json(), r#"{"list": {"default": 1}}"#).unwrap();
         assert!(Config::load(&home).is_err(), "a name, not a number");
+    }
+
+    #[test]
+    fn keys_default_load_and_save_and_a_bad_one_says_which() {
+        let (_t, home) = home();
+        std::fs::create_dir_all(home.path()).unwrap();
+        assert_eq!(Config::load(&home).unwrap().keys, Keys::default());
+        std::fs::write(
+            home.config_json(),
+            r#"{"keys": {"detach": "ctrl+g", "read": "ctrl+_", "back": "q"}}"#,
+        )
+        .unwrap();
+        let c = Config::load(&home).unwrap();
+        assert_eq!(
+            (c.keys.detach.label(), c.keys.read.label(), c.keys.back.label()),
+            ("ctrl+g".into(), "ctrl+_".into(), "q".into())
+        );
+        c.save(&home).unwrap();
+        assert_eq!(Config::load(&home).unwrap(), c);
+        std::fs::write(home.config_json(), r#"{"keys": {"read": "ctrl+]"}}"#).unwrap();
+        assert_eq!(Config::load(&home).unwrap().keys, Keys::default(), "the rest default");
+        for (bad, says) in [
+            (r#"{"keys": {"detach": "]"}}"#, "keys.detach"),
+            (r#"{"keys": {"read": "alt+r"}}"#, "keys.read"),
+            (r#"{"keys": {"back": "hyper+x"}}"#, "keys.back"),
+            (r#"{"keys": {"read": "ctrl+4"}}"#, "same key"),
+        ] {
+            std::fs::write(home.config_json(), bad).unwrap();
+            let e = format!("{:#}", Config::load(&home).unwrap_err());
+            assert!(e.contains(says), "{bad}: {e}");
+        }
+        std::fs::write(home.config_json(), r#"{"keys": {"bogus": "ctrl+g"}}"#).unwrap();
+        assert!(Config::load(&home).is_err());
+        // Left out when they are the defaults.
+        std::fs::write(home.config_json(), "{}").unwrap();
+        Config::load(&home).unwrap().save(&home).unwrap();
+        let text = std::fs::read_to_string(home.config_json()).unwrap();
+        assert!(!text.contains("keys") && !text.contains("reader"), "{text}");
+    }
+
+    #[test]
+    fn reader_plans_round_trip_and_are_strict() {
+        let (_t, home) = home();
+        std::fs::create_dir_all(home.path()).unwrap();
+        assert_eq!(Config::load(&home).unwrap().reader.plans, None);
+        std::fs::write(home.config_json(), r#"{"reader": {"plans": ["^plans/"]}}"#).unwrap();
+        let c = Config::load(&home).unwrap();
+        assert_eq!(c.reader.plans.as_deref(), Some(&["^plans/".to_string()][..]));
+        c.save(&home).unwrap();
+        assert_eq!(Config::load(&home).unwrap(), c);
+        std::fs::write(home.config_json(), r#"{"reader": {"plan": []}}"#).unwrap();
+        assert!(Config::load(&home).is_err());
     }
 
     #[test]

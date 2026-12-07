@@ -26,6 +26,7 @@ fn row(id: &str, state: RunState, cwd: &str, at: &str) -> Row {
         removes: false,
         kind: RunKind::Agent,
         repo: crate::git::toplevel(Path::new(cwd)),
+        docs: None,
         session: crate::sources::Session {
             harness: "gemini".into(),
             owner: crate::sources::Owner::Relay {

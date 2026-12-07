@@ -150,6 +150,16 @@ impl App {
         if !about.is_empty() {
             head.push(Span::styled(format!(" · {}", about.join(" · ")), theme::dim()));
         }
+        // A plan it wrote that waits for you: its first lines, not its screen.
+        let plan = r.docs.as_ref().filter(|d| d.wants() && !d.head.is_empty());
+        if let Some(d) = plan {
+            let name = d
+                .open
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            head.push(Span::styled(format!(" · plan {name}"), theme::tag(&d.tag)));
+        }
         head.push(Span::raw(" "));
         let used: usize = head.iter().map(Span::width).sum();
         if used > w {
@@ -167,6 +177,12 @@ impl App {
             ))
         };
         let body: Vec<Line<'static>> = match &p.shown {
+            _ if plan.is_some() => plan
+                .into_iter()
+                .flat_map(|d| d.head.iter())
+                .take(body_h as usize)
+                .map(|l| Line::raw(fit(&format!("  {}", plain(l)), w).trim_end().to_string()))
+                .collect(),
             Some((k, said)) if *k == r.key => match said {
                 Peek::Lines(l) if l.is_empty() => vec![quiet("nothing on its screen yet")],
                 Peek::Lines(l) => {

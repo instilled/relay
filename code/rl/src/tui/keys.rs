@@ -1,7 +1,7 @@
 //! `impl App` — what the keys, the mouse and a paste do on the list.
 
 use super::app::{App, Arm, Mode, Search};
-use super::draw::hit_row;
+use super::draw::{hit_row, hit_tag};
 use super::{help, line};
 use crate::query;
 use crate::rows::{self, Names};
@@ -21,7 +21,7 @@ pub fn vi_step(k: KeyEvent) -> KeyEvent {
 
 /// A key that adds a line to the command line: `shift+enter`, `alt+enter`,
 /// or `^j` (a line feed).
-fn is_newline(k: &KeyEvent) -> bool {
+pub fn is_newline(k: &KeyEvent) -> bool {
     match k.code {
         KeyCode::Enter => k.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT),
         KeyCode::Char('j') => k.modifiers == KeyModifiers::CONTROL,
@@ -44,6 +44,17 @@ impl App {
         // A key armed by its first press stays armed only until the very next
         // key: its own second press acts, anything else disarms it.
         let armed = self.arm.take();
+        // Over a session `read` paused, `read` again goes straight back to it.
+        if self.over.is_some() && self.config.keys.read.is(&k) {
+            return self.over_done();
+        }
+        // The picker, then the reader, while open, have every key.
+        if self.picker.is_some() {
+            return self.picker_key(k);
+        }
+        if self.reader.is_some() {
+            return self.reader_key(k, armed);
+        }
         // A name being typed has every key until it is done.
         match self.mode {
             Mode::Rename(_) => return self.key_rename(k),
@@ -256,12 +267,16 @@ impl App {
         if let Some(up) = reorder_step(&k) {
             return self.reorder(up);
         }
+        if self.config.keys.read.is(&k) {
+            return self.read_here();
+        }
         match (k.code, k.modifiers) {
             (KeyCode::Enter, _) => self.enter(),
             (KeyCode::Char('x'), KeyModifiers::CONTROL) => self.key_x(armed),
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => self.rename_here("ctrl+r"),
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_pin("ctrl+t"),
             (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.cycle_colour(),
+            (KeyCode::Char('p'), KeyModifiers::CONTROL) => self.open_picker(),
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                 if armed == Some(Arm::Quit) {
                     self.quit = true;
@@ -294,6 +309,12 @@ impl App {
     /// moves leaves it be: the wheel's cursor is never pulled back to
     /// wherever the pointer rests. All only over the list itself.
     pub fn mouse(&mut self, m: MouseEvent) {
+        if self.picker.is_some() {
+            return self.picker_mouse(m);
+        }
+        if self.reader.is_some() {
+            return self.reader_mouse(m);
+        }
         if !self.hit.borrow().has(m.column, m.row) {
             return;
         }
@@ -301,6 +322,11 @@ impl App {
             MouseEventKind::ScrollDown => self.step(1),
             MouseEventKind::ScrollUp => self.step(-1),
             MouseEventKind::Down(MouseButton::Left) => {
+                // A row's tag opens what it says.
+                let tag = hit_tag(&self.hit.borrow(), m.column, m.row);
+                if let Some(key) = tag {
+                    return self.open_tag(&key);
+                }
                 // Bound first: the borrow has to be done with before `select`.
                 let key = hit_row(&self.hit.borrow(), m.column, m.row);
                 if key.is_some() {
@@ -328,6 +354,16 @@ impl App {
     /// elsewhere into the command line, its newlines kept (`\r\n` and `\r`
     /// as `\n`): a prompt or a script of several lines, which `enter` starts.
     pub fn paste(&mut self, s: &str) {
+        if let Some(p) = self.picker.as_mut() {
+            p.line.insert(&s.replace(['\r', '\n'], " "));
+            p.at = 0;
+            return;
+        }
+        if self.reader.is_some() {
+            let s = s.replace("\r\n", "\n").replace('\r', "\n");
+            self.reader_paste(&s);
+            return;
+        }
         let to_line = matches!(self.mode, Mode::List) && self.search.is_none();
         let s: String = s
             .replace("\r\n", "\n")

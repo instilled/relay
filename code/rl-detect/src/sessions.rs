@@ -56,6 +56,10 @@
 //! - `prompt: true`: the payload's `prompt` is the one you typed, which
 //!   names a run of the agent's that has no name yet.
 //! - `detail`: the payload field `rl hook` keeps along with the event.
+//! - `wrote: { tools: [Write, Edit], path: tool_input.file_path }`: a tool
+//!   that writes a file, named in the payload's `tool_name`, and where the
+//!   file it wrote is (a dotted path into the payload). `rl hook` keeps a
+//!   markdown file so written as the session's (`store::wrote`).
 //!
 //! An event can be narrowed by one field of its payload: `{ by:
 //! notification_type, permission_prompt: needs, idle_prompt: idle }`. A
@@ -298,6 +302,15 @@ pub struct Says {
     pub prompt: bool,
     pub waiting_for: Option<String>,
     pub detail: Option<String>,
+    pub wrote: Option<Wrote>,
+}
+
+/// How an event tells of a file written: the tools that write one, by the
+/// payload's `tool_name`, and the dotted path to the file in the payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrote {
+    pub tools: Vec<String>,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -539,6 +552,7 @@ fn compile_says(v: &Value) -> Result<Says> {
             prompt: false,
             waiting_for: None,
             detail: None,
+            wrote: None,
         }),
         Value::Object(m) => {
             let text = |k: &str| -> Result<Option<String>> {
@@ -550,7 +564,7 @@ fn compile_says(v: &Value) -> Result<Says> {
             };
             if let Some(k) = m
                 .keys()
-                .find(|k| !["state", "prompt", "waiting_for", "detail"].contains(&k.as_str()))
+                .find(|k| !["state", "prompt", "waiting_for", "detail", "wrote"].contains(&k.as_str()))
             {
                 bail!("`{k}` is not something an event says");
             }
@@ -567,13 +581,70 @@ fn compile_says(v: &Value) -> Result<Says> {
                 prompt,
                 waiting_for: text("waiting_for")?,
                 detail: text("detail")?,
+                wrote: m.get("wrote").map(compile_wrote).transpose()?,
             })
         }
         other => bail!("{other} is not a state ({STATES}) nor a map"),
     }
 }
 
+/// `wrote: { tools: [...], path: a.b }`: both there, nothing else.
+fn compile_wrote(v: &Value) -> Result<Wrote> {
+    let Some(m) = v.as_object() else {
+        bail!("`wrote` is not a map of `tools` and `path`")
+    };
+    if let Some(k) = m.keys().find(|k| !["tools", "path"].contains(&k.as_str())) {
+        bail!("`wrote.{k}` is not something `wrote` says (tools, path)");
+    }
+    let tools: Vec<String> = match m.get("tools") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|t| t.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("`wrote.tools` is not a list of tool names"))?,
+        _ => bail!("`wrote.tools` is missing: the tools that write a file"),
+    };
+    let Some(path) = m
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.split('.').any(str::is_empty))
+    else {
+        bail!("`wrote.path` is not a dotted path into the payload (tool_input.file_path)")
+    };
+    Ok(Wrote {
+        tools,
+        path: path.to_string(),
+    })
+}
+
 impl UserHooks {
+    /// The file a tool wrote, as `event`'s payload says, where the event
+    /// tells of one and the tool is one that writes (`Says::wrote`): as the
+    /// payload has it, absolute or not.
+    pub fn wrote(&self, event: &str, payload: &Value) -> Option<String> {
+        let w = match self.event(event)? {
+            Event::Says(s) => s.wrote.as_ref()?,
+            Event::By { .. } => return None,
+        };
+        let tool = payload.get("tool_name").and_then(Value::as_str)?;
+        if !w.tools.iter().any(|t| t == tool) {
+            return None;
+        }
+        let mut at = payload;
+        for part in w.path.split('.') {
+            at = at.get(part)?;
+        }
+        at.as_str().map(str::to_string).filter(|p| !p.is_empty())
+    }
+
+    /// Whether an event of its tells of the files its tools write.
+    pub fn tells_writes(&self) -> bool {
+        self.events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::Says(s) if s.wrote.is_some()))
+    }
+
     /// The events hooked, in order.
     pub fn event_names(&self) -> impl Iterator<Item = &str> {
         self.events.iter().map(|(e, _)| e.as_str())
@@ -750,6 +821,38 @@ mod tests {
         assert_eq!(whole("~").unwrap(), Path::new("/h"));
         assert_eq!(whole("~x/y"), Some(PathBuf::from("~x/y")), "only `~` alone is home");
         assert_eq!(whole("/$B/x"), None);
+    }
+
+    #[test]
+    fn claudes_tool_done_tells_of_a_file_written_by_the_tools_that_write() {
+        let claude = hooks("claude");
+        let p = |tool: &str| json!({"tool_name": tool, "tool_input": {"file_path": "/w/docs/plan.md"}});
+        for tool in ["Write", "Edit", "MultiEdit"] {
+            assert_eq!(
+                claude.wrote("PostToolUse", &p(tool)).as_deref(),
+                Some("/w/docs/plan.md")
+            );
+        }
+        assert_eq!(claude.wrote("PostToolUse", &p("Read")), None, "reading is not writing");
+        assert_eq!(claude.wrote("Stop", &p("Write")), None, "another event");
+        assert_eq!(claude.wrote("PostToolUse", &json!({"tool_name": "Write"})), None);
+        assert_eq!(
+            hooks("codex").wrote("PostToolUse", &p("Write")),
+            None,
+            "codex's says none"
+        );
+        assert!(claude.carries_on("PostToolUse"), "and still carries a turn on");
+        // What a profile may say of it.
+        assert!(compile_wrote(&json!({"tools": ["Write"], "path": "a.b"})).is_ok());
+        for bad in [
+            json!("Write"),
+            json!({"tools": [], "path": "a"}),
+            json!({"tools": ["Write"]}),
+            json!({"tools": ["Write"], "path": "a..b"}),
+            json!({"tools": ["Write"], "path": "a", "x": 1}),
+        ] {
+            assert!(compile_wrote(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

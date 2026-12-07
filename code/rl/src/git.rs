@@ -50,6 +50,14 @@ pub fn project(dir: &Path) -> Option<PathBuf> {
     Some(main_of(&top).unwrap_or(top))
 }
 
+/// The linked worktree `dir` is in, if it is in one: a session there works
+/// in a copy of the project's files of its own, which no session in another
+/// checkout writes to.
+pub fn own_checkout(dir: &Path) -> Option<PathBuf> {
+    let top = toplevel(dir)?;
+    (main_of(&top).is_some_and(|m| m != top) && top.is_dir()).then_some(top)
+}
+
 /// The main checkout of the linked worktree at `top`: its `.git` file names
 /// its entry under the main `.git/worktrees/` (`gitdir:`, relative to the
 /// worktree), whose `commondir` names the common `.git` (relative to the

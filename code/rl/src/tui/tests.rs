@@ -2786,8 +2786,8 @@ async fn coming_back_does_not_wait_for_the_badges() {
 async fn rows_read_off_the_ui_thread_are_taken_unless_read_before_what_the_list_has() {
     let f = fixture();
     let mut app = list(&f).await;
-    let (at, home, native) = app.to_read();
-    let rows = super::app::read_rows(&home, &native);
+    let (at, home, native, plans, sweeps) = app.to_read();
+    let rows = super::app::read_rows(&home, &native, &plans, &sweeps);
     assert_eq!(rows, app.rows, "what a reload reads");
     // A reload since: what it read is newer.
     app.reload();

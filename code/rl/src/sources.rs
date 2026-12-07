@@ -401,6 +401,9 @@ pub struct Row {
     /// The root of the repository its folder is in, as read when the rows
     /// were (`git::toplevel`).
     pub repo: Option<PathBuf>,
+    /// The markdown files it wrote and what its tag says (`docs::read`);
+    /// none until the list's read looks, and where it wrote none.
+    pub docs: Option<crate::docs::Docs>,
 }
 
 /// Every row, held first, then those open in other terminals, then the
@@ -542,6 +545,7 @@ fn held_row(h: &Held) -> Row {
         removes: false,
         kind: m.kind,
         repo: None,
+        docs: None,
         session,
     }
 }
@@ -625,6 +629,7 @@ fn elsewhere_row(hook: Option<&HookState>, listed: Option<&NativeRow>, answered:
         removes: false,
         kind: RunKind::Agent,
         repo: None,
+        docs: None,
         session,
     }
 }
@@ -674,6 +679,7 @@ fn native_row(n: &NativeRow) -> Row {
         removes: can.remove,
         kind: RunKind::Agent,
         repo: None,
+        docs: None,
         session,
     }
 }
