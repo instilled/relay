@@ -32,6 +32,16 @@ fn fixture() -> Fixture {
     std::fs::create_dir_all(repo.join("docs")).unwrap();
     std::fs::write(repo.join("PLAN.md"), "# The plan\n\nFirst, the login.\n").unwrap();
     std::fs::write(repo.join("docs/notes.md"), "# Notes\n").unwrap();
+    // A project: what a session wrote counts only inside its own.
+    let st = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q", "-b", "trunk"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success());
     Fixture { _tmp: tmp, home, repo }
 }
 
@@ -332,7 +342,7 @@ async fn read_while_attached_opens_the_picker_and_back_steps_out_to_the_session(
     // Full screen, as from the list: who wrote it, that it is one to read,
     // and the session under it as where notes go.
     let s = screen(&app, 120, 30);
-    assert!(s[0].starts_with(" shop › PLAN.md "), "{}", s.join("\n"));
+    assert!(s[0].starts_with(" shop ⎇ trunk › PLAN.md "), "{}", s.join("\n"));
     assert!(
         s[1].starts_with(" by fix the login (claude · idle) · to read · read me · notes → fix the login"),
         "{}",

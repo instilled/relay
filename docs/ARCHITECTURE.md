@@ -102,7 +102,9 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   UI thread, one sweep at a time, one call per worktree, every 10s where a session is active, else
   60s, and at once when the reader closes on a file there) adds the markdown changed or new in it
   to every agent row in it (whatever its harness; one a hook told of stays the session's that
-  told). The main checkout is shared, so there it is hooks only. Every such file is one to read,
+  told). The main checkout is shared, so there it is hooks only. Only a file inside the session's
+  project (its main checkout or any worktree of it) counts; scratch elsewhere (a temp folder,
+  `~/.claude`, another repository) is neither to read nor listed, unless `show` named it. Every such file is one to read,
   unless its path from its checkout's root matches `reader.ignore` (defaults `^\.[^/]+/`, any
   hidden top folder, and `(^|/)CHANGELOG\.md$`; yours replace them; a bad regex is skipped and
   said in the footer and by `rl doctor`); MCP `show(path, note?)` makes one to read whatever its

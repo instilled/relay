@@ -10,6 +10,11 @@
 //! project's main checkout, shared, git says nothing of whose a file is:
 //! hooks only.
 //!
+//! Only a file inside the session's project counts: its main checkout or
+//! any worktree of it (a scratch file in a temp folder, `~/.claude` or
+//! another repository is none of yours to read); one it showed you counts
+//! wherever it is.
+//!
 //! Every such file is one to read, unless its path under its checkout's root
 //! matches one of `reader.ignore` (`IGNORE` where you set none); one its
 //! session asked you to read always is. One to read wants you, as a session
@@ -346,6 +351,15 @@ pub fn read(home: &Home, rows: &mut [Row], ignore: &Ignore, changed: &HashMap<Pa
             .or_insert_with(|| crate::git::toplevel(dir))
             .clone()
     };
+    // The project each folder is in (`git::project`, read from `.git`, no
+    // git run), once per folder however many files are in it.
+    let mut projects: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    let mut project = |dir: &Path| {
+        projects
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| project_of(dir))
+            .clone()
+    };
     // Each agent's own worktree, where it has one. A session in the main
     // checkout shares it with the others there: git cannot say whose a
     // change is, so it is told of by hooks only.
@@ -383,27 +397,42 @@ pub fn read(home: &Home, rows: &mut [Row], ignore: &Ignore, changed: &HashMap<Pa
                 });
             }
         }
-        r.docs = docs_of(home, files, ignore, &reads, &mut top, &r.cwd);
+        r.docs = docs_of(home, files, ignore, &reads, &mut top, &mut project, &r.cwd);
     }
 }
 
-/// The files `wrote` as a row's: those still there and not ignored (one it
-/// asked you to read is never), each as it stands; and its tag.
+/// The project the folder `dir` is in, canonical: the main checkout, for a
+/// linked worktree of it too. None outside a repository.
+fn project_of(dir: &Path) -> Option<PathBuf> {
+    let p = crate::git::project(dir)?;
+    Some(std::fs::canonicalize(&p).unwrap_or(p))
+}
+
+/// The files `wrote` as a row's: those still there, inside the session's
+/// project (its main checkout or any worktree of it) and not ignored; one it
+/// asked you to read counts wherever it is. Each as it stands; and its tag.
 fn docs_of(
     home: &Home,
     wrote: Vec<Wrote>,
     ignore: &Ignore,
     reads: &Reads,
     top: &mut impl FnMut(&Path) -> Option<PathBuf>,
+    project: &mut impl FnMut(&Path) -> Option<PathBuf>,
     cwd: &Path,
 ) -> Option<Docs> {
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let own = project(&cwd);
     let mut seen = HashSet::new();
     let files: Vec<DocFile> = wrote
         .into_iter()
         .filter_map(|w| {
             let path = std::fs::canonicalize(&w.path).ok().filter(|p| p.is_file())?;
             if !seen.insert(path.clone()) {
+                return None;
+            }
+            // Outside its project (a temp folder, `~/.claude`, another
+            // repository, none): scratch, not the session's to show you.
+            if !w.shown && (own.is_none() || path.parent().and_then(&mut *project) != own) {
                 return None;
             }
             // Under its checkout's root; outside one, under the session's
