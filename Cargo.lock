@@ -1624,6 +1624,7 @@ dependencies = [
  "notify",
  "pulldown-cmark",
  "ratatui",
+ "regex",
  "rl-core",
  "rl-detect",
  "rl-session",

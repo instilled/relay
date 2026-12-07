@@ -521,6 +521,12 @@ pub fn doctor(home: &Home, out: &mut dyn Write) -> Result<()> {
             writeln!(out, "  off: {what} [{check}]")?;
         }
     }
+    // What of your config is passed over rather than refused.
+    if let Ok(c) = crate::config::Config::load(home) {
+        for bad in crate::docs::Plans::new(c.reader.plans.as_deref()).bad {
+            writeln!(out, "config: {bad}")?;
+        }
+    }
     let events = load(&dir(home));
     if events.is_empty() {
         writeln!(out, "drift: none noticed")?;

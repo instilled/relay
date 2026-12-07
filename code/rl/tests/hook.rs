@@ -337,3 +337,33 @@ fn a_hook_with_nothing_to_do_still_reads_the_whole_payload() {
     e.hook(&["nobody", "Stop"], p.clone(), &[]);
     e.hook(&["claude", "Stop"], p, &[]);
 }
+
+#[test]
+fn a_markdown_file_claude_wrote_is_kept_for_its_session_and_the_hook_says_nothing() {
+    let env = Env::new();
+    let work = env.work();
+    let p = |tool: &str, file: &str| {
+        json!({"session_id": "s-md", "cwd": work, "hook_event_name": "PostToolUse",
+               "tool_name": tool, "tool_input": {"file_path": file}})
+    };
+    env.hook(&["claude", "PostToolUse", "--user"], p("Write", "docs/plan.md"), &[]);
+    env.hook(
+        &["claude", "PostToolUse", "--user"],
+        p("Edit", "/elsewhere/src/lib.rs"),
+        &[],
+    );
+    env.hook(
+        &["claude", "PostToolUse", "--user"],
+        p("Read", "/elsewhere/README.md"),
+        &[],
+    );
+    let kept = read(&env.home().join("wrote/claude/s-md.json"));
+    let files: Vec<&str> = kept["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, [work.join("docs/plan.md").to_str().unwrap()]);
+    assert!(env.state("claude", "s-md").exists(), "and it still tells how it stands");
+}

@@ -9,10 +9,21 @@ pub fn needs_hint(attention: usize) -> Option<String> {
     (attention > 0).then(|| format!("! {attention} need{} you", if attention == 1 { "s" } else { "" }))
 }
 
+/// The same, and how many of them wait for a plan to be read: `! 2 need
+/// you · 1 plan`.
+pub fn head_hint(h: &Head) -> Option<String> {
+    let need = needs_hint(h.attention)?;
+    Some(match h.plans {
+        0 => need,
+        1 => format!("{need} · 1 plan"),
+        n => format!("{need} · {n} plans"),
+    })
+}
+
 /// Whether a line wants you: its row asks, is blocked, or failed. On the
 /// list it stays where it stands and says so.
 pub fn wants_you(line: &Line) -> bool {
-    line.row().is_some_and(|r| wants(r.state))
+    line.row().is_some_and(wants_row)
 }
 
 /// Where a row stands among rows you have not put in order: by when it
@@ -153,6 +164,10 @@ pub fn counts(lines: &[Line]) -> (usize, usize, usize) {
     let mut c = (0, 0, 0);
     for r in lines.iter().filter_map(Line::row) {
         use RunState::*;
+        if plan_wants(r) {
+            c.0 += 1;
+            continue;
+        }
         match r.state {
             NeedsInput | Blocked | Failed => c.0 += 1,
             Starting | Working | Stale | Idle => c.1 += 1,

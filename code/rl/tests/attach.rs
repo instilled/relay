@@ -1,7 +1,8 @@
 //! The attach loop against a real `rl-session` holder, with in-memory stdin/stdout.
 
-use rl::attach::Ended;
 use rl::attach::held::{View, drive};
+use rl::attach::{Ended, Watch};
+use rl::keys::CtrlKey;
 use rl::spawn::{self, Start};
 use rl::store::sessions::Meta;
 use rl_core::Home;
@@ -64,6 +65,14 @@ struct Run {
 
 /// Drives the loop with `typed` sent as stdin (each chunk a moment apart),
 /// holding stdin open after, as a terminal's would be.
+/// What the list listens for while attached: `ctrl+\\` and `ctrl+]`.
+fn watch() -> Watch {
+    Watch {
+        detach: CtrlKey::DETACH,
+        read: Some(CtrlKey::READ),
+    }
+}
+
 async fn run(meta: &Meta, typed: &[&[u8]], sizes: &[(u16, u16)], size: Option<(u16, u16)>) -> Run {
     let (hello, session) = Session::attach_screen(&meta.socket).await.unwrap();
     let (mut stdin_w, stdin_r): (DuplexStream, DuplexStream) = tokio::io::duplex(4096);
@@ -88,6 +97,7 @@ async fn run(meta: &Meta, typed: &[&[u8]], sizes: &[(u16, u16)], size: Option<(u
         name: &meta.name,
         interactive: false,
         size,
+        keys: watch(),
     };
     let ended = tokio::time::timeout(
         Duration::from_secs(15),
@@ -127,6 +137,25 @@ async fn ctrl_backslash_detaches_and_the_session_keeps_going() {
     assert_eq!(r.out.matches("\x1b[?2026l").count(), 1, "{:?}", r.out);
     // It is still there to be attached to again.
     Session::attach(&meta.socket, false).await.unwrap();
+    stop(&meta).await;
+}
+
+#[tokio::test]
+async fn read_is_never_the_sessions_and_attached_again_its_screen_is_back() {
+    let Some(env) = Env::new() else { return };
+    let meta = env.start(r#"read x; printf 'got [%s]\n' "$x"; sleep 30"#).await;
+    // ctrl+] as the kitty keyboard sends it, and as a plain byte.
+    for read in [b"\x1b[93;5u".as_slice(), b"\x1d"] {
+        let typed = [b"ab".as_slice(), read].concat();
+        let r = run(&meta, &[&typed], &[], None).await;
+        assert_eq!(r.ended, Ended::Read, "{:?}", r.out);
+        assert!(!r.out.contains("detached"), "nothing said: {}", r.out);
+    }
+    // The list attaches again once its picker is done: the holder kept the
+    // screen, and the session never had the key.
+    let r = run(&meta, &[b"\r", b"\x1c"], &[], None).await;
+    assert_eq!(r.ended, Ended::Detached);
+    assert!(r.out.contains("got [abab]"), "{:?}", r.out);
     stop(&meta).await;
 }
 
@@ -191,6 +220,7 @@ async fn an_ended_session_whose_holder_lingers_is_attached_to_and_the_exit_file_
             name: &meta.name,
             interactive: false,
             size: None,
+            keys: watch(),
         };
         let ended = tokio::time::timeout(
             Duration::from_secs(10),

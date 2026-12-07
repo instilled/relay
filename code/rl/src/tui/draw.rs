@@ -76,6 +76,9 @@ pub struct ListHit {
     pub area: Rect,
     pub scroll: usize,
     pub keys: Vec<Option<String>>,
+    /// Where each row's tag was drawn (`▤ plan · read me`): its line's key,
+    /// and its first column and width, from the area's left.
+    pub tags: Vec<(String, usize, usize)>,
 }
 
 impl ListHit {
@@ -85,6 +88,16 @@ impl ListHit {
             && row >= self.area.y
             && row < self.area.y + self.area.height
     }
+}
+
+/// The key of the row whose tag is under a pointer, if one is.
+pub fn hit_tag(hit: &ListHit, col: u16, row: u16) -> Option<String> {
+    let key = hit_row(hit, col, row)?;
+    let x = (col - hit.area.x) as usize;
+    hit.tags
+        .iter()
+        .find(|(k, from, w)| *k == key && x >= *from && x < from + w)
+        .map(|(k, ..)| k.clone())
 }
 
 /// The key on the line under a pointer, if the list drew one there.
@@ -212,7 +225,7 @@ pub fn header_line(h: &Head, hidden: bool, w: usize, tw: usize) -> Line<'static>
     };
     let col = state_col(tw);
     let width = |l: &[Span]| l.iter().map(Span::width).sum::<usize>();
-    let right: Vec<Span<'static>> = match rows::needs_hint(h.attention) {
+    let right: Vec<Span<'static>> = match rows::head_hint(h) {
         Some(hint) => vec![Span::styled(hint, theme::needs())],
         None if h.empty => vec![Span::styled(EMPTY_HEAD, theme::dim())],
         None if hidden => vec![Span::styled("◌ hidden", theme::dim())],
@@ -368,6 +381,30 @@ impl App {
     pub fn draw(&self, f: &mut Frame) {
         if self.reader.is_some() {
             return self.draw_reader(f);
+        }
+        // Over a session `read` paused: the picker alone, and how to go back.
+        if let Some(title) = self.over_title() {
+            let [body, foot] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
+            self.draw_picker(f, body);
+            let words = match self.flashing() {
+                Some(m) => m.to_string(),
+                None => format!(
+                    "enter opens it in the reader · {} or {} back to {title}, which goes on meanwhile",
+                    self.config.keys.back.label(),
+                    self.config.keys.read.label()
+                ),
+            };
+            let room = foot.width.saturating_sub(TEXT_INDENT) as usize;
+            let foot = Rect {
+                x: foot.x + TEXT_INDENT,
+                width: foot.width.saturating_sub(TEXT_INDENT),
+                ..foot
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(fit(&words, room).trim_end().to_string()).dim()),
+                foot,
+            );
+            return;
         }
         let foot = self.foot_lines(f.area().width);
         let a = areas(f.area(), self.line_h(), foot.len() as u16);
@@ -622,7 +659,10 @@ impl App {
             return m.to_string();
         }
         if self.picker.is_some() {
-            return "type to filter · ↑↓ move · enter or a click opens it in the reader · esc back".into();
+            return format!(
+                "type to filter · ↑↓ move · enter or a click opens it in the reader · {} back",
+                self.config.keys.back.label()
+            );
         }
         if matches!(self.mode, Mode::Rename(_)) {
             return "type a name · enter keeps it · empty goes back to its own · esc cancels".into();
@@ -662,8 +702,19 @@ impl App {
         if !self.filter.is_empty() {
             hints.insert(1, "esc to clear the search".into());
         }
+        if self
+            .peek_row()
+            .and_then(|r| r.docs.as_ref())
+            .is_some_and(|d| d.plan().is_some())
+        {
+            hints.insert(1, help::hint(help::Id::Read, None));
+        }
         hints.push(help::hint(help::Id::Group, Some(by)));
         if let Some(n) = self.setup_notice() {
+            hints.insert(0, n);
+        }
+        // A plan regex of yours that is none: passed over, and said.
+        if let Some(n) = self.plans.notice() {
             hints.insert(0, n);
         }
         if let Some(n) = self.drift_notice() {
@@ -849,6 +900,15 @@ impl App {
         }
         name.push(Span::raw(" ".repeat(room)));
         name.push(Span::styled(format!(" {}", fit(&r.harness, harness - 1)), theme::dim()));
+        let mut lead = Vec::new();
+        if hidden {
+            lead.push(Span::raw(HIDDEN_LEAD).dim());
+        }
+        // What markdown it wrote: its plan and how that stands with you.
+        if let Some(d) = &r.docs {
+            lead.push(Span::styled(d.tag.words(), theme::tag(&d.tag)));
+            lead.push(Span::raw("  "));
+        }
         list_line(
             w,
             tw,
@@ -856,11 +916,7 @@ impl App {
             name,
             vec![Span::styled(word, theme::state(r.state))],
             summary,
-            if hidden {
-                vec![Span::raw("◌ hidden  ").dim()]
-            } else {
-                vec![]
-            },
+            lead,
             pr,
             r.started
                 .or(r.state_at)
@@ -912,12 +968,33 @@ impl App {
             keys[top + i] = None;
         }
         f.render_widget(Paragraph::new(shown), area);
+        // Each tag drawn, for a click on it.
+        let tags = places[top..(top + h).min(n)]
+            .iter()
+            .flatten()
+            .filter_map(|i| lines[*i].row())
+            .filter_map(|r| {
+                let d = r.docs.as_ref()?;
+                let hidden = rows::hidden_since(r, &rows::project_of(r, &cx.names), &self.prefs().hidden).is_some();
+                Some((r.key.clone(), tag_col(cx.tw, hidden), Span::raw(d.tag.words()).width()))
+            })
+            .collect();
         *self.hit.borrow_mut() = ListHit {
             area,
             scroll: top,
             keys,
+            tags,
         };
     }
+}
+
+/// What a hidden row says before its summary.
+const HIDDEN_LEAD: &str = "◌ hidden  ";
+
+/// Where a row's tag starts on its line, `tw` its title column's width:
+/// after the state word, and after `◌ hidden` where it says that.
+pub fn tag_col(tw: usize, hidden: bool) -> usize {
+    state_col(tw) + WORD_W + 1 + if hidden { Span::raw(HIDDEN_LEAD).width() } else { 0 }
 }
 
 /// What every row drawn at once shares.
@@ -944,6 +1021,7 @@ mod tests {
                 None,                 // the blank a group leaves above itself
                 Some("g:three".into()),
             ],
+            tags: vec![("r:two".into(), 5, 4)],
         };
         assert_eq!(hit_row(&hit, 5, 3), Some("r:two".into()));
         assert_eq!(hit_row(&hit, 5, 4), None, "the blank above a group owns no line");
@@ -955,6 +1033,12 @@ mod tests {
         assert_eq!(hit_row(&hit, 5, 7), None);
         // Inside the area, but past the last line the list drew.
         assert_eq!(hit_row(&hit, 5, 6), None);
+        // A row's tag: from its column, as wide as it was drawn.
+        assert_eq!(hit_tag(&hit, 2 + 5, 3), Some("r:two".into()));
+        assert_eq!(hit_tag(&hit, 2 + 8, 3), Some("r:two".into()));
+        assert_eq!(hit_tag(&hit, 2 + 9, 3), None);
+        assert_eq!(hit_tag(&hit, 2 + 4, 3), None);
+        assert_eq!(hit_tag(&hit, 2 + 5, 5), None, "a header has none");
     }
 
     #[test]
@@ -1026,6 +1110,7 @@ mod tests {
             name: "w".into(),
             own: own.map(Into::into),
             attention: 0,
+            plans: 0,
             empty: false,
             heading: None,
             checkout: checkout.map(Box::new),

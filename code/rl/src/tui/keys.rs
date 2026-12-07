@@ -1,7 +1,7 @@
 //! `impl App` — what the keys, the mouse and a paste do on the list.
 
 use super::app::{App, Arm, Mode, Search};
-use super::draw::hit_row;
+use super::draw::{hit_row, hit_tag};
 use super::{help, line};
 use crate::query;
 use crate::rows::{self, Names};
@@ -44,6 +44,10 @@ impl App {
         // A key armed by its first press stays armed only until the very next
         // key: its own second press acts, anything else disarms it.
         let armed = self.arm.take();
+        // Over a session `read` paused, `read` again goes straight back to it.
+        if self.over.is_some() && self.config.keys.read.is(&k) {
+            return self.over_done();
+        }
         // The picker, then the reader, while open, have every key.
         if self.picker.is_some() {
             return self.picker_key(k);
@@ -263,6 +267,9 @@ impl App {
         if let Some(up) = reorder_step(&k) {
             return self.reorder(up);
         }
+        if self.config.keys.read.is(&k) {
+            return self.read_here();
+        }
         match (k.code, k.modifiers) {
             (KeyCode::Enter, _) => self.enter(),
             (KeyCode::Char('x'), KeyModifiers::CONTROL) => self.key_x(armed),
@@ -315,6 +322,11 @@ impl App {
             MouseEventKind::ScrollDown => self.step(1),
             MouseEventKind::ScrollUp => self.step(-1),
             MouseEventKind::Down(MouseButton::Left) => {
+                // A row's tag opens what it says.
+                let tag = hit_tag(&self.hit.borrow(), m.column, m.row);
+                if let Some(key) = tag {
+                    return self.open_tag(&key);
+                }
                 // Bound first: the borrow has to be done with before `select`.
                 let key = hit_row(&self.hit.borrow(), m.column, m.row);
                 if key.is_some() {

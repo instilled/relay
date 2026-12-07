@@ -591,6 +591,34 @@ fn checkout(f: &Fixture) {
 }
 
 #[tokio::test]
+async fn w_switches_to_the_files_copy_in_another_worktree_and_the_header_names_it() {
+    let f = fixture();
+    checkout(&f);
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-q", "-m", "two"]);
+    let wt = f.repo.parent().unwrap().join("shop-wt");
+    git(&f.repo, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+    std::fs::write(wt.join("docs/plan.md"), "# Plan, changed in feat\n").unwrap();
+    let mut app = list(&f);
+    typed(&mut app, &format!("/open {}", f.repo.join("docs/plan.md").display()));
+    press(&mut app, KeyCode::Enter);
+    app.git_wait().await;
+    let head = screen(&app, 140, 30);
+    assert!(head[1].contains("also ⎇ feat · w switch"), "{}", head[1]);
+    press(&mut app, KeyCode::Char('w'));
+    app.git_wait().await;
+    let r = app.reader.as_ref().unwrap();
+    assert_eq!(r.path, wt.join("docs/plan.md"));
+    let head = screen(&app, 140, 30);
+    assert!(head[0].starts_with(" shop ⎇ feat › docs/plan.md"), "{}", head[0]);
+    assert!(head[1].contains("also ⎇ trunk"), "{}", head[1]);
+    // And back round.
+    press(&mut app, KeyCode::Char('w'));
+    app.git_wait().await;
+    assert_eq!(app.reader.as_ref().unwrap().path, f.repo.join("docs/plan.md"));
+}
+
+#[tokio::test]
 async fn the_header_says_what_git_says_of_the_file() {
     let f = fixture();
     checkout(&f);
@@ -604,7 +632,8 @@ async fn the_header_says_what_git_says_of_the_file() {
         press(&mut app, KeyCode::Enter);
         app.git_wait().await;
         let line = screen(&app, 100, 30)[0].clone();
-        assert!(line.starts_with(&format!(" shop › {file}")), "{line}");
+        // A checkout's file is shown under its project and branch.
+        assert!(line.starts_with(&format!(" shop ⎇ trunk › {file}")), "{line}");
         // Its age is a few seconds, however slow the machine.
         let (words, age) = line.trim_end().rsplit_once(' ').unwrap();
         assert!(words.ends_with(says), "{line}");
@@ -655,7 +684,9 @@ async fn ctrl_p_picks_from_the_projects_markdown_changed_and_new_first_and_enter
     let new = find(&app, "● new").1;
     let old = find(&app, "old.md").1;
     assert!(changed < new && new < old, "{s}");
-    assert!(s.lines().nth(changed as usize).unwrap().contains("docs/plan.md"), "{s}");
+    // The file's name first, its folder after it.
+    let row = s.lines().nth(changed as usize).unwrap();
+    assert!(row.contains("plan.md") && row.find("plan.md") < row.find("docs"), "{s}");
     // Typing filters: the letters in order, case aside.
     typed(&mut app, "RDM");
     let s = shown(&app);

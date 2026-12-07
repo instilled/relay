@@ -362,7 +362,14 @@ pub async fn attach(home: &Home, name: &str) -> Result<()> {
     if held.status == Status::Lost {
         bail!("{name} is lost: its holder is not answering");
     }
-    let ended = crate::attach::held::attach(home, &held.meta).await?;
+    // `read` is the list's: here its key is the session's.
+    let keys = crate::attach::Watch {
+        detach: crate::config::Config::load(home)
+            .map(|c| c.keys.detach)
+            .unwrap_or(crate::keys::CtrlKey::DETACH),
+        read: None,
+    };
+    let ended = crate::attach::held::attach(home, &held.meta, keys).await?;
     match ended.code() {
         0 => Ok(()),
         code => std::process::exit(code),
