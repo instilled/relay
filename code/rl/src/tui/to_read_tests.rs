@@ -341,3 +341,88 @@ fn one_sweep_asks_each_worktree_once_whoever_is_in_it_and_not_again_till_due() {
     assert!(sweeps.sweep(&sessions), "asked at once once refreshed");
     assert_eq!(sweeps.changed()[&f.wt].len(), 2);
 }
+
+#[tokio::test]
+async fn only_what_a_session_wrote_inside_its_project_counts_unless_it_showed_it() {
+    let f = fixture();
+    let root = f.main.parent().unwrap().to_path_buf();
+    // Scratch outside any repository, and a file in another one.
+    let tmp = root.join("jobs/633867f8/tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("body2.md"), "# PR body\n").unwrap();
+    std::fs::write(tmp.join("shown.md"), "# Look at this\n").unwrap();
+    let other = root.join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    git_in(&other, &["init", "-q"]);
+    std::fs::write(other.join("THEIRS.md"), "# Not the shop\n").unwrap();
+    // Inside the project: its own worktree, and the main checkout.
+    std::fs::write(f.wt.join("LOGIN.md"), "# Login\n").unwrap();
+    std::fs::write(f.main.join("docs/notes.md"), "# Notes, more\n").unwrap();
+    let to = crate::store::wrote::path(&f.home, "claude", "s-ab12").unwrap();
+    let hooked = |path: PathBuf, shown: bool| {
+        crate::store::wrote::record(
+            &to,
+            crate::store::wrote::Wrote {
+                path,
+                at: Timestamp::now(),
+                shown,
+                note: None,
+            },
+        )
+        .unwrap();
+    };
+    hooked(tmp.join("body2.md"), false);
+    hooked(other.join("THEIRS.md"), false);
+    hooked(f.wt.join("LOGIN.md"), false);
+    hooked(f.main.join("docs/notes.md"), false);
+    hooked(tmp.join("shown.md"), true);
+    let mut app = list(&f);
+    app.reload();
+    let row = app.rows.iter().find(|r| r.key == WT).unwrap();
+    let mut got: Vec<PathBuf> = row.docs.iter().flat_map(|d| &d.files).map(|f| f.path.clone()).collect();
+    got.sort();
+    let mut want = vec![
+        f.wt.join("LOGIN.md"),
+        f.main.join("docs/notes.md"),
+        tmp.join("shown.md"),
+    ];
+    want.sort();
+    assert_eq!(got, want);
+    assert!(row_of(&app, "fix the login").contains("▤ 3 to read"), "{}", shown(&app));
+    // The picker lists what counts, not the scratch.
+    ctrl(&mut app, 'p');
+    app.pick_wait().await;
+    let s = shown(&app);
+    assert!(s.contains("▤ read me shown.md"), "{s}");
+    assert!(s.contains("▤ read me LOGIN.md"), "{s}");
+    assert!(!s.contains("body2.md") && !s.contains("THEIRS.md"), "{s}");
+}
+
+#[tokio::test]
+async fn a_session_outside_any_repository_counts_only_what_it_showed() {
+    let f = fixture();
+    let root = f.main.parent().unwrap().to_path_buf();
+    let loose = root.join("loose");
+    std::fs::create_dir_all(&loose).unwrap();
+    std::fs::write(loose.join("draft.md"), "# Draft\n").unwrap();
+    std::fs::write(loose.join("plan.md"), "# Plan\n").unwrap();
+    let to = crate::store::wrote::path(&f.home, "claude", "s-ef56").unwrap();
+    for (name, shown) in [("draft.md", false), ("plan.md", true)] {
+        crate::store::wrote::record(
+            &to,
+            crate::store::wrote::Wrote {
+                path: loose.join(name),
+                at: Timestamp::now(),
+                shown,
+                note: None,
+            },
+        )
+        .unwrap();
+    }
+    let mut app = App::new(f.home.clone()).unwrap();
+    app.set_native(vec![session("ef56", "loose ends", &loose)]);
+    app.reload();
+    let row = app.rows.iter().find(|r| r.key == "n:claude:ef56").unwrap();
+    let got: Vec<PathBuf> = row.docs.iter().flat_map(|d| &d.files).map(|f| f.path.clone()).collect();
+    assert_eq!(got, [loose.join("plan.md")]);
+}
