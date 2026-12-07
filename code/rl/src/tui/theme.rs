@@ -48,12 +48,14 @@ pub fn needs() -> Style {
 }
 
 /// A row's tag for the markdown it wrote: rose while a plan waits for you,
-/// amber while notes on it wait to be sent, else quiet.
+/// amber while notes on it wait to be sent, teal for markdown changed in
+/// its worktree you have not read, else quiet.
 pub fn tag(t: &crate::docs::Tag) -> Style {
     use crate::docs::{PlanState, Tag};
     match t {
         Tag::Plan(PlanState::ReadMe | PlanState::Updated) => Style::default().fg(ROSE).add_modifier(Modifier::BOLD),
         Tag::Plan(PlanState::Unsent(_)) => Style::default().fg(NEEDS),
+        Tag::Changed { .. } => accent(),
         _ => dim(),
     }
 }

@@ -52,6 +52,8 @@ pub struct Cand {
     pub wrote: Option<bool>,
     /// The branch of the other worktree it is in; none in the picker's own.
     pub branch: Option<String>,
+    /// Changed in the row's worktree since you last read it (`•`).
+    pub unread: bool,
     /// The other copies of the same path in the project's worktrees whose
     /// text differs from this one's (and from each other's).
     pub copies: Vec<Cand>,
@@ -107,6 +109,7 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
                 at,
                 wrote: None,
                 branch: None,
+                unread: false,
                 copies: Vec::new(),
             }
         })
@@ -252,6 +255,7 @@ pub fn elsewhere(dir: &Path) -> Vec<Cand> {
                 mark: Some(mark),
                 wrote: None,
                 branch: Some(branch.clone()),
+                unread: false,
                 copies: Vec::new(),
             });
         }
@@ -340,6 +344,7 @@ pub fn put_first(cands: &mut Vec<Cand>, first: &[(PathBuf, bool)], dir: &Path) {
                 mark: None,
                 wrote: None,
                 branch: None,
+                unread: false,
                 copies: Vec::new(),
             },
         };
@@ -348,6 +353,50 @@ pub fn put_first(cands: &mut Vec<Cand>, first: &[(PathBuf, bool)], dir: &Path) {
     }
     front.append(cands);
     *cands = front;
+}
+
+/// `unread` (changed in the row's worktree, not read since; absolute,
+/// newest first) marked so, and those the session did not write moved to
+/// just after what it wrote (`put_first`), in their order; one not among
+/// `cands` is added there.
+pub fn put_unread(cands: &mut Vec<Cand>, unread: &[PathBuf], dir: &Path) {
+    if unread.is_empty() {
+        return;
+    }
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let unread: Vec<PathBuf> = unread
+        .iter()
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+    for c in cands.iter_mut() {
+        c.unread = unread.contains(&c.full);
+    }
+    let wrote = cands.iter().take_while(|c| c.wrote.is_some()).count();
+    let rest = cands.split_off(wrote);
+    let mut next = Vec::new();
+    for path in &unread {
+        if cands.iter().any(|c| &c.full == path) {
+            continue;
+        }
+        match rest.iter().find(|c| &c.full == path) {
+            Some(c) => next.push(c.clone()),
+            None => next.push(Cand {
+                at: std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+                rel: path
+                    .strip_prefix(&dir)
+                    .map(|r| r.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| rl_core::display_path(path)),
+                full: path.clone(),
+                mark: None,
+                wrote: None,
+                branch: None,
+                unread: true,
+                copies: Vec::new(),
+            }),
+        }
+    }
+    cands.extend(next);
+    cands.extend(rest.into_iter().filter(|c| !c.unread));
 }
 
 /// git's markdown files under `dir` (a folder of the checkout at `root`),
@@ -520,6 +569,9 @@ pub struct Picker {
     pub target: Option<String>,
     /// What that session wrote, to put first (`put_first`).
     pub first: Vec<(PathBuf, bool)>,
+    /// What changed in its worktree that you have not read, next
+    /// (`put_unread`).
+    pub unread: Vec<PathBuf>,
     pub top: Cell<usize>,
     /// Where its rows were drawn, for the mouse: their area, and which of
     /// the shown files each row is (none for a group's heading).
@@ -597,25 +649,31 @@ pub fn written(r: &crate::sources::Row) -> Vec<(PathBuf, bool)> {
         .collect()
 }
 
+/// What changed in a row's worktree that you have not read, newest first.
+pub fn unread(r: &crate::sources::Row) -> Vec<PathBuf> {
+    r.docs.iter().flat_map(|d| d.unread.iter().cloned()).collect()
+}
+
 impl App {
     /// `ctrl+p`, or `/open` alone: the picker over the project of the row
     /// under the cursor, its files asked for off the list's thread.
     pub(in crate::tui) fn open_picker(&mut self) {
         let folder = self.reading_folder();
-        let (target, first) = match self.selected() {
-            Some(crate::rows::Line::Session(r)) => (Some(r.key.clone()), written(r)),
-            _ => (None, Vec::new()),
+        let (target, first, unread) = match self.selected() {
+            Some(crate::rows::Line::Session(r)) => (Some(r.key.clone()), written(r), unread(r)),
+            _ => (None, Vec::new(), Vec::new()),
         };
-        self.open_picker_in(folder, target, first);
+        self.open_picker_in(folder, target, first, unread);
     }
 
     /// The picker over `folder`, its notes going to the row `target`, the
-    /// files `first` before the rest.
+    /// files `first` before the rest, then those `unread`.
     pub(in crate::tui) fn open_picker_in(
         &mut self,
         folder: PathBuf,
         target: Option<String>,
         first: Vec<(PathBuf, bool)>,
+        unread: Vec<PathBuf>,
     ) {
         let name = Names::new(&self.config.list.names)
             .workspace(&crate::git::project(&folder).unwrap_or_else(|| folder.clone()));
@@ -636,6 +694,7 @@ impl App {
             open: Default::default(),
             target,
             first,
+            unread,
             top: Cell::new(0),
             hit: RefCell::default(),
         });
@@ -650,6 +709,7 @@ impl App {
         if let Some(p) = self.picker.as_mut().filter(|p| p.folder == folder) {
             let mut cands = cands;
             put_first(&mut cands, &p.first, &folder);
+            put_unread(&mut cands, &p.unread, &folder);
             p.cands = Some(cands);
             p.at = 0;
         }
@@ -786,6 +846,10 @@ impl App {
                     .max()
                     .unwrap_or(12);
                 let name_w = longest.clamp(12, (inner_w / 2).clamp(12, 36));
+                // The marks' column, and a `•` before the name of one changed
+                // since you read it, where any is.
+                let dots = c.iter().any(|c| c.unread);
+                let lead = 11 + if dots { 2 } else { 0 };
                 let hi = theme::accent().add_modifier(ratatui::style::Modifier::BOLD);
                 for (at, &(i, j)) in shown.iter().enumerate().skip(top) {
                     let Some(cand) = p.cand((i, j)) else { continue };
@@ -843,6 +907,12 @@ impl App {
                     let shown_name = fit_left(&name, name_w.saturating_sub(1));
                     let name_cut = shown_name != name;
                     let mut spans = vec![mark];
+                    if dots {
+                        spans.push(match cand.unread && j.is_none() {
+                            true => Span::styled("• ", theme::accent()),
+                            false => Span::raw("  "),
+                        });
+                    }
                     spans.extend(lit(
                         &shown_name,
                         name_hits.as_deref().filter(|_| !name_cut),
@@ -850,7 +920,7 @@ impl App {
                         hi,
                     ));
                     spans.push(Span::raw(" ".repeat(name_w.saturating_sub(width(&shown_name)))));
-                    let room = inner_w.saturating_sub(11 + name_w + width(&tail) + 2);
+                    let room = inner_w.saturating_sub(lead + name_w + width(&tail) + 2);
                     let shown_folder = fit_mid(folder, room);
                     let folder_cut = shown_folder != folder;
                     spans.extend(lit(
@@ -859,7 +929,7 @@ impl App {
                         theme::dim(),
                         hi,
                     ));
-                    let pad = inner_w.saturating_sub(11 + name_w + width(&shown_folder) + width(&tail) + 1);
+                    let pad = inner_w.saturating_sub(lead + name_w + width(&shown_folder) + width(&tail) + 1);
                     spans.push(Span::raw(" ".repeat(pad)));
                     spans.push(Span::styled(format!("{tail} "), theme::dim()));
                     let mut l = Line::from(spans);
@@ -984,6 +1054,7 @@ mod tests {
             at: None,
             wrote: None,
             branch: None,
+            unread: false,
             copies: Vec::new(),
         };
         let mut cands = vec![c("a.md"), c("docs/PLAN.md"), c("notes.md")];
@@ -1111,6 +1182,7 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             open: Default::default(),
             target: None,
             first: Vec::new(),
+            unread: Vec::new(),
             top: Cell::new(0),
             hit: RefCell::default(),
         };
@@ -1152,6 +1224,7 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             at: None,
             wrote: None,
             branch: None,
+            unread: false,
             copies: Vec::new(),
         };
         let mut p = Picker {
@@ -1165,6 +1238,7 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             open: Default::default(),
             target: None,
             first: Vec::new(),
+            unread: Vec::new(),
             top: Cell::new(0),
             hit: RefCell::default(),
         };

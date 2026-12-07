@@ -31,6 +31,8 @@ pub(crate) mod theme;
 pub mod wizard;
 
 #[cfg(test)]
+mod changed_tests;
+#[cfg(test)]
 mod over_tests;
 #[cfg(test)]
 mod tests;
@@ -133,6 +135,9 @@ impl App {
         // the tick, and what the harnesses say are read there, so a key
         // meanwhile is not kept waiting.
         let mut reads = Reads::default();
+        // The sessions' worktrees, asked what markdown changed in them.
+        let mut sweeper = Sweeper::default();
+        sweeper.ask(self);
         // What woke the list, and when: timed to its frame (`trace`).
         let mut woke: Option<(&'static str, Option<std::time::Instant>)> = None;
         while !self.quit {
@@ -159,6 +164,13 @@ impl App {
                     woke = Some(("frame.tick", trace::now()));
                     self.regit();
                     reads.ask(self);
+                    sweeper.ask(self);
+                }
+                new = sweeper.next() => {
+                    if new {
+                        reads.ask(self);
+                    }
+                    sweeper.again(self);
                 }
                 () = native.changed() => {
                     woke = Some(("frame.native", trace::now()));
@@ -208,6 +220,9 @@ impl App {
             }
             if std::mem::take(&mut self.ask_native) {
                 native.ask_now();
+            }
+            if std::mem::take(&mut self.sweep_now) {
+                sweeper.ask(self);
             }
             // A key, or a conversation carried on, gives the terminal away:
             // the session gets it, passed through; the list comes back when
@@ -352,9 +367,9 @@ impl Reads {
             self.again = true;
             return;
         }
-        let (at, home, native, plans) = app.to_read();
+        let (at, home, native, plans, sweeps) = app.to_read();
         self.task = Some(tokio::task::spawn_blocking(move || {
-            (at, app::read_rows(&home, &native, &plans))
+            (at, app::read_rows(&home, &native, &plans, &sweeps))
         }));
     }
 
@@ -374,6 +389,45 @@ impl Reads {
         let read = task.await.ok();
         self.task = None;
         read
+    }
+}
+
+/// The sessions' worktrees asked what markdown changed in them
+/// (`docs::sweep`), off the UI thread: never more than one sweep at a
+/// time, one asked meanwhile run once after it.
+#[derive(Default)]
+struct Sweeper {
+    task: Option<tokio::task::JoinHandle<bool>>,
+    again: bool,
+}
+
+impl Sweeper {
+    /// A sweep of the checkouts due now, or once the one under way is done.
+    fn ask(&mut self, app: &App) {
+        if self.task.is_some() {
+            self.again = true;
+            return;
+        }
+        let (sweeps, sessions) = app.to_sweep();
+        self.task = Some(tokio::task::spawn_blocking(move || sweeps.sweep(&sessions)));
+    }
+
+    /// The sweep asked for while the last one ran, now.
+    fn again(&mut self, app: &App) {
+        if std::mem::take(&mut self.again) {
+            self.ask(app);
+        }
+    }
+
+    /// Whether the sweep under way found something new, once it is done.
+    /// Never, with none under way.
+    async fn next(&mut self) -> bool {
+        let Some(task) = self.task.as_mut() else {
+            return std::future::pending().await;
+        };
+        let new = task.await.unwrap_or(false);
+        self.task = None;
+        new
     }
 }
 

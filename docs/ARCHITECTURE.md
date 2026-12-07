@@ -97,9 +97,14 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   session wrote the file, the header says `by` it, and `plan` for a plan.
 - **What a session wrote** (`docs.rs`, `store/wrote.rs`). Claude's `PostToolUse` (Write, Edit,
   MultiEdit; the profile's `wrote`) has `rl hook` keep each markdown file it wrote. For a session
-  whose hooks don't say (Codex, a held one), `git status` of its checkout, every 5s at most per
-  checkout, off the UI thread, for a working or lately active session: a changed markdown file
-  modified since it started is its; in a checkout two share, the one active last (a guess). MCP
+  whose hooks don't say (Codex, a held one), working or lately active, in a worktree of its own: a
+  changed markdown file there modified since it started is its; two in one worktree, the one active
+  last (a guess); the main checkout is shared, so hooks only. `git --no-optional-locks status` of
+  each session's own worktree (`docs/sweep.rs`: off the UI thread, one sweep at a time, one call
+  per worktree, every 10s where a session is active, else 60s, and at once when the reader closes
+  on a file there) also tells every agent row in it of markdown changed since you read it
+  (`read.json`): `▤ README.md · changed`, `▤ N md changed` (teal, never wanting you; a plan with
+  something to say leads; a click reads it, or the picker with them next, `•`). MCP
   `show(path, note?)` keeps one as a plan whatever its path. A file is a plan if its path from the
   checkout's root matches `reader.plans` (defaults `^docs/superpowers/(specs|plans)/.*\.md$`,
   `(^|/)PLAN\.md$`, `\.plan\.md$`; yours replace them; a bad regex is skipped and said in the
@@ -107,7 +112,8 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   `· N notes unsent`, `· ✓ sent`, `· updated` once it changed after the notes went; other markdown
   quietly by name. A plan to read wants you as a waiting session does (sort, `◌ hidden N`, the
   header's `· N plans` for those under hidden rows). `ctrl+]` (`keys.read`) or a click on the tag
-  reads it; `ctrl+p` lists what the row wrote first; `space` shows a plan's first lines.
+  reads it; `ctrl+p` lists what the row wrote first, then what changed unread; `space` shows a
+  plan's first lines.
 - **Read while attached.** `keys.read` is watched in both attach loops and never reaches the
   session. A held one is let go of (`Ended::Read`; the holder keeps its screen) and attached
   again after; a native one is paused (`attach::native::Paused`): its pty kept, its output

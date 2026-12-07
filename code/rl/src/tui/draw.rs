@@ -906,7 +906,10 @@ impl App {
         }
         // What markdown it wrote: its plan and how that stands with you.
         if let Some(d) = &r.docs {
-            lead.push(Span::styled(d.tag.words(), theme::tag(&d.tag)));
+            lead.push(Span::styled(
+                d.tag.words_in(tag_room(w, tw, hidden)),
+                theme::tag(&d.tag),
+            ));
             lead.push(Span::raw("  "));
         }
         list_line(
@@ -976,7 +979,8 @@ impl App {
             .filter_map(|r| {
                 let d = r.docs.as_ref()?;
                 let hidden = rows::hidden_since(r, &rows::project_of(r, &cx.names), &self.prefs().hidden).is_some();
-                Some((r.key.clone(), tag_col(cx.tw, hidden), Span::raw(d.tag.words()).width()))
+                let words = d.tag.words_in(tag_room(w, cx.tw, hidden));
+                Some((r.key.clone(), tag_col(cx.tw, hidden), Span::raw(words).width()))
             })
             .collect();
         *self.hit.borrow_mut() = ListHit {
@@ -995,6 +999,16 @@ const HIDDEN_LEAD: &str = "◌ hidden  ";
 /// after the state word, and after `◌ hidden` where it says that.
 pub fn tag_col(tw: usize, hidden: bool) -> usize {
     state_col(tw) + WORD_W + 1 + if hidden { Span::raw(HIDDEN_LEAD).width() } else { 0 }
+}
+
+/// The columns a row's tag may take, `w` the list's width and `tw` its
+/// title column's: what is left after the state word (and `◌ hidden`), the
+/// age and room for some of the summary. Where a tag naming a file does not
+/// fit, it counts instead (`docs::Tag::words_in`).
+pub fn tag_room(w: usize, tw: usize, hidden: bool) -> usize {
+    /// Of the summary, at least this much beside a tag.
+    const SUMMARY_MIN: usize = 24;
+    w.saturating_sub(tag_col(tw, hidden) + 2 + SUMMARY_MIN + 5)
 }
 
 /// What every row drawn at once shares.

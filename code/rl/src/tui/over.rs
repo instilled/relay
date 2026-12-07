@@ -7,7 +7,7 @@
 //! `main_loop` gives the terminal back).
 
 use super::app::{App, Hand, To};
-use super::reader::pick::written;
+use super::reader::pick::{unread, written};
 use crate::attach::native::Paused;
 use crate::rows::{self, Line as ListLine, Names};
 use crate::store::attached::Mark;
@@ -43,14 +43,15 @@ impl App {
             To::Argv { .. } => None,
         };
         let names = Names::new(&self.config.list.names);
-        let (folder, first) = match self.rows.iter().find(|r| r.key == key) {
+        let (folder, first, unread) = match self.rows.iter().find(|r| r.key == key) {
             Some(r) => (
                 super::app::own_checkout(Some(&r.cwd)).unwrap_or_else(|| rows::project_of(r, &names)),
                 written(r),
+                unread(r),
             ),
-            None => (cwd.unwrap_or_else(|| self.started_in.clone()), Vec::new()),
+            None => (cwd.unwrap_or_else(|| self.started_in.clone()), Vec::new(), Vec::new()),
         };
-        self.open_picker_in(folder, Some(key), first);
+        self.open_picker_in(folder, Some(key), first, unread);
     }
 
     /// The session under the picker, if `read` paused one.
@@ -98,19 +99,24 @@ impl App {
         }
     }
 
-    /// A click on a row's tag: what it says, in the reader.
+    /// A click on a row's tag: what it says, in the reader; several files
+    /// changed unread, the picker, them first.
     pub(super) fn open_tag(&mut self, key: &str) {
-        let Some(path) = self
+        let Some((path, picker)) = self
             .rows
             .iter()
             .find(|r| r.key == key)
             .and_then(|r| r.docs.as_ref())
-            .map(|d| d.open.clone())
+            .map(|d| (d.open.clone(), d.opens_picker()))
         else {
             return;
         };
         self.select(Some(key.to_string()));
-        self.open_written(path, key.to_string());
+        if picker {
+            self.open_picker();
+        } else {
+            self.open_written(path, key.to_string());
+        }
     }
 
     /// A file a row's session wrote in the reader, shown from its project,
