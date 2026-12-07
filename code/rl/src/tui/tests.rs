@@ -820,6 +820,41 @@ async fn ctrl_x_is_disarmed_by_any_other_key() {
 }
 
 #[tokio::test]
+async fn removing_a_shell_keeps_the_cursor_in_its_project_not_the_top_of_the_list() {
+    let f = fixture();
+    // A project above shop's, so the top of the list is somewhere else.
+    let art = beside(&f, "art");
+    let mut app = list(&f).await;
+    app.set_native(vec![
+        waiting(&f.repo),
+        NativeRow {
+            id: "ef56ab78".into(),
+            name: "paint the fence".into(),
+            ..waiting(&art)
+        },
+    ]);
+    app.reload();
+    let shop = format!("g:{}", f.repo.display());
+    let art_head = format!("g:{}", art.display());
+    assert_eq!(
+        app.keys(),
+        [art_head.as_str(), "n:claude:ef56ab78", shop.as_str(), HELD, NATIVE]
+    );
+    on(&mut app, HELD);
+    ctrl(&mut app, 'x');
+    ctrl(&mut app, 'x');
+    press(&mut app, KeyCode::Char('r'));
+    // The list read again before the remove has said it is done (the file
+    // watch saw the folder go): the cursor stays in shop all the same.
+    std::fs::remove_dir_all(f.home.session_dir("shop-sh")).ok();
+    app.reload();
+    assert_eq!(app.sel.as_deref(), Some(NATIVE), "{}", shown(&app));
+    app.finish().await;
+    assert!(app.keys().iter().all(|k| k != HELD));
+    assert_eq!(app.sel.as_deref(), Some(NATIVE), "the next row of its project");
+}
+
+#[tokio::test]
 async fn ctrl_x_twice_then_r_removes_an_ended_held_session_and_what_was_kept_for_it() {
     let f = fixture();
     let mut app = list(&f).await;
@@ -2461,6 +2496,33 @@ fn beside(f: &Fixture, name: &str) -> PathBuf {
 }
 
 #[tokio::test]
+async fn hiding_a_projects_last_row_keeps_the_cursor_in_that_project() {
+    let f = fixture();
+    let yard = beside(&f, "yard");
+    let mut app = list(&f).await;
+    app.set_native(vec![
+        waiting(&f.repo),
+        NativeRow {
+            id: "ef56ab78".into(),
+            name: "paint the fence".into(),
+            ..waiting(&yard)
+        },
+    ]);
+    app.reload();
+    let shop = format!("g:{}", f.repo.display());
+    let yard_head = format!("g:{}", yard.display());
+    assert_eq!(
+        app.keys(),
+        [shop.as_str(), HELD, NATIVE, yard_head.as_str(), "n:claude:ef56ab78"]
+    );
+    // The last row of shop: the cursor goes up to the one before it, not on
+    // to yard.
+    on(&mut app, NATIVE);
+    run(&mut app, "/hide");
+    assert_eq!(app.sel.as_deref(), Some(HELD));
+}
+
+#[tokio::test]
 async fn a_line_typed_on_a_session_in_a_worktree_starts_in_its_project_root() {
     let f = fixture();
     let tree = f.repo.join(".claude/worktrees/login");
@@ -2659,4 +2721,281 @@ async fn a_conversation_carried_on_from_another_terminal_takes_what_you_kept_for
         p.hidden.iter().any(|h| h.key == old),
         "the old row hidden, as /hide does"
     );
+}
+
+#[test]
+fn the_settle_counts_from_when_our_modes_were_set() {
+    use std::time::{Duration, Instant};
+    // The first frame took most of it already: only the rest is left. (What
+    // is left, not how long a sleep took: a loaded machine oversleeps.)
+    let late = super::Settling {
+        since: Instant::now() - Duration::from_millis(50),
+    };
+    assert!(late.left() <= Duration::from_millis(10), "{:?}", late.left());
+    // Past it: nothing left.
+    let past = super::Settling {
+        since: Instant::now() - super::SETTLE * 2,
+    };
+    assert_eq!(past.left(), Duration::ZERO);
+    // Just set: the whole of it, so what was on its way still comes first —
+    // and a wait does wait it out (a sleep never ends early).
+    let fresh = super::Settling { since: Instant::now() };
+    assert!(fresh.left() > super::SETTLE / 2, "{:?}", fresh.left());
+    fresh.wait();
+    assert!(
+        fresh.since.elapsed() >= super::SETTLE,
+        "waited out from when the modes were set"
+    );
+}
+
+#[tokio::test]
+async fn nothing_typed_reads_no_path_and_a_scan_under_way_is_what_the_line_gets() {
+    let f = fixture();
+    let app = App::new(f.home.clone()).unwrap();
+    // The list drawn with an empty line: `PATH` is not read for it.
+    shown(&app);
+    assert!(app.detected().is_none());
+    assert!(app.commands.get().is_none(), "no PATH read for an empty line");
+    // A scan under way is waited for, not done again.
+    let bin = f.repo.parent().unwrap().join("bin");
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.scanning.set(Some(rx));
+    tx.send(super::cmdline::bin_dir(&bin, &["only-here"])).unwrap();
+    assert!(app.commands().has("only-here"));
+    assert!(!app.commands().has("sh"), "the scan's, not this PATH");
+}
+
+#[tokio::test]
+async fn coming_back_does_not_wait_for_the_badges() {
+    let f = fixture();
+    std::fs::write(f.home.config_json(), r#"{"badges": ["sleep 5; echo slow"]}"#).unwrap();
+    let at = std::time::Instant::now();
+    let mut app = App::new(f.home.clone()).unwrap();
+    app.back("r:shop-sh", "let go of shop-sh · it keeps going".into());
+    app.regit();
+    shown(&app);
+    assert!(
+        at.elapsed() < std::time::Duration::from_secs(2),
+        "the list is read and drawn while the badge is still asked: {:?}",
+        at.elapsed()
+    );
+    assert!(shown(&app).contains("⎇ trunk"), "the checkout is there at once");
+}
+
+#[tokio::test]
+async fn rows_read_off_the_ui_thread_are_taken_unless_read_before_what_the_list_has() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let (at, home, native, ignore, sweeps) = app.to_read();
+    let rows = super::app::read_rows(&home, &native, &ignore, &sweeps);
+    assert_eq!(rows, app.rows, "what a reload reads");
+    // A reload since: what it read is newer.
+    app.reload();
+    assert!(!app.read_done(at, rows.clone()));
+    let (at, ..) = app.to_read();
+    assert!(app.read_done(at, rows.clone()));
+    // The harnesses said something new since: read with their old rows.
+    let (at, ..) = app.to_read();
+    app.heard_native(app.native.clone());
+    assert!(!app.read_done(at, Vec::new()));
+    assert_eq!(app.rows, rows, "passed over");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reads_asked_for_while_one_runs_are_one_more_after_it() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let mut reads = super::Reads::default();
+    for _ in 0..3 {
+        reads.ask(&mut app);
+    }
+    let (at, rows) = reads.next().await.expect("read");
+    assert!(app.read_done(at, rows));
+    // A session that came meanwhile is in the one more.
+    let dir = f.home.session_dir("late-sh");
+    std::fs::create_dir_all(&dir).unwrap();
+    sessions::write_meta(
+        &dir,
+        &Meta {
+            name: "late-sh".into(),
+            harness: "sh".into(),
+            kind: RunKind::Shell,
+            cwd: f.repo.clone(),
+            argv: vec!["sh".into()],
+            started: Timestamp::now(),
+            socket: dir.join("sock"),
+            holder_pid: None,
+        },
+    )
+    .unwrap();
+    reads.again(&mut app);
+    assert!(reads.task.is_some(), "one more, for what was asked meanwhile");
+    let (at, rows) = reads.next().await.expect("read");
+    assert!(app.read_done(at, rows));
+    assert!(app.rows.iter().any(|r| r.key == "r:late-sh"));
+    reads.again(&mut app);
+    assert!(reads.task.is_none(), "and no more");
+}
+
+// ---- space: the peek pane --------------------------------------------
+
+/// The peek pane as drawn at 100 by 30: its rule, then its lines, up to the
+/// rule over the command line. Empty where there is none.
+fn pane(app: &App) -> Vec<String> {
+    let rows = screen(app, 100, 30);
+    let rule = |r: &String| r.trim_end().chars().all(|c| c == '─');
+    let Some(at) = rows.iter().position(|r| r.starts_with("─ ") && !rule(r)) else {
+        return Vec::new();
+    };
+    rows[at..]
+        .iter()
+        .take_while(|r| !rule(r))
+        .map(|r| r.trim_end().to_string())
+        .collect()
+}
+
+/// Until the pane shows what the row under the cursor's harness said: each
+/// ask as the list's loop would make it, once it is due, and each answer
+/// taken as it comes. Answers for other rows may still be on their way.
+async fn peek_settles(app: &mut App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let here = app.peek_row().map(|r| r.key.clone()).expect("on a session");
+        if app.peek.as_ref().and_then(|p| p.shown.as_ref()).map(|(k, _)| k) == Some(&here) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "no peek came for {here}");
+        if let Some(at) = app.peek_due() {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+            app.ask_peek();
+        }
+        let next = tokio::time::timeout(std::time::Duration::from_millis(100), app.peeks.join_next()).await;
+        if let Ok(Some(p)) = next {
+            app.peeked(p.unwrap());
+        }
+    }
+}
+
+#[tokio::test]
+async fn space_peeks_at_the_session_and_the_cursor_moving_peeks_at_the_next() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    assert!(shown(&app).contains("space to peek"), "a session row's hint");
+    assert!(pane(&app).is_empty(), "shut till asked");
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(pane(&app)[1..], ["  …"], "asked, not yet said");
+    peek_settles(&mut app).await;
+    let p = pane(&app);
+    assert!(
+        p[0].starts_with("─ fix the login · claude · needs input ──"),
+        "its name, harness and state: {p:?}"
+    );
+    assert_eq!(
+        p[1..],
+        ["  ab12cd34 is at work", "  step 2 of 3"],
+        "what `claude logs` printed, as its terminal showed it"
+    );
+    let again = app
+        .peek_due()
+        .expect("asked again while it stays")
+        .duration_since(std::time::Instant::now());
+    assert!(
+        again > std::time::Duration::from_secs(1) && again <= super::peek::AGAIN,
+        "{again:?}"
+    );
+    assert!(
+        row_of(&shown(&app), "fix the login").contains("needs input"),
+        "the list stays"
+    );
+    assert!(shown(&app).contains("space to close the peek"));
+    // The cursor moved: the next row is peeked at once it settles, and what
+    // the last said is not shown as its.
+    on(&mut app, HELD);
+    assert!(pane(&app)[0].starts_with("─ shop-sh · sh"), "{:?}", pane(&app));
+    assert_eq!(pane(&app)[1..], ["  …"]);
+    peek_settles(&mut app).await;
+    let p = pane(&app);
+    assert!(
+        p[1].starts_with("  shop-sh is not answering"),
+        "an ended one whose holder is gone: why, said {p:?}"
+    );
+    // Back, and asked again.
+    on(&mut app, NATIVE);
+    peek_settles(&mut app).await;
+    assert_eq!(pane(&app)[1..], ["  ab12cd34 is at work", "  step 2 of 3"]);
+    // Enter attaches as ever.
+    press(&mut app, KeyCode::Enter);
+    let hand = app.hand.take().expect("handed over");
+    assert_eq!(hand.key, NATIVE);
+    // Esc shuts it, and space again; neither clears the search.
+    app.filter = "login".into();
+    press(&mut app, KeyCode::Esc);
+    assert!(app.peek.is_none() && pane(&app).is_empty());
+    assert_eq!(app.filter, "login", "the pane shut first");
+    press(&mut app, KeyCode::Char(' '));
+    assert!(app.peek.is_some());
+    press(&mut app, KeyCode::Char(' '));
+    assert!(app.peek.is_none(), "space shuts it too");
+}
+
+#[tokio::test]
+async fn on_a_header_space_opens_no_pane_and_the_footer_says_why() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let header = app.keys()[0].clone();
+    on(&mut app, &header);
+    assert!(matches!(app.selected(), Some(crate::rows::Line::Group(_))));
+    press(&mut app, KeyCode::Char(' '));
+    assert!(app.peek.is_none());
+    assert!(pane(&app).is_empty());
+    assert!(shown(&app).contains("space peeks at a session: put the cursor on one"));
+    // Open on a session, then onto the header: no pane, and why.
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    on(&mut app, &header);
+    assert!(pane(&app).is_empty());
+    assert_eq!(app.peek_due(), None, "nothing to ask");
+    assert!(shown(&app).contains("the peek shows a session: put the cursor on one"));
+    // A space typed on the command line is a space in it.
+    typed(&mut app, "make");
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.cmd.line.text(), "make ");
+    assert!(app.peek.is_some(), "still open, as it was");
+}
+
+#[tokio::test]
+async fn a_slow_peek_never_holds_a_key_up() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    // Its harness takes two seconds to say anything.
+    std::fs::write(f.repo.join("peek-slow"), "2").unwrap();
+    on(&mut app, NATIVE);
+    let at = std::time::Instant::now();
+    press(&mut app, KeyCode::Char(' '));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Up);
+    }
+    on(&mut app, HELD);
+    let _ = shown(&app);
+    assert!(
+        at.elapsed() < std::time::Duration::from_millis(500),
+        "keys and draws wait for no peek: {:?}",
+        at.elapsed()
+    );
+    // The row moved to is peeked at meanwhile, the slow one still on its way.
+    peek_settles(&mut app).await;
+    assert!(pane(&app)[1].starts_with("  shop-sh is not answering"));
+    assert!(
+        at.elapsed() < std::time::Duration::from_millis(1500),
+        "not after the slow one: {:?}",
+        at.elapsed()
+    );
+    assert!(!app.peeks.is_empty(), "the slow one still under way");
+    // Its answer, for a row the cursor has left, is not shown.
+    let late = app.peeks.join_next().await.unwrap().unwrap();
+    assert_eq!(late.0, NATIVE);
+    app.peeked(late);
+    assert!(pane(&app)[1].starts_with("  shop-sh is not answering"));
 }

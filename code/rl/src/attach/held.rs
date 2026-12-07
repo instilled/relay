@@ -7,7 +7,7 @@
 //! is gone. Errors from the holder's side end the attach as `Closed`; only
 //! the terminal's own can fail it.
 
-use super::{AbortOnDrop, AltScreen, Ended, RawMode, dim, split_detach, title};
+use super::{AbortOnDrop, AltScreen, Asked, Ended, RawMode, Watch, dim, title};
 use crate::store::sessions::Meta;
 use anyhow::{Context, Result};
 use rl_core::Home;
@@ -41,6 +41,8 @@ pub struct View<'a> {
     pub interactive: bool,
     /// The terminal's size now; `None` when there is no terminal to ask.
     pub size: Option<(u16, u16)>,
+    /// The keys it listens for: `detach`, and `read` from the list.
+    pub keys: Watch,
 }
 
 /// Runs until detached, input runs out, or the session ends, and says which.
@@ -55,13 +57,14 @@ pub async fn drive(
 ) -> Result<Ended> {
     let (mut rd, mut wr) = session.split();
     let mut size = view.size;
+    let keys = view.keys;
     if view.interactive {
-        let banner = format!("[relay] {} · ctrl+\\ to detach", view.name);
-        let status = title(&format!("relay · {} · ^\\ lets go", view.name));
+        let banner = format!("[relay] {} · {}", view.name, keys.words());
+        let status = title(&format!("relay · {} · {} lets go", view.name, keys.detach.caret()));
         out.write_all(format!("\x1b[2m{banner}\x1b[0m\n{status}").as_bytes())
             .await?;
     } else {
-        out.write_all(dim(&format!("[relay] {} · ctrl+\\ to detach", view.name)).as_bytes())
+        out.write_all(dim(&format!("[relay] {} · {}", view.name, keys.words())).as_bytes())
             .await?;
     }
     out.flush().await?;
@@ -82,6 +85,7 @@ pub async fn drive(
     let mut stdin_open = true;
     let mut resizes_open = true;
     let mut alt = AltScreen::default();
+    let mut synced = super::Synced::begun();
     // When a young session is nudged, and when the nudge is undone.
     let mut again: Option<tokio::time::Instant> = None;
     let mut restore: Option<tokio::time::Instant> = None;
@@ -108,8 +112,11 @@ pub async fn drive(
                         alt.watch(&b);
                         out.write_all(&b).await?;
                         out.flush().await?;
+                        crate::trace::end("attach.held");
                     }
                     Some(Frame::ReplayEnd) => {
+                        // The session's screen is drawn: the terminal shows it.
+                        synced.end(out).await;
                         if size.is_some() {
                             again = nudge_in(hello);
                         }
@@ -131,13 +138,19 @@ pub async fn drive(
                         return Ok((Ended::Left, None));
                     }
                     Some(bytes) => {
-                        let (typed, detach) = split_detach(&bytes);
+                        let (typed, asked) = keys.split(&bytes);
                         if !typed.is_empty() {
                             holder!(wr.input(typed).await);
                         }
-                        if detach {
-                            let words = format!("[relay] detached; {} keeps going", view.name);
-                            return Ok((Ended::Detached, Some(words)));
+                        match asked {
+                            Some(Asked::Detach) => {
+                                let words = format!("[relay] detached; {} keeps going", view.name);
+                                return Ok((Ended::Detached, Some(words)));
+                            }
+                            // The holder keeps its screen: attached again,
+                            // it is drawn from there.
+                            Some(Asked::Read) => return Ok((Ended::Read, None)),
+                            None => {}
                         }
                     }
                 },
@@ -167,6 +180,8 @@ pub async fn drive(
         }
     }
     .await;
+    crate::trace::begin("return.held");
+    crate::trace::begin("return.handback");
 
     // Gone inside the nudge: the session is not left a row short.
     if restore.is_some()
@@ -265,13 +280,17 @@ pub async fn open(dir: &Path, meta: &Meta) -> Result<Opened> {
     }
 }
 
-/// Attaches this terminal to the session until detached or it ends. One that
-/// has ended but whose holder lingers is attached to as any other: its last
-/// screen shows, and it is left with ctrl+\.
-pub async fn attach(home: &Home, meta: &Meta) -> Result<Ended> {
+/// Attaches this terminal to the session until detached, `read` (where the
+/// list listens for it), or it ends. One that has ended but whose holder
+/// lingers is attached to as any other: its last screen shows, and it is
+/// left with the detach key.
+pub async fn attach(home: &Home, meta: &Meta, keys: Watch) -> Result<Ended> {
     let dir = home.session_dir(&meta.name);
     let mut out = tokio::io::stdout();
-    let (hello, session) = match open(&dir, meta).await? {
+    let connect = crate::trace::span("attach.connect");
+    let opened = open(&dir, meta).await?;
+    drop(connect);
+    let (hello, session) = match opened {
         Opened::Holder(hello, session) => (*hello, session),
         Opened::Over(ended, words) => {
             out.write_all(dim(&words).as_bytes()).await?;
@@ -307,6 +326,7 @@ pub async fn attach(home: &Home, meta: &Meta) -> Result<Ended> {
         name: &meta.name,
         interactive,
         size,
+        keys,
     };
     let ended = drive(session, &hello, tokio::io::stdin(), &mut out, sizes, view).await?;
     if ended != Ended::Closed {

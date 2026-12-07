@@ -20,21 +20,29 @@ mod line;
 mod live;
 mod mark;
 mod onboard;
+mod over;
+mod peek;
+mod reader;
 mod remove;
 mod report;
 mod select;
 mod slash;
-mod theme;
+pub(crate) mod theme;
 pub mod wizard;
 
 #[cfg(test)]
+mod over_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod to_read_tests;
 
 pub use app::App;
 use app::{Hand, To};
+pub use cmdline::expand;
 
 use crate::store::sessions;
-use crate::{attach, badges, sources};
+use crate::{attach, badges, sources, trace};
 use anyhow::Result;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, Event, EventStream, KeyEventKind,
@@ -53,18 +61,25 @@ const NATIVE_EVERY: Duration = Duration::from_secs(5);
 
 /// Opens the list on this terminal, until `^c ^c`.
 pub async fn run(home: &Home) -> Result<()> {
+    trace::since_born("start.before_list");
+    let store = trace::span("start.store");
     home.ensure_store()?;
     sessions::sweep(home);
     if let Err(e) = badges::seed(home) {
         tracing::debug!("badges not seeded: {e:#}");
     }
+    drop(store);
+    let made = trace::span("start.app");
     let mut app = App::new(home.clone())?;
+    drop(made);
     // Listened for before the screen is taken: a signal that comes while the
     // terminal is being set up waits for the loop, which gives it back.
     let mut stop = attach::Stop::new()?;
     guard_panics();
-    let mut terminal = enter_screen();
-    let result = app.main_loop(&mut terminal, &mut stop).await;
+    let screen = trace::span("start.screen");
+    let (mut terminal, settling) = take_screen();
+    drop(screen);
+    let result = app.main_loop(&mut terminal, &mut stop, settling).await;
     // A stop during an attach leaves with the screen already given back.
     if result.as_ref().map_or(true, |on_screen| *on_screen) {
         leave_screen();
@@ -79,8 +94,25 @@ pub async fn run(home: &Home) -> Result<()> {
 impl App {
     /// Runs until `^c ^c` or a signal in `stop`; whether the screen is ours
     /// still (it is not where a stop came during an attach).
-    async fn main_loop(&mut self, terminal: &mut ratatui::DefaultTerminal, stop: &mut attach::Stop) -> Result<bool> {
-        let mut input = EventStream::new();
+    async fn main_loop(
+        &mut self,
+        terminal: &mut ratatui::DefaultTerminal,
+        stop: &mut attach::Stop,
+        settling: Settling,
+    ) -> Result<bool> {
+        // The listers start asking at once, each on its own; the first frame
+        // does not wait for them: their rows join the list as they answer.
+        let listers = trace::span("start.listers");
+        let mut native = live::Native::start(sources::native_listers(), NATIVE_EVERY);
+        drop(listers);
+        self.scan_commands();
+        let mut title = String::new();
+        // The first frame goes up while the terminal settles; what is left of
+        // the settle is spent on the rest of the start, then the input is
+        // read.
+        self.frame(terminal, &mut title)?;
+        trace::since_born("start");
+        let watching = trace::span("start.watch");
         let mut watch = match live::Watch::start(&self.home) {
             Ok(w) => Some(w),
             Err(e) => {
@@ -88,73 +120,166 @@ impl App {
                 None
             }
         };
-        let mut native = live::Native::start(sources::native_listers(), NATIVE_EVERY);
+        drop(watching);
         self.check_setup();
+        settling.done();
+        trace::since_born("start.settled");
+        let mut input = EventStream::new();
         let mut tick = tokio::time::interval(REFRESH);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;
         // A change under the watched folders reads them again once the burst
         // has had `DEBOUNCE` to settle.
         let mut due: Option<tokio::time::Instant> = None;
-        let mut title = String::new();
+        // The rows read again off the UI thread (`Reads`): the files' changes,
+        // the tick, and what the harnesses say are read there, so a key
+        // meanwhile is not kept waiting.
+        let mut reads = Reads::default();
+        // The sessions' worktrees, asked what markdown changed in them.
+        let mut sweeper = Sweeper::default();
+        sweeper.ask(self);
+        // What woke the list, and when: timed to its frame (`trace`).
+        let mut woke: Option<(&'static str, Option<std::time::Instant>)> = None;
         while !self.quit {
-            terminal.draw(|f| self.draw(f))?;
-            let now = self.title();
-            if now != title {
-                let _ = write!(std::io::stdout(), "{}", crate::attach::title(&now));
-                let _ = std::io::stdout().flush();
-                title = now;
+            self.frame(terminal, &mut title)?;
+            if let Some((why, at)) = woke.take() {
+                trace::since(why, at);
             }
+            let peek_at = self.peek_due().map(tokio::time::Instant::from_std);
+            let reader_at = self.reader_due().map(tokio::time::Instant::from_std);
             tokio::select! {
-                ev = input.next() => self.events(ev, &mut input).await?,
+                ev = input.next() => {
+                    woke = Some(("frame.key", trace::now()));
+                    self.events(ev, &mut input).await?;
+                }
                 () = stop.recv() => self.quit = true,
                 () = changed(&mut watch) => {
                     due.get_or_insert_with(|| tokio::time::Instant::now() + live::DEBOUNCE);
                 }
                 () = until(due) => {
                     due = None;
-                    self.reload();
+                    reads.ask(self);
                 }
                 _ = tick.tick() => {
-                    self.reload();
+                    woke = Some(("frame.tick", trace::now()));
                     self.regit();
+                    reads.ask(self);
+                    sweeper.ask(self);
+                }
+                new = sweeper.next() => {
+                    if new {
+                        reads.ask(self);
+                    }
+                    sweeper.again(self);
                 }
                 () = native.changed() => {
+                    woke = Some(("frame.native", trace::now()));
                     let said = native.said();
-                    self.heard(said);
+                    self.heard_native(said);
+                    reads.ask(self);
                 }
-                Some(done) = self.work.join_next(), if !self.work.is_empty() => match done {
-                    Ok(d) => self.done(d),
-                    Err(e) => self.say(format!("{e}")),
-                },
+                read = reads.next() => {
+                    woke = Some(("frame.read", trace::now()));
+                    match read {
+                        Some((at, rows)) => {
+                            self.read_done(at, rows);
+                        }
+                        // The read went wrong: read here instead.
+                        None => self.reload(),
+                    }
+                    reads.again(self);
+                }
+                Some(done) = self.work.join_next(), if !self.work.is_empty() => {
+                    woke = Some(("frame.work", trace::now()));
+                    match done {
+                        Ok(d) => self.done(d),
+                        Err(e) => self.say(format!("{e}")),
+                    }
+                }
+                // The peek pane: the row under the cursor asked once it has
+                // settled, and again while it stays; what came, shown.
+                () = until(peek_at) => self.ask_peek(),
+                Some(found) = self.picks.join_next(), if !self.picks.is_empty() => {
+                    if let Ok(f) = found {
+                        self.picked(f);
+                    }
+                }
+                // The reader's file and notes, looked at for a change.
+                () = until(reader_at) => self.reader_look(),
+                Some(said) = self.reader_git.join_next(), if !self.reader_git.is_empty() => {
+                    if let Ok(g) = said {
+                        self.git_said(g);
+                    }
+                }
+                Some(peeked) = self.peeks.join_next(), if !self.peeks.is_empty() => {
+                    woke = Some(("frame.peek", trace::now()));
+                    if let Ok(p) = peeked {
+                        self.peeked(p);
+                    }
+                }
             }
             if std::mem::take(&mut self.ask_native) {
                 native.ask_now();
             }
+            if std::mem::take(&mut self.sweep_now) {
+                sweeper.ask(self);
+            }
             // A key, or a conversation carried on, gives the terminal away:
             // the session gets it, passed through; the list comes back when
-            // it lets go. The harnesses are not asked meanwhile.
-            if let Some(hand) = self.hand.take() {
+            // it lets go. The harnesses are not asked meanwhile. A session
+            // `read` paused, once its picker is done, gets it back.
+            let next = match self.hand.take() {
+                Some(hand) => Some((hand, None, None)),
+                None if std::mem::take(&mut self.back_to) => self.over.take().map(|o| (o.hand, o.paused, o.mark)),
+                None => None,
+            };
+            if let Some((hand, paused, here)) = next {
+                // What woke the list is not timed over the attach.
+                woke = None;
+                trace::begin(match hand.to {
+                    To::Held(_) => "attach.held",
+                    _ => "attach.native",
+                });
                 drop(input);
-                leave_screen();
+                hand_screen();
                 native.pause();
-                let words = tokio::select! {
-                    words = hand_over(&self.home, &hand) => words,
+                let watch = attach::Watch {
+                    detach: self.config.keys.detach,
+                    read: Some(self.config.keys.read),
+                };
+                let handed = tokio::select! {
+                    handed = hand_over(&self.home, &hand, paused, here, watch) => handed,
                     // Dropping the attach lets go: a held session's
                     // connection closes (it keeps running), raw mode is
                     // given back.
                     () = stop.recv() => return Ok(false),
                 };
+                trace::end("return.handback");
                 native.resume();
                 // A native attach lets go on a stop by itself, and says
                 // nothing; the list stops with it, screen untouched.
                 if stop.came() {
                     return Ok(false);
                 }
-                *terminal = enter_screen();
-                input = EventStream::new();
+                let screen = trace::span("return.screen");
+                let (t, settling) = take_screen();
+                *terminal = t;
+                drop(screen);
                 title.clear();
-                self.back(&hand.key, words);
+                // The list read again and drawn while the terminal settles;
+                // then what came in the handover is dropped.
+                let back = trace::span("return.back");
+                match handed {
+                    Handed::Back(words) => self.back(&hand.key, words),
+                    // `read`: the session goes on under the picker.
+                    Handed::Read(paused, here) => self.read_over(hand, paused, here),
+                }
+                drop(back);
+                self.frame(terminal, &mut title)?;
+                trace::end("return.held");
+                trace::end("return.native");
+                settling.done();
+                input = EventStream::new();
             }
             // `/setup`: the wizard has the terminal, under the list's
             // screen, until it is over; then the list again, checked anew.
@@ -167,8 +292,8 @@ impl App {
                 let ran =
                     tokio::task::spawn_blocking(move || wizard::run(&home, &host, wizard::model::Came::List)).await;
                 native.resume();
-                *terminal = enter_screen();
-                input = EventStream::new();
+                let (t, settling) = take_screen();
+                *terminal = t;
                 title.clear();
                 match ran {
                     Ok(Ok(o)) => self.say(o.said),
@@ -176,6 +301,9 @@ impl App {
                     Err(e) => self.say(format!("setup: {e}")),
                 }
                 self.check_setup();
+                self.frame(terminal, &mut title)?;
+                settling.done();
+                input = EventStream::new();
             }
             // `/report`: the report has the terminal, as the wizard does.
             if std::mem::take(&mut self.reporting) {
@@ -185,19 +313,128 @@ impl App {
                 let dir = crate::drift::dir(&self.home);
                 let ran = tokio::task::spawn_blocking(move || report::run(&dir)).await;
                 native.resume();
-                *terminal = enter_screen();
-                input = EventStream::new();
+                let (t, settling) = take_screen();
+                *terminal = t;
                 title.clear();
                 match ran {
                     Ok(Ok(())) => self.say("back from /report"),
                     Ok(Err(e)) => self.say(format!("report: {e:#}")),
                     Err(e) => self.say(format!("report: {e}")),
                 }
+                self.frame(terminal, &mut title)?;
+                settling.done();
+                input = EventStream::new();
             }
         }
         Ok(true)
     }
+
+    /// The list drawn, as one update of the screen where the terminal
+    /// takes it so (synchronized output), and the window's title where it
+    /// changed.
+    fn frame(&self, terminal: &mut ratatui::DefaultTerminal, title: &mut String) -> Result<()> {
+        let drawing = trace::now();
+        let mut out = std::io::stdout();
+        let _ = write!(out, "{SYNC_ON}");
+        let drawn = terminal.draw(|f| self.draw(f));
+        let _ = write!(out, "{SYNC_OFF}");
+        let _ = out.flush();
+        drawn?;
+        trace::since("draw", drawing);
+        let now = self.title();
+        if now != *title {
+            let _ = write!(out, "{}", crate::attach::title(&now));
+            let _ = out.flush();
+            *title = now;
+        }
+        Ok(())
+    }
 }
+
+/// The rows read again off the UI thread, one read at a time: one asked for
+/// while another runs follows it, so what changed meanwhile is not missed.
+#[derive(Default)]
+struct Reads {
+    task: Option<tokio::task::JoinHandle<(u64, Vec<sources::Row>)>>,
+    again: bool,
+}
+
+impl Reads {
+    /// A read of what `app` is read from now, or once the one under way is
+    /// done.
+    fn ask(&mut self, app: &mut App) {
+        if self.task.is_some() {
+            self.again = true;
+            return;
+        }
+        let (at, home, native, ignore, sweeps) = app.to_read();
+        self.task = Some(tokio::task::spawn_blocking(move || {
+            (at, app::read_rows(&home, &native, &ignore, &sweeps))
+        }));
+    }
+
+    /// The read asked for while the last one ran, now.
+    fn again(&mut self, app: &mut App) {
+        if std::mem::take(&mut self.again) {
+            self.ask(app);
+        }
+    }
+
+    /// What the read under way read, once it is done; `None` where it went
+    /// wrong. Never, with none under way.
+    async fn next(&mut self) -> Option<(u64, Vec<sources::Row>)> {
+        let Some(task) = self.task.as_mut() else {
+            return std::future::pending().await;
+        };
+        let read = task.await.ok();
+        self.task = None;
+        read
+    }
+}
+
+/// The sessions' worktrees asked what markdown changed in them
+/// (`docs::sweep`), off the UI thread: never more than one sweep at a
+/// time, one asked meanwhile run once after it.
+#[derive(Default)]
+struct Sweeper {
+    task: Option<tokio::task::JoinHandle<bool>>,
+    again: bool,
+}
+
+impl Sweeper {
+    /// A sweep of the checkouts due now, or once the one under way is done.
+    fn ask(&mut self, app: &App) {
+        if self.task.is_some() {
+            self.again = true;
+            return;
+        }
+        let (sweeps, sessions) = app.to_sweep();
+        self.task = Some(tokio::task::spawn_blocking(move || sweeps.sweep(&sessions)));
+    }
+
+    /// The sweep asked for while the last one ran, now.
+    fn again(&mut self, app: &App) {
+        if std::mem::take(&mut self.again) {
+            self.ask(app);
+        }
+    }
+
+    /// Whether the sweep under way found something new, once it is done.
+    /// Never, with none under way.
+    async fn next(&mut self) -> bool {
+        let Some(task) = self.task.as_mut() else {
+            return std::future::pending().await;
+        };
+        let new = task.await.unwrap_or(false);
+        self.task = None;
+        new
+    }
+}
+
+/// Synchronized output (mode 2026): what is written between the two is
+/// shown at once, not as it comes. A terminal without it ignores both.
+const SYNC_ON: &str = "\x1b[?2026h";
+const SYNC_OFF: &str = "\x1b[?2026l";
 
 /// The most events taken in one go before the list is drawn again.
 const BURST: usize = 256;
@@ -218,7 +455,7 @@ impl App {
                 Some(Err(e)) => return Err(e.into()),
                 None => self.quit = true,
             }
-            if self.quit || self.hand.is_some() || taken == BURST {
+            if self.quit || self.hand.is_some() || self.back_to || taken == BURST {
                 break;
             }
             // Polled with this task's own waker: what is not there yet wakes
@@ -232,6 +469,17 @@ impl App {
     }
 
     fn event(&mut self, e: Event) {
+        if trace::on() {
+            match &e {
+                Event::Key(k) => trace::note(format_args!("key {:?} {:?} {:?}", k.code, k.modifiers, k.kind)),
+                Event::Mouse(m) => trace::note(format_args!(
+                    "mouse {:?} {},{} {:?}",
+                    m.kind, m.column, m.row, m.modifiers
+                )),
+                Event::Paste(s) => trace::note(format_args!("paste {} bytes", s.len())),
+                other => trace::note(format_args!("event {other:?}")),
+            }
+        }
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(input::typed(k)),
             Event::Mouse(m) => self.mouse(m),
@@ -256,30 +504,69 @@ pub(crate) fn guard_panics() {
     });
 }
 
-/// The terminal handed to what `enter` asked for, until it is let go of or
-/// ends; then what came of it, in words for the footer.
-async fn hand_over(home: &Home, hand: &Hand) -> String {
+/// What came of handing the terminal over.
+enum Handed {
+    /// Let go of, or ended: the words for the footer.
+    Back(String),
+    /// `read`: the session goes on — a native one paused here, with the mark
+    /// that says you are attached to it — while the list's picker has the
+    /// screen.
+    Read(
+        Option<Box<attach::native::Paused>>,
+        Option<crate::store::attached::Mark>,
+    ),
+}
+
+/// The terminal handed to what `enter` asked for (or given back to one
+/// `read` paused), until it is let go of, ends or `read` is pressed; then
+/// what came of it.
+async fn hand_over(
+    home: &Home,
+    hand: &Hand,
+    paused: Option<Box<attach::native::Paused>>,
+    here: Option<crate::store::attached::Mark>,
+    watch: attach::Watch,
+) -> Handed {
     let title = &hand.title;
     match &hand.to {
-        To::Held(meta) => match attach::held::attach(home, meta).await {
-            Ok(ended) => back_words(title, &ended),
-            Err(e) => format!("attach {title}: {e:#}"),
+        To::Held(meta) => match attach::held::attach(home, meta, watch).await {
+            Ok(attach::Ended::Read) => Handed::Read(None, None),
+            Ok(ended) => Handed::Back(back_words(title, &ended)),
+            Err(e) => Handed::Back(format!("attach {title}: {e:#}")),
         },
         To::Argv { argv } => {
             // Mail for it meanwhile is left to its hooks: it is not stopped
-            // under you.
-            let _here = mark(home, &hand.key);
-            match attach::native::hold(argv, None, title).await {
-                Ok(attach::native::Back::Detached) => back_words(title, &attach::Ended::Detached),
-                Ok(attach::native::Back::Ended(exit)) => back_words(title, &attach::held::exit_words(title, &exit).0),
-                Err(e) => format!("attach {title}: {e:#}"),
-            }
+            // under you, nor while the picker is over it.
+            let here = here.or_else(|| mark(home, &hand.key));
+            let ran = match paused {
+                Some(p) => attach::native::resume(*p, title, watch).await,
+                None => attach::native::hold(argv, None, title, watch).await,
+            };
+            native_handed(title, ran, here)
         }
-        To::Here { argv, cwd } => match attach::native::hold(argv, Some(cwd), title).await {
-            Ok(attach::native::Back::Detached) => back_words(title, &attach::Ended::Detached),
-            Ok(attach::native::Back::Ended(exit)) => back_words(title, &attach::held::exit_words(title, &exit).0),
-            Err(e) => format!("attach {title}: {e:#}"),
-        },
+        To::Here { argv, cwd } => {
+            let ran = match paused {
+                Some(p) => attach::native::resume(*p, title, watch).await,
+                None => attach::native::hold(argv, Some(cwd), title, watch).await,
+            };
+            native_handed(title, ran, None)
+        }
+    }
+}
+
+/// What came of a native attach.
+fn native_handed(
+    title: &str,
+    ran: anyhow::Result<attach::native::Back>,
+    here: Option<crate::store::attached::Mark>,
+) -> Handed {
+    match ran {
+        Ok(attach::native::Back::Read(p)) => Handed::Read(Some(p), here),
+        Ok(attach::native::Back::Detached) => Handed::Back(back_words(title, &attach::Ended::Detached)),
+        Ok(attach::native::Back::Ended(exit)) => {
+            Handed::Back(back_words(title, &attach::held::exit_words(title, &exit).0))
+        }
+        Err(e) => Handed::Back(format!("attach {title}: {e:#}")),
     }
 }
 
@@ -296,7 +583,9 @@ fn mark(home: &Home, key: &str) -> Option<crate::store::attached::Mark> {
 /// What the footer says once an attach is over.
 pub fn back_words(title: &str, ended: &attach::Ended) -> String {
     match ended {
-        attach::Ended::Detached | attach::Ended::Left => format!("let go of {title} · it keeps going"),
+        attach::Ended::Detached | attach::Ended::Read | attach::Ended::Left => {
+            format!("let go of {title} · it keeps going")
+        }
         attach::Ended::Exit { how, .. } => format!("{title} ended ({how})"),
         attach::Ended::Closed => format!("lost the connection to {title} · it may still be going"),
     }
@@ -334,20 +623,29 @@ fn kitty_supported() -> bool {
 /// away (shift on the arrows), and to say what shift made of a key (see
 /// `input::typed`). Terminals that don't (Terminal.app, older tmux) simply
 /// see no flags.
-fn enter_screen() -> ratatui::DefaultTerminal {
-    // The input is whatever a session left: answers to questions it put to
-    // the terminal just before letting go, which were never its keys and are
-    // not ours (see `input`).
-    input::discard_pending(std::io::stdin());
+///
+/// The screen is not shown until the first frame is drawn (synchronized
+/// output, begun here; `App::frame` ends it), so a terminal that has it
+/// never shows the session's screen half taken away, nor a blank one. The
+/// terminal is then settling: the first frame is drawn meanwhile, and
+/// `Settling::done` drops what came in the handover before the input is
+/// read.
+fn take_screen() -> (ratatui::DefaultTerminal, Settling) {
+    trace::note(format_args!("screen.taken"));
+    let _ = write!(std::io::stdout(), "{SYNC_ON}");
     // Coming back from a session, the screen is whatever it left: a
     // full-screen agent keeps its own alternate screen, its scroll region and
     // its colours when it is let go of mid-session, and every mode it asked
     // the terminal for — focus reports, mouse tracking. Leave that screen so
-    // ours starts fresh, and put the region, the colours and the modes back;
-    // ours are asked for again below.
+    // ours starts fresh, put the region, the colours and the modes back, and
+    // ask for our mouse in the same write: with no mouse reporting between a
+    // session letting go and the list asking, a terminal (or tmux) turns the
+    // wheel — a trackpad's momentum too — into arrow keys, and the cursor
+    // walks the list.
     let _ = crossterm::execute!(
         std::io::stdout(),
-        crossterm::style::Print("\x1b[?1049l\x1b[r\x1b[0m\x1b[?1004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l")
+        crossterm::style::Print("\x1b[?1049l\x1b[r\x1b[0m\x1b[?1004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"),
+        crossterm::style::Print(MOUSE_ON)
     );
     let mut term = ratatui::init();
     // A fresh terminal diffs against an empty buffer, so it would never write
@@ -370,13 +668,50 @@ fn enter_screen() -> ratatui::DefaultTerminal {
     // The wheel and a click reach the list. This also takes the terminal's own
     // drag-to-select, so hold shift (option, on macOS) to copy text as before.
     // A paste comes whole.
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        crossterm::style::Print(MOUSE_ON),
-        EnableBracketedPaste
-    );
-    term
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
+    (
+        term,
+        Settling {
+            since: std::time::Instant::now(),
+        },
+    )
 }
+
+/// The screen just taken, our modes set `since`: until `SETTLE` after, what
+/// the input holds is the handover's.
+#[must_use]
+struct Settling {
+    since: std::time::Instant,
+}
+
+impl Settling {
+    /// The input is whatever came while the screen changed hands: a
+    /// session's answers to questions it put to the terminal just before
+    /// letting go, and keys or wheel the terminal made of a scroll in between
+    /// — never ours (see `input`). Taken once the terminal has had `SETTLE`
+    /// with our modes, so what was on its way is dropped too; what was done
+    /// since they were set (the first frame) counts towards it.
+    fn done(self) {
+        self.wait();
+        input::discard_pending(std::io::stdin());
+        trace::note(format_args!("screen.settled"));
+    }
+
+    /// Until `SETTLE` after our modes were set.
+    fn wait(&self) {
+        std::thread::sleep(self.left());
+    }
+
+    /// What is left of `SETTLE`: what was done since our modes were set
+    /// counts towards it.
+    fn left(&self) -> std::time::Duration {
+        SETTLE.saturating_sub(self.since.elapsed())
+    }
+}
+
+/// How long the terminal has, with our modes set, before what it sent in
+/// the handover is dropped.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// Clicks, drags and the wheel, in SGR (and RXVT) coordinates: crossterm's
 /// `EnableMouseCapture` without any-event tracking (`?1003`), so a pointer
@@ -392,7 +727,26 @@ const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1015h\x1b[?1006h";
 /// leaves raw mode and the alternate screen but never shows it again; a
 /// session attached next would get a terminal with its cursor switched off,
 /// and most never switch it back on. The next draw hides it again.
+/// The screen handed to a session: left as `leave_screen` leaves it, but
+/// inside a synchronized update, so the terminal keeps showing the list until
+/// the session's own screen is there — never the shell's screen from before
+/// `rl` in between. The attach ends the update once it is (see
+/// `attach::Synced`); a terminal without synchronized output ignores it.
+fn hand_screen() {
+    let _ = write!(std::io::stdout(), "{SYNC_OFF}{SYNC_ON}");
+    let _ = std::io::stdout().flush();
+    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
+    if kitty_supported() {
+        let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    }
+    ratatui::restore();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Show);
+}
+
 fn leave_screen() {
+    // A screen taken and left before its first frame (a failure, a panic)
+    // ends its synchronized update too.
+    let _ = write!(std::io::stdout(), "{SYNC_OFF}");
     let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     if kitty_supported() {
         let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);

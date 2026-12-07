@@ -268,6 +268,7 @@ mod tests {
             removes: false,
             kind: RunKind::Agent,
             repo: None,
+            docs: None,
             session: Session {
                 harness: "claude".into(),
                 owner,
@@ -291,6 +292,7 @@ mod tests {
             name: "api".into(),
             own: None,
             attention: 0,
+            to_read: 0,
             empty: false,
             heading: None,
             checkout: None,

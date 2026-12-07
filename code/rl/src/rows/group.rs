@@ -65,11 +65,23 @@ pub fn hidden_with(project: &Path, hidden: &[Hidden]) -> Option<&'static str> {
 pub fn hidden_wanting(rows: &[Row], prefs: &ListPrefs) -> usize {
     let names = Names::new(&prefs.names);
     rows.iter()
-        .filter(|r| wants(r.state) && hidden_since(r, &project_of(r, &names), &prefs.hidden).is_some())
+        .filter(|r| wants_row(r) && hidden_since(r, &project_of(r, &names), &prefs.hidden).is_some())
         .count()
 }
 
-/// Whether a row wants you: it asks, is blocked, or failed.
+/// Whether a state wants you: it asks, is blocked, or failed.
 pub fn wants(s: RunState) -> bool {
     matches!(s, RunState::NeedsInput | RunState::Blocked | RunState::Failed)
+}
+
+/// Whether a file the row's session wrote waits for you to read it
+/// (`docs::Tag::wants`): unread, or changed since you read it.
+pub fn to_read(r: &Row) -> bool {
+    r.docs.as_ref().is_some_and(crate::docs::Docs::wants)
+}
+
+/// Whether a row wants you: its state does, or a file it wrote waits to be
+/// read — counted, sorted and hinted at as a session waiting on you is.
+pub fn wants_row(r: &Row) -> bool {
+    wants(r.state) || to_read(r)
 }

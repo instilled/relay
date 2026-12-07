@@ -38,33 +38,98 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | `sessions/<name>/` | a held session: `meta.json`, `state.json` (from the screen), `hook.json` (from its hooks), `exit`, `sock` |
 | `state/<agent>/<id>.json` | a session Relay doesn't hold, as its hooks tell it |
 | `mail/<key>/` | waiting messages; `delivered/` kept 7 days |
-| `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours). Strict |
+| `notes/<project>-<hash>/<path>.json` | your notes on a file in the reader, by its path inside its checkout (every worktree of a repo shares them; outside git, `notes/<sha256 of path>.json`): draft, sent or resolved, each with the text it is on |
+| `wrote/<agent>/<id>.json`, `sessions/<name>/wrote.json` | the markdown a session wrote (its hooks) or asked you to read (`show`), newest first |
+| `read.json` | each file you have read in the reader, as it stood (its last change) then |
+| `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them). Strict: an unknown field (`reader.plans` too) is an error |
 | `detect/*.yaml`, `plugins/` | your profile overrides; badge scripts (`gh-pr`) |
 | `drift/` | what Relay noticed a harness change in |
+| `trace.log` | phase timings, only under `RL_TRACE=1` |
 
 ## The list
 
-- **Sources.** Held sessions from `sessions/`, hooked ones from `state/`, Claude's and Codex's own by
-  asking them (`Harness::sessions`), each on its own task and interval (`tui::live`): a slow one holds
-  up no other, a failing one keeps its last rows marked stale.
+- **Sources.** Held sessions from `sessions/`, hooked ones from `state/`, Claude's and Codex's own
+  by asking them (`Harness::sessions`), each on its own task and interval (`tui::live`): a slow one
+  holds up no other, a failing one keeps its last rows marked stale. The first frame waits for none
+  of them. What the file watch, the 3s tick and a lister's answer make the list read again is read
+  off the UI thread (`tui::Reads`), one read at a time; a read begun before a newer one is dropped.
 - **Rows.** `rows/` merges and dedupes them (a native row hides the hooked row of the same session)
   and groups them under a project: a folder you named, else its git checkout (`git::project`;
   worktrees under their main one). State comes from the hooks, then the harness's listing, then
   regexes over a held session's screen.
 - **Command line** (`tui/cmdline.rs`). A first word a profile claims starts that agent with the rest
   as its prompt; `!` runs the line in a held shell; `/` is a command.
-- **Attach.** A held session: its socket, the screen, then live bytes; `ctrl+\` detaches. A native
+- **Attach.** A held session: its socket, the screen, then live bytes; `ctrl+\` detaches: the byte
+  `0x1c`, or the escape a terminal sends once the program has switched on an enhanced keyboard
+  (kitty `ESC[92;5u`, xterm `ESC[27;5;92~`; `keys::find`, any ctrl key in all three; `keys.detach`
+  and `keys.read` in `config.json` must be ctrl keys, `keys.back` is any). A native
   one: its harness's attach argv in this terminal (`attach::native`). Which a row gets is
-  `Harness::attach`.
+  `Harness::attach`. Going, the screen is handed over inside a synchronized update
+  (`tui::hand_screen`), so the shell's screen from before `rl` never shows in between; it ends when
+  a held session's screen is replayed, or when a native command ends a frame of its own (Claude
+  wraps each), else once its output settles (40 ms quiet, 500 ms at most; `attach::Synced`).
+  Coming back, the list takes the screen in one synchronized update and draws its
+  first frame while the terminal settles (60 ms); what the terminal sent in the handover is dropped
+  after, before any input is read.
+- **Timing.** `RL_TRACE=1` writes each phase's milliseconds to `$RELAY_HOME/trace.log` (`trace`):
+  the start, key → frame, reads, attach and return. Off, it costs nothing.
 - **Actions.** Stop, remove and rename are whatever `Harness::actions` offers; a refusal's stderr
   stands in the footer and the row stays. A name a harness can't take stays Relay's.
+- **Peek** (`tui/peek.rs`). `space` opens a pane under the list on the session under the cursor:
+  its name, harness and state, then its last lines as `Harness::peek` gives them. Asked on a
+  blocking thread once the cursor has rested on a row (150 ms), again every 1.5 s while it stays;
+  an answer for a row the cursor has left is dropped, so a slow harness never holds up a key.
+  Read only: nothing is sent to the session. `space` or `esc` shuts it.
+- **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of markdown files from
+  `git ls-files`: on a session, its own checkout's first (its worktree where it has one; changed
+  and new before the rest), then what changed only in the project's other worktrees, with their
+  branch; on no session, every checkout's together, newest first; one row per path inside the
+  checkout, its copies with other text under `→`; found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
+  offsets, syntect for code) over the whole screen, under a header that keeps its context in sight:
+  project, branch and path inside the checkout (and the branches holding other text of it, `w`
+  to switch), what `git status` says of it (asked off the UI thread with the file's check)
+  and its age, the row it was opened from, who notes go to, and the headings the top line is
+  under. A note is on blocks or a phrase
+  and keeps their text and some around it (`md::anchor`), so it is found again when the file
+  changes (looked at every second), else shown as orphaned; notes live in `notes/`, never in the
+  file. `s` sends the drafts as one mail from `you` to the row it was opened from, or the one `t`
+  picks, through the same `mcp::deliver` as `send`; an agent answers with `resolve`. Where a
+  session wrote the file, the header says `by` it, then `to read` and how it stood when opened
+  (`read me`, `updated`, `✓ sent`).
+- **What a session wrote** (`docs.rs`, `store/wrote.rs`). Claude's `PostToolUse` (Write, Edit,
+  MultiEdit; the profile's `wrote`) has `rl hook` keep each markdown file it wrote. Where a session
+  works in a worktree of its own, `git --no-optional-locks status` there (`docs/sweep.rs`: off the
+  UI thread, one sweep at a time, one call per worktree, every 10s where a session is active, else
+  60s, and at once when the reader closes on a file there) adds the markdown changed or new in it
+  to every agent row in it (whatever its harness; one a hook told of stays the session's that
+  told). The main checkout is shared, so there it is hooks only. Every such file is one to read,
+  unless its path from its checkout's root matches `reader.ignore` (defaults `^\.[^/]+/`, any
+  hidden top folder, and `(^|/)CHANGELOG\.md$`; yours replace them; a bad regex is skipped and
+  said in the footer and by `rl doctor`); MCP `show(path, note?)` makes one to read whatever its
+  path. Each stands as `read me` (never opened, or changed since you read it as it stood:
+  `read.json`), `N notes unsent`, `✓ sent`, `updated` (changed after the notes went), or quiet.
+  The row's tag names the one with something to say, unread first: `▤ plan.md · read me` (rose;
+  `· updated` too), `· 2 notes unsent` (amber), `· ✓ sent` (dim); several unread, `▤ 3 to read`;
+  nothing to say, the newest dimly by name; where a name does not fit, `▤ 1 to read`. Unread wants
+  you as a waiting session does (sort, the title's count, `◌ hidden N`, the header's `· N to read`
+  for those under hidden rows). `ctrl+]` (`keys.read`) reads the newest unread (else the picker);
+  a click on the tag reads what it names (several: the picker); `ctrl+p` lists what the row wrote
+  first, unread first (`▤ read me`, else `▤ wrote`); `space` shows an unread one's first lines.
+- **Read while attached.** `keys.read` is watched in both attach loops and never reaches the
+  session. A held one is let go of (`Ended::Read`; the holder keeps its screen) and attached
+  again after; a native one is paused (`attach::native::Paused`): its pty kept, its output
+  drained and dropped. The list shows the picker over its project, then the reader (full screen,
+  as from the list), notes going to it; `back` steps out, from the picker to the session. Taken again, what the program asked of
+  the terminal (alt screen, modes, kitty keyboard; `AltScreen::again`) is asked again, and it is
+  made a row shorter and given its size back 200 ms later: a size the same as before sends no
+  SIGWINCH, and a bare SIGWINCH does not make every program draw in full.
 
 ## Harnesses
 
 A harness is `detect/<name>.yaml` plus the code that binds it. The built-in profiles are compiled in
 (`rl-detect/src/registry.rs`) and `~/.relay/detect/*.yaml` merges over them field by field; unknown
-keys are an error. A profile is data (commands, arguments, words); what Relay does with them is code,
-on stable contracts only: a CLI's documented words, `claude agents --json`, Codex's app-server
+keys are an error. A profile is data (commands, arguments, words); what Relay does with them is
+code, on stable contracts only: a CLI's documented words, `claude agents --json`, Codex's app-server
 schema, the hooks a harness calls. Relay never reads a screen to act or types into one, so a new
 harness version can turn a feature off (noticed as drift) but never misfire.
 
@@ -75,14 +140,15 @@ harness version can turn a feature off (noticed as drift) but never misfire.
 | `hooks`, `sessions.hooks` | the hook dialect, the events and the settings file Relay writes them to |
 | `patterns`, `timing` | regexes over a held session's screen (its state only) |
 | `sessions.list` | the listing and its `reader` (`claude-agents`, `codex-threads`) |
-| `sessions.attach` `start` `stop` `remove` `ping` `rename` | argv or RPC for each, with `{id}`, `{name}`, `{text}` |
+| `sessions.attach` `start` `stop` `remove` `ping` `logs` `rename` | argv or RPC for each, with `{id}`, `{name}`, `{text}` |
 | `mcp`, `settings` | where the `relay` MCP server is registered; global keys setup sets |
 
-A profile alone adds a harness that uses integration Relay already has (held sessions, a hook dialect,
-an MCP style, a listing a reader parses). A session protocol of its own, like Codex's, needs code.
+A profile alone adds a harness that uses integration Relay already has (held sessions, a hook
+dialect, an MCP style, a listing a reader parses). A session protocol of its own, like Codex's,
+needs code.
 
-**The trait** (`rl-detect/src/harness.rs`) is a set of intents; each harness binds its own steps, and
-callers ask an intent and show what came of it, never a harness's name:
+**The trait** (`rl-detect/src/harness.rs`) is a set of intents; each harness binds its own steps,
+and callers ask an intent and show what came of it, never a harness's name:
 
 ```rust
 pub trait Harness: Send + Sync {
@@ -95,6 +161,7 @@ pub trait Harness: Send + Sync {
     fn remove(&self, s: &Session) -> Result<()>;
     fn rename(&self, s: &Session, name: &str) -> Renamed;
     fn notify(&self, s: &Session, mail: &Mail) -> Notified;
+    fn peek(&self, s: &Session, rows: usize) -> Peek;  // Lines(text, newest last) | Nothing(why)
     fn setup(&self, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Vec<setup::Part>>;
     fn caller(&self, env: &dyn Fn(&str) -> Option<String>) -> Option<String>;
     fn check(&self) -> Compat;
@@ -109,6 +176,10 @@ pub trait Harness: Send + Sync {
 | stop / remove | `claude stop` / `claude rm` | `turn/interrupt` / `thread/delete` | close the holder / remove its folder |
 | rename | at its next start (`-n`) | `thread/name/set` | Relay's only |
 | mail | woken: `claude stop`, then `--resume <session> --bg "<line>"`; busy: its hooks | `codex queue` | its ping, else at the next `inbox` |
+| peek | `claude logs <id>`, read back on a 300×100 screen | `thread/read` with its turns, in words (`›` prompt, `$` command, `~` file); never starts the daemon | the holder's screen (attach for the screen, read to `ReplayEnd`, hang up: no input, no resize) |
+
+One open in another terminal is peeked at only where it is a thread on Codex's daemon; elsewhere the
+pane says it runs there: Relay reads no other terminal's screen.
 
 Codex is never held: JSON-RPC over a WebSocket to `codex app-server proxy`, starting the daemon if
 none runs. Waking a Claude starts a new session on the same conversation; Relay carries the row
@@ -116,10 +187,12 @@ over (name, pin, colour, place, mail) and hides the old one (`ListPrefs::carry`)
 
 ## Mail and MCP
 
-`rl mcp` is hand-written JSON-RPC 2.0 on stdio with three tools: `who`, `send(to, text)`, `inbox`.
+`rl mcp` is hand-written JSON-RPC 2.0 on stdio with six tools: `who`, `send(to, text)`, `inbox`,
+and for the reader `notes(path)` (a file's sent, unresolved ones), `show(path, note?)` (a file to
+read, on the caller's row) and `resolve(id, reply?)`.
 The caller is `RL_SESSION` under a held session, else the harness's answer (`Harness::caller`), else
 the `from` / `as` it passes. `send` writes a file under `mail/<key>/`, then asks the recipient's
-harness to `notify` and says what came of it. `inbox` claims files by rename and moves them to
+harness to `notify` and says what came of it (`mcp::deliver`, which the reader's `s` uses too). `inbox` claims files by rename and moves them to
 `delivered/` once the reply is written: delivery is at least once. A busy Claude hears of mail
 through its hooks (`UserPromptSubmit`, `Stop`), the only output `rl hook` writes.
 
@@ -142,3 +215,11 @@ Tests never touch the real `~/.relay`, `~/.claude`, `~/.codex` or `~/.gemini` (t
 (`fixtures/stand-in-codex-daemon`); tests against the real CLIs are `#[ignore]`. CI runs
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace` and the install checks.
+
+## The README's pictures
+
+`scripts/demo-stage` builds Relay and stages a made-up machine in a temp dir: stand-ins for
+`claude`, `codex` and `agy`, projects `moonbase` (with a worktree), `pixel-pets` and `relay`, and
+`PATH` cut down so no real harness runs. `scripts/screenshots` captures the list in tmux to SVG
+(`scripts/ansi2svg.py`); `scripts/demo-video` records the GIF (`scripts/record.py`, needs
+`rsvg-convert` and `ffmpeg`). Both fail if a real path shows up in a frame.

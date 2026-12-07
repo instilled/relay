@@ -41,6 +41,15 @@ pub enum Heading {
 impl Heading {
     pub const ALL: [Heading; 3] = [Heading::NeedsInput, Heading::Working, Heading::Done];
 
+    /// The heading a row stands under: its state's, or Needs input while a
+    /// file it wrote waits to be read.
+    pub fn of_row(r: &Row) -> Heading {
+        if to_read(r) {
+            return Heading::NeedsInput;
+        }
+        Heading::of(r.state)
+    }
+
     /// The heading a state stands under.
     pub fn of(s: RunState) -> Heading {
         match s {
@@ -85,6 +94,8 @@ pub struct Head {
     /// toggle dropped them. The header hints at them so nothing urgent is
     /// silently buried; `0` when everything that needs you is shown.
     pub attention: usize,
+    /// Of those, how many wait for a file of theirs to be read.
+    pub to_read: usize,
     /// No session stands under it, shown or not: a project you added or
     /// named with nothing in it yet.
     pub empty: bool,
@@ -103,6 +114,7 @@ impl Head {
             name: h.words().into(),
             own: None,
             attention,
+            to_read: 0,
             empty: false,
             heading: Some(h),
             checkout: None,

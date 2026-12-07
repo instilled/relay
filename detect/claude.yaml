@@ -50,7 +50,11 @@ sessions:
         by: notification_type
         permission_prompt: { state: needs, waiting_for: "permission prompt" }
         idle_prompt: idle
-      PostToolUse: carries-on
+      # A tool done. One that wrote a file says where: a markdown file
+      # written so is shown on the session's row (its plans too).
+      PostToolUse:
+        state: carries-on
+        wrote: { tools: [Write, Edit, MultiEdit], path: tool_input.file_path }
       Stop: idle
       SessionEnd: ended
   # What a hook cannot say: whether a session is in Claude's background, its
@@ -77,6 +81,10 @@ sessions:
   # passes --discard-unpushed or --force-remove-worktree. Read off `claude rm
   # --help` 2.1.322.
   remove: [rm, "{id}"]
+  # Space on one in Claude's background peeks at it from the list: `claude
+  # logs <id>` prints its recent terminal output, and the list shows the
+  # last lines of it. Nothing is sent to it.
+  logs: [logs, "{id}"]
   # No rename from outside: a name you give one in Relay's list is Relay's
   # till Relay next starts it or carries it on, which passes `name` above.
   # Relay mail wakes one idle in its background by `stop`, then `resume`
