@@ -292,7 +292,7 @@ mod tests {
             name: "api".into(),
             own: None,
             attention: 0,
-            plans: 0,
+            to_read: 0,
             empty: false,
             heading: None,
             checkout: None,

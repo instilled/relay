@@ -62,7 +62,7 @@ pub const KEYS: [Key; 30] = [
     key(Id::Enter, "enter", "to attach"),
     key(Id::Peek, "space", "to peek"),
     key(Id::Detach, "ctrl+\\", "to detach"),
-    key(Id::Read, "ctrl+]", "to read its plan"),
+    key(Id::Read, "ctrl+]", "to read what it wrote"),
     key(Id::Find, "ctrl+f", "to find"),
     key(Id::Commands, "/", "for commands"),
     key(Id::Complete, "tab", "to complete"),

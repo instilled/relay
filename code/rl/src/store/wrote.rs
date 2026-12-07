@@ -3,7 +3,7 @@
 //! `show`): a held session's in its folder (`sessions/<name>/wrote.json`),
 //! any other's under `wrote/<agent>/<session id>.json`. And which files you
 //! have read in the reader, as they stood then (`read.json`): what says a
-//! plan is still to be read.
+//! file is still to be read.
 
 use jiff::Timestamp;
 use rl_core::Home;
@@ -27,7 +27,7 @@ pub struct Wrote {
     pub path: PathBuf,
     /// When it last wrote it (or asked).
     pub at: Timestamp,
-    /// It asked you to read it (`show`): a plan, whatever its path.
+    /// It asked you to read it (`show`): one to read, whatever its path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shown: bool,
     /// What it said of it, asking.

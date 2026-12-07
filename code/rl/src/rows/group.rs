@@ -74,14 +74,14 @@ pub fn wants(s: RunState) -> bool {
     matches!(s, RunState::NeedsInput | RunState::Blocked | RunState::Failed)
 }
 
-/// Whether a plan the row's session wrote waits for you to read it
-/// (`docs::Tag::wants`): unread, or changed since your notes went.
-pub fn plan_wants(r: &Row) -> bool {
+/// Whether a file the row's session wrote waits for you to read it
+/// (`docs::Tag::wants`): unread, or changed since you read it.
+pub fn to_read(r: &Row) -> bool {
     r.docs.as_ref().is_some_and(crate::docs::Docs::wants)
 }
 
-/// Whether a row wants you: its state does, or a plan it wrote waits to be
+/// Whether a row wants you: its state does, or a file it wrote waits to be
 /// read — counted, sorted and hinted at as a session waiting on you is.
 pub fn wants_row(r: &Row) -> bool {
-    wants(r.state) || plan_wants(r)
+    wants(r.state) || to_read(r)
 }

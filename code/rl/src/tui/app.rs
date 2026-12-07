@@ -7,7 +7,7 @@ use super::line;
 use super::live::Said;
 use crate::badges::{self, Badges};
 use crate::config::{Config, Grouping, ListPrefs};
-use crate::docs::Plans;
+use crate::docs::Ignore;
 use crate::docs::sweep::Sweeps;
 use crate::git::{self, Checkouts};
 use crate::rows::{self, Context, Head, Line};
@@ -160,8 +160,8 @@ enum Slot {
 pub struct App {
     pub home: Home,
     pub config: Config,
-    /// What makes a file a plan, from `config.reader.plans`.
-    pub plans: Plans,
+    /// What is never to read, from `config.reader.ignore`.
+    pub ignore: Ignore,
     /// When `config.json` was last read or written here: one changed since
     /// (`rl mcp` carrying a row on) is read again (`heard_config`).
     config_at: Option<std::time::SystemTime>,
@@ -279,7 +279,7 @@ impl App {
         let badges = Badges::new(home.plugins_dir(), badges::EVERY, badges::WAIT);
         let mut app = App {
             home,
-            plans: Plans::new(config.reader.plans.as_deref()),
+            ignore: Ignore::new(config.reader.ignore.as_deref()),
             config,
             config_at,
             rows: Vec::new(),
@@ -343,19 +343,19 @@ impl App {
         let _all = trace::span("reload");
         self.heard_config();
         self.read += 1;
-        let rows = read_rows(&self.home, &self.native, &self.plans, &self.sweeps);
+        let rows = read_rows(&self.home, &self.native, &self.ignore, &self.sweeps);
         self.take_rows(rows);
     }
 
     /// What reading the rows again takes, for `read_rows` off the UI
     /// thread; `read_done` takes what it read.
-    pub fn to_read(&mut self) -> (u64, Home, Said, Plans, Sweeps) {
+    pub fn to_read(&mut self) -> (u64, Home, Said, Ignore, Sweeps) {
         self.heard_config();
         (
             self.read,
             self.home.clone(),
             self.native.clone(),
-            self.plans.clone(),
+            self.ignore.clone(),
             self.sweeps.clone(),
         )
     }
@@ -418,7 +418,7 @@ impl App {
         }
         self.config_at = at;
         if let Ok(c) = Config::load(&self.home) {
-            self.plans = Plans::new(c.reader.plans.as_deref());
+            self.ignore = Ignore::new(c.reader.ignore.as_deref());
             super::help::bind(&c.keys);
             self.config = c;
         }
@@ -720,7 +720,7 @@ impl App {
 /// Every row, from the session and hook files under `home` and the
 /// harnesses' rows `native` said: the costly part of a reload, which
 /// touches nothing of the list's, so it can be done off the UI thread.
-pub fn read_rows(home: &Home, native: &Said, plans: &Plans, sweeps: &Sweeps) -> Vec<Row> {
+pub fn read_rows(home: &Home, native: &Said, ignore: &Ignore, sweeps: &Sweeps) -> Vec<Row> {
     let files = trace::span("reload.files");
     let held = sessions::list(home);
     let hooked = state::list(home, Timestamp::now());
@@ -729,7 +729,7 @@ pub fn read_rows(home: &Home, native: &Said, plans: &Plans, sweeps: &Sweeps) -> 
     let mut rows = sources::rows(&held, &hooked, &native.rows, &native.answered);
     drop(made);
     let _docs = trace::span("reload.docs");
-    crate::docs::read(home, &mut rows, plans, &sweeps.changed());
+    crate::docs::read(home, &mut rows, ignore, &sweeps.changed());
     rows
 }
 

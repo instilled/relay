@@ -21,7 +21,7 @@ pub const LIVE: Color = Color::Rgb(0x37, 0x8A, 0xDD); // blue
 pub const STALE: Color = Color::Rgb(0x7F, 0x77, 0xDD); // purple
 /// Done with: a note an agent resolved.
 pub const MINT: Color = Color::Rgb(0x4F, 0xC2, 0x9A); // mint
-/// A plan waits for you to read it.
+/// A file waits for you to read it.
 pub const ROSE: Color = Color::Rgb(0xE0, 0x6C, 0x8E); // rose
 /// Behind a phrase a note is on.
 pub const MARKED: Color = Color::Rgb(0x4A, 0x3F, 0x1C); // dark amber
@@ -47,15 +47,16 @@ pub fn needs() -> Style {
     Style::default().fg(NEEDS).add_modifier(Modifier::BOLD)
 }
 
-/// A row's tag for the markdown it wrote: rose while a plan waits for you,
-/// amber while notes on it wait to be sent, teal for markdown changed in
-/// its worktree you have not read, else quiet.
+/// A row's tag for the markdown it wrote: rose while a file waits for you
+/// to read it, amber while notes on one wait to be sent, else quiet.
 pub fn tag(t: &crate::docs::Tag) -> Style {
-    use crate::docs::{PlanState, Tag};
+    use crate::docs::{ReadState, Tag};
     match t {
-        Tag::Plan(PlanState::ReadMe | PlanState::Updated) => Style::default().fg(ROSE).add_modifier(Modifier::BOLD),
-        Tag::Plan(PlanState::Unsent(_)) => Style::default().fg(NEEDS),
-        Tag::Changed { .. } => accent(),
+        _ if t.wants() => Style::default().fg(ROSE).add_modifier(Modifier::BOLD),
+        Tag::One {
+            state: ReadState::Unsent(_),
+            ..
+        } => Style::default().fg(NEEDS),
         _ => dim(),
     }
 }

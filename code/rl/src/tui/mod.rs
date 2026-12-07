@@ -31,11 +31,11 @@ pub(crate) mod theme;
 pub mod wizard;
 
 #[cfg(test)]
-mod changed_tests;
-#[cfg(test)]
 mod over_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod to_read_tests;
 
 pub use app::App;
 use app::{Hand, To};
@@ -367,9 +367,9 @@ impl Reads {
             self.again = true;
             return;
         }
-        let (at, home, native, plans, sweeps) = app.to_read();
+        let (at, home, native, ignore, sweeps) = app.to_read();
         self.task = Some(tokio::task::spawn_blocking(move || {
-            (at, app::read_rows(&home, &native, &plans, &sweeps))
+            (at, app::read_rows(&home, &native, &ignore, &sweeps))
         }));
     }
 
