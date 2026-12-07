@@ -303,8 +303,25 @@ pub fn remove(home: &Home, name: &str) -> Result<()> {
     if let Some(m) = &meta {
         discard_socket(&dir, m);
     }
-    std::fs::remove_dir_all(&dir)?;
+    remove_dir(&dir)?;
     Ok(())
+}
+
+/// Deletes a folder that a holder just told to close may still be writing
+/// its last files into: a file that lands mid-delete leaves it "not empty",
+/// so it is tried again for a moment.
+fn remove_dir(dir: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            done => return done,
+        }
+    }
 }
 
 /// Deletes a session's folder, and its socket when that lives elsewhere (the
