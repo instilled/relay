@@ -276,6 +276,15 @@ async fn what_is_ignored_is_never_to_read_unless_the_session_showed_it() {
 async fn a_click_on_the_tag_opens_it_and_ctrl_p_puts_what_it_wrote_first() {
     let f = fixture();
     wrote_these(&f, &["docs/notes.md", "PLAN.md"]);
+    // Written as the hooks say: the notes first, the plan after.
+    for (file, ago) in [("docs/notes.md", 60), ("PLAN.md", 59)] {
+        std::fs::File::options()
+            .write(true)
+            .open(f.repo.join(file))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(ago))
+            .unwrap();
+    }
     wrote::mark_read(&f.home, &f.repo.join("docs/notes.md")).unwrap();
     let mut app = list(&f);
     let s = screen(&app, 120, 30);
@@ -295,8 +304,8 @@ async fn a_click_on_the_tag_opens_it_and_ctrl_p_puts_what_it_wrote_first() {
     app.pick_wait().await;
     let s = shown(&app);
     let (plan, notes) = (
-        s.find("▤ wrote   PLAN.md").unwrap_or_else(|| panic!("{s}")),
-        s.find("▤ wrote   notes.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ wrote     PLAN.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ wrote     notes.md").unwrap_or_else(|| panic!("{s}")),
     );
     assert!(plan < notes, "newest first: {s}");
 }
@@ -329,7 +338,7 @@ async fn read_while_attached_opens_the_picker_and_back_steps_out_to_the_session(
     app.read_over(hand(), None, None);
     app.pick_wait().await;
     let s = shown(&app);
-    assert!(s.contains("open · shop") && s.contains("▤ read me PLAN.md"), "{s}");
+    assert!(s.contains("open · shop") && s.contains("▤ read me   PLAN.md"), "{s}");
     assert!(s.contains("back to fix the login"), "{s}");
     assert!(!s.contains("▤ PLAN.md · read me"), "no list under it: {s}");
     // The reader, then back to the picker, then back to the session.

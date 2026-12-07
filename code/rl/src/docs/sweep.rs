@@ -11,7 +11,9 @@
 //! starting, waiting on you or active lately at most every `ACTIVE_EVERY`,
 //! the rest every `IDLE_EVERY`, and one at once where the reader closed on a
 //! file in it (`refresh`). `--no-optional-locks`: never `index.lock`, which
-//! the agents' own git may want meanwhile.
+//! the agents' own git may want meanwhile. Each checkout asked has its
+//! branch's files (`branch`) brought up to date too, diffed again only where
+//! its HEAD moved.
 
 use crate::trace;
 use jiff::Timestamp;
@@ -143,6 +145,9 @@ impl Sweeps {
         }
         let due = self.due(&roots, at);
         let said: Vec<(PathBuf, Option<Changed>)> = due.iter().map(|r| (r.clone(), ask(r))).collect();
+        // The picker's branch files kept fresh meanwhile: a diff only where
+        // a checkout's HEAD (or its default branch) moved.
+        let diffs = due.iter().filter(|r| super::branch::BRANCHES.files(r).1).count();
         let mut new = false;
         {
             let mut kept = self.kept();
@@ -158,7 +163,7 @@ impl Sweeps {
         if trace::on() {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
             trace::note(format_args!(
-                "sweep asked {} of {} checkouts in {ms:.1} ms",
+                "sweep asked {} of {} checkouts, {diffs} branch diffs, in {ms:.1} ms",
                 due.len(),
                 roots.len()
             ));

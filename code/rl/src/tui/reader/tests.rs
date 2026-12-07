@@ -683,7 +683,8 @@ async fn ctrl_p_picks_from_the_projects_markdown_changed_and_new_first_and_enter
     let changed = find(&app, "● changed").1;
     let new = find(&app, "● new").1;
     let old = find(&app, "old.md").1;
-    assert!(changed < new && new < old, "{s}");
+    // Changed and new before the rest, newest first among them.
+    assert!(changed < old && new < old, "{s}");
     // The file's name first, its folder after it.
     let row = s.lines().nth(changed as usize).unwrap();
     assert!(row.contains("plan.md") && row.find("plan.md") < row.find("docs"), "{s}");
