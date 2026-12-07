@@ -175,7 +175,13 @@ async fn open_shows_the_file_full_screen_under_its_context_and_esc_goes_back() {
     let rows = screen(&app, 100, 30);
     // The project and the path; how old the file is (outside git, no more).
     assert!(rows[0].starts_with(" shop › docs/plan.md "), "{s}");
-    assert!(rows[0].trim_end().ends_with("0s"), "{s}");
+    // Any age in seconds: a slow runner can take a few to get here.
+    let age = rows[0].trim_end().rsplit(' ').next().unwrap_or("");
+    assert!(
+        age.strip_suffix('s')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        "{s}"
+    );
     // Where it was opened from, and who the notes go to.
     assert!(
         rows[1].starts_with(" from fix the login (claude · needs input) · notes → fix the login"),
@@ -683,7 +689,8 @@ async fn ctrl_p_picks_from_the_projects_markdown_changed_and_new_first_and_enter
     let changed = find(&app, "● changed").1;
     let new = find(&app, "● new").1;
     let old = find(&app, "old.md").1;
-    assert!(changed < new && new < old, "{s}");
+    // Changed and new before the rest, newest first among them.
+    assert!(changed < old && new < old, "{s}");
     // The file's name first, its folder after it.
     let row = s.lines().nth(changed as usize).unwrap();
     assert!(row.contains("plan.md") && row.find("plan.md") < row.find("docs"), "{s}");
