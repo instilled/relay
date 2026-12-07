@@ -188,13 +188,13 @@ impl App {
     }
 
     /// The header's second line: the session that wrote the file (else the
-    /// row the reader was opened from), whether it is a plan, who the notes
+    /// row the reader was opened from), whether it is one to read, who the notes
     /// go to, and how many there are.
     fn reader_who(&self, r: &Reader, w: usize) -> Line<'static> {
         let mut from = Vec::new();
         let by = self.by_words();
         let who = match &by {
-            Some((name, how, _)) => Some(("by ", name.clone(), how.clone())),
+            Some((name, how)) => Some(("by ", name.clone(), how.clone())),
             None => self.from_words().map(|(name, how)| ("from ", name, how)),
         };
         if let Some((word, name, how)) = who {
@@ -202,9 +202,9 @@ impl App {
             from.push(Span::styled(name, theme::name()));
             from.push(Span::styled(format!(" {how} · "), theme::dim()));
         }
-        if by.is_some_and(|(_, _, plan)| plan) {
-            from.push(Span::styled("plan", Style::default().fg(theme::ROSE)));
-            if let Some(words) = self.plan_words() {
+        if by.is_some() {
+            from.push(Span::styled("to read", Style::default().fg(theme::ROSE)));
+            if let Some(words) = self.read_words() {
                 from.push(Span::styled(format!(" · {words}"), theme::dim()));
             }
             from.push(Span::styled(" · ", theme::dim()));

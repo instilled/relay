@@ -16,7 +16,8 @@ Gemini, Antigravity, …). It gives every agent three tools:
 
 Three more are for the list's reader (`/open`), where you write notes on a file and send them with
 `s`: `show(path, note?)` asks you to read a file (relative to the agent's folder): it appears on
-the agent's row as `▤ plan · read me` until you read it. `notes(path)` lists a file's sent notes
+the agent's row as `▤ <name> · read me` until you read it, even where Relay would not ask it of
+you itself (`reader.ignore`). `notes(path)` lists a file's sent notes
 not yet resolved, and `resolve(id, reply?)` marks one done; the reader shows the reply under the
 note. The mail itself says everything, so an agent without
 these tools can act on it too. Mail from the list is from `you`.

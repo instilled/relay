@@ -1,4 +1,4 @@
-//! A row's markdown on the list — its tag, how its plan wants you, `read`,
+//! A row's markdown on the list — its tag, how what it wrote wants you, `read`,
 //! a click, the picker and the peek — and the picker over a session `read`
 //! paused, over a temp home: nothing is run, nothing is attached.
 
@@ -129,11 +129,11 @@ fn note(state: State, sent: Option<Timestamp>) -> Note {
 }
 
 #[tokio::test]
-async fn an_unread_plan_wants_you_until_it_is_read_and_its_notes_say_how_they_stand() {
+async fn an_unread_file_wants_you_until_it_is_read_and_its_notes_say_how_they_stand() {
     let f = fixture();
     wrote_these(&f, &["PLAN.md"]);
     let mut app = list(&f);
-    assert!(row(&app).contains("▤ plan · read me"), "{}", row(&app));
+    assert!(row(&app).contains("▤ PLAN.md · read me"), "{}", row(&app));
     assert!(app.title().contains("1 needs you"), "{}", app.title());
     // It wants you as a session waiting on you does: under Needs input.
     ctrl(&mut app, 's');
@@ -145,10 +145,16 @@ async fn an_unread_plan_wants_you_until_it_is_read_and_its_notes_say_how_they_st
     ctrl(&mut app, ']');
     let plan = f.repo.join("PLAN.md");
     assert_eq!(app.reader.as_ref().expect("the reader").path, plan);
+    let s = screen(&app, 120, 30);
+    assert!(
+        s[1].starts_with(" by fix the login (claude · idle) · to read · read me · notes → fix the login"),
+        "{}",
+        s.join("\n")
+    );
     press(&mut app, KeyCode::Esc);
     assert!(app.reader.is_none());
     assert!(
-        row(&app).contains("▤ plan ") && !row(&app).contains("read me"),
+        row(&app).contains("▤ PLAN.md ") && !row(&app).contains("read me"),
         "{}",
         row(&app)
     );
@@ -158,34 +164,56 @@ async fn an_unread_plan_wants_you_until_it_is_read_and_its_notes_say_how_they_st
     // Drafts, then sent, then the file changed after they went.
     notes::save(&f.home, &plan, &[note(State::Draft, None)]).unwrap();
     app.reload();
-    assert!(row(&app).contains("▤ plan · 1 note unsent"), "{}", row(&app));
+    assert!(row(&app).contains("▤ PLAN.md · 1 note unsent"), "{}", row(&app));
     let sent = Timestamp::now();
     notes::save(&f.home, &plan, &[note(State::Sent, Some(sent))]).unwrap();
     app.reload();
-    assert!(row(&app).contains("▤ plan · ✓ sent"), "{}", row(&app));
+    assert!(row(&app).contains("▤ PLAN.md · ✓ sent"), "{}", row(&app));
     std::fs::write(&plan, "# The plan\n\nFirst, the login. Then the logout.\n").unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&plan)
-        .unwrap()
-        .set_modified((sent + SignedDuration::from_secs(5)).into())
-        .unwrap();
+    touch(&plan, sent + SignedDuration::from_secs(5));
     app.reload();
-    assert!(row(&app).contains("▤ plan · updated"), "{}", row(&app));
+    assert!(row(&app).contains("▤ PLAN.md · updated"), "{}", row(&app));
     assert!(app.title().contains("1 needs you"), "wants you again: {}", app.title());
     // Read, the header says it changed since the notes went.
     ctrl(&mut app, ']');
     let s = screen(&app, 120, 30);
     assert!(
-        s[1].starts_with(" by fix the login (claude · idle) · plan · updated · notes → fix the login"),
+        s[1].starts_with(" by fix the login (claude · idle) · to read · updated · notes → fix the login"),
         "{}",
         s.join("\n")
     );
     assert!(s[1].trim_end().ends_with("1 note"), "{}", s.join("\n"));
 }
 
+fn touch(p: &Path, at: Timestamp) {
+    std::fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(at.into())
+        .unwrap();
+}
+
 #[tokio::test]
-async fn a_hidden_row_with_a_plan_to_read_is_counted_on_the_toggle_and_its_projects_header() {
+async fn read_as_it_stands_it_is_quiet_and_changed_since_it_is_read_me_again() {
+    let f = fixture();
+    wrote_these(&f, &["docs/notes.md"]);
+    let doc = f.repo.join("docs/notes.md");
+    wrote::mark_read(&f.home, &doc).unwrap();
+    let mut app = list(&f);
+    assert!(row(&app).contains("▤ notes.md "), "{}", row(&app));
+    assert!(!row(&app).contains("read me"), "read at its mtime: {}", row(&app));
+    assert!(!app.title().contains("need"), "{}", app.title());
+    assert!(!shown(&app).contains("ctrl+] to read"), "nothing unread, no hint");
+    std::fs::write(&doc, "# Notes\n\nMore.\n").unwrap();
+    touch(&doc, Timestamp::now() + SignedDuration::from_secs(5));
+    app.reload();
+    assert!(row(&app).contains("▤ notes.md · read me"), "{}", row(&app));
+    assert!(app.title().contains("1 needs you"), "{}", app.title());
+}
+
+#[tokio::test]
+async fn a_hidden_row_with_a_file_to_read_is_counted_on_the_toggle_and_its_projects_header() {
     let f = fixture();
     wrote_these(&f, &["PLAN.md"]);
     let mut app = list(&f);
@@ -197,28 +225,53 @@ async fn a_hidden_row_with_a_plan_to_read_is_counted_on_the_toggle_and_its_proje
     });
     let s = shown(&app);
     assert!(s.contains("◌ hidden 1"), "{s}");
-    assert!(s.contains("! 1 needs you · 1 plan"), "{s}");
+    assert!(s.contains("! 1 needs you · 1 to read"), "{s}");
 }
 
 #[tokio::test]
-async fn other_markdown_is_named_quietly_and_never_wants_you() {
+async fn what_is_ignored_is_never_to_read_unless_the_session_showed_it() {
     let f = fixture();
-    wrote_these(&f, &["docs/notes.md"]);
-    let app = list(&f);
-    assert!(row(&app).contains("▤ notes.md"), "{}", row(&app));
+    for dir in [".claude", ".design-sync"] {
+        std::fs::create_dir_all(f.repo.join(dir)).unwrap();
+        std::fs::write(f.repo.join(dir).join("notes.md"), "# Mine\n").unwrap();
+    }
+    std::fs::write(f.repo.join("CHANGELOG.md"), "# Changes\n").unwrap();
+    wrote_these(&f, &[".claude/notes.md", ".design-sync/notes.md", "CHANGELOG.md"]);
+    let mut app = list(&f);
+    assert!(!row(&app).contains('▤'), "{}", row(&app));
     assert!(!app.title().contains("need"), "{}", app.title());
-    assert!(!shown(&app).contains("to read its plan"), "no plan, no hint");
+    assert!(!shown(&app).contains("ctrl+] to read"), "nothing to read, no hint");
+    // `show` asks you to read it, ignored or not.
+    let to = wrote::path(&f.home, "claude", "s-1").unwrap();
+    wrote::record(
+        &to,
+        Wrote {
+            path: f.repo.join(".claude/notes.md"),
+            at: Timestamp::now(),
+            shown: true,
+            note: None,
+        },
+    )
+    .unwrap();
+    app.reload();
+    assert!(row(&app).contains("▤ notes.md · read me"), "{}", row(&app));
+    ctrl(&mut app, ']');
+    assert_eq!(
+        app.reader.as_ref().expect("the reader").path,
+        f.repo.join(".claude/notes.md")
+    );
 }
 
 #[tokio::test]
 async fn a_click_on_the_tag_opens_it_and_ctrl_p_puts_what_it_wrote_first() {
     let f = fixture();
     wrote_these(&f, &["docs/notes.md", "PLAN.md"]);
+    wrote::mark_read(&f.home, &f.repo.join("docs/notes.md")).unwrap();
     let mut app = list(&f);
     let s = screen(&app, 120, 30);
-    assert!(s.join("\n").contains("ctrl+] to read its plan"), "the hint");
-    let (y, line) = s.iter().enumerate().find(|(_, l)| l.contains("▤ plan")).unwrap();
-    let x = line[..line.find("▤ plan").unwrap()].chars().count() as u16;
+    assert!(s.join("\n").contains("ctrl+] to read what it wrote"), "the hint");
+    let (y, line) = s.iter().enumerate().find(|(_, l)| l.contains("▤ PLAN.md")).unwrap();
+    let x = line[..line.find("▤ PLAN.md").unwrap()].chars().count() as u16;
     app.mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: x + 1,
@@ -232,20 +285,20 @@ async fn a_click_on_the_tag_opens_it_and_ctrl_p_puts_what_it_wrote_first() {
     app.pick_wait().await;
     let s = shown(&app);
     let (plan, notes) = (
-        s.find("▤ plan    PLAN.md").unwrap(),
-        s.find("▤ wrote   notes.md").unwrap(),
+        s.find("▤ wrote   PLAN.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ wrote   notes.md").unwrap_or_else(|| panic!("{s}")),
     );
-    assert!(plan < notes, "{s}");
+    assert!(plan < notes, "newest first: {s}");
 }
 
 #[tokio::test]
-async fn a_peek_at_a_row_with_a_plan_to_read_shows_the_plan() {
+async fn a_peek_at_a_row_with_a_file_to_read_shows_it() {
     let f = fixture();
     wrote_these(&f, &["PLAN.md"]);
     let mut app = list(&f);
     press(&mut app, KeyCode::Char(' '));
     let s = shown(&app);
-    assert!(s.contains("plan PLAN.md") && s.contains("First, the login."), "{s}");
+    assert!(s.contains("to read PLAN.md") && s.contains("First, the login."), "{s}");
 }
 
 fn hand() -> Hand {
@@ -266,9 +319,9 @@ async fn read_while_attached_opens_the_picker_and_back_steps_out_to_the_session(
     app.read_over(hand(), None, None);
     app.pick_wait().await;
     let s = shown(&app);
-    assert!(s.contains("open · shop") && s.contains("▤ plan    PLAN.md"), "{s}");
+    assert!(s.contains("open · shop") && s.contains("▤ read me PLAN.md"), "{s}");
     assert!(s.contains("back to fix the login"), "{s}");
-    assert!(!s.contains("▤ plan · read me"), "no list under it: {s}");
+    assert!(!s.contains("▤ PLAN.md · read me"), "no list under it: {s}");
     // The reader, then back to the picker, then back to the session.
     press(&mut app, KeyCode::Enter);
     let r = app.reader.as_ref().expect("the reader");
@@ -276,12 +329,12 @@ async fn read_while_attached_opens_the_picker_and_back_steps_out_to_the_session(
         (r.path.clone(), r.target.as_deref()),
         (f.repo.join("PLAN.md"), Some(KEY))
     );
-    // Full screen, as from the list: who wrote it, that it is a plan, and
-    // the session under it as where notes go.
+    // Full screen, as from the list: who wrote it, that it is one to read,
+    // and the session under it as where notes go.
     let s = screen(&app, 120, 30);
     assert!(s[0].starts_with(" shop › PLAN.md "), "{}", s.join("\n"));
     assert!(
-        s[1].starts_with(" by fix the login (claude · idle) · plan · notes → fix the login"),
+        s[1].starts_with(" by fix the login (claude · idle) · to read · read me · notes → fix the login"),
         "{}",
         s.join("\n")
     );
@@ -329,25 +382,27 @@ async fn back_is_the_key_you_set() {
 }
 
 #[tokio::test]
-async fn plans_you_set_replace_the_defaults_and_one_that_is_no_regex_is_said() {
+async fn an_ignore_list_you_set_replaces_the_defaults_and_one_that_is_no_regex_is_said() {
     let f = fixture();
     std::fs::write(
         f.home.config_json(),
-        r#"{"badges": [], "reader": {"plans": ["^docs/", "("]}}"#,
+        r#"{"badges": [], "reader": {"ignore": ["^docs/", "("]}}"#,
     )
     .unwrap();
-    wrote_these(&f, &["PLAN.md", "docs/notes.md"]);
+    std::fs::create_dir_all(f.repo.join(".claude")).unwrap();
+    std::fs::write(f.repo.join(".claude/a.md"), "# A\n").unwrap();
+    wrote_these(&f, &[".claude/a.md", "docs/notes.md"]);
     let app = list(&f);
-    assert!(row(&app).contains("▤ plan · read me"), "{}", row(&app));
-    let plan = app
+    assert!(row(&app).contains("▤ a.md · read me"), "{}", row(&app));
+    let files: Vec<PathBuf> = app
         .rows
         .iter()
         .find_map(|r| r.docs.as_ref())
-        .and_then(|d| d.plan())
+        .map(|d| d.files.iter().map(|f| f.path.clone()).collect())
         .unwrap();
-    assert_eq!(plan, f.repo.join("docs/notes.md"), "PLAN.md is no plan now");
+    assert_eq!(files, [f.repo.join(".claude/a.md")], "docs/ ignored, .claude/ not now");
     assert!(
-        shown(&app).contains(r#"config: reader.plans "(" is not a regex"#),
+        shown(&app).contains(r#"config: reader.ignore "(" is not a regex"#),
         "{}",
         shown(&app)
     );

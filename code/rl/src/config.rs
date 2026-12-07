@@ -1,7 +1,7 @@
 //! `config.json` in the Relay home: the harnesses `new` offers, the header
 //! badges, the setup changes you declined, and how the list stands — its grouping, its toggles, and what you
 //! moved, hid, pinned, renamed and coloured, and the projects you added; the keys you set (`keys`) and what the
-//! reader takes for a plan (`reader.plans`). Strict: a field this does not know is an error, not something to carry
+//! reader never asks you to read (`reader.ignore`). Strict: a field this does not know is an error, not something to carry
 //! along.
 
 use crate::keys::{Keys, KeysFile};
@@ -32,16 +32,17 @@ pub struct Config {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ReaderPrefs {
-    /// Regexes over a markdown file's path under its project's root that
-    /// make it a plan (`docs::Plans`). Left out: `docs::PLANS`. A list
-    /// given replaces them; one that is no regex is passed over and said.
+    /// Regexes over a markdown file's path under its checkout's root that
+    /// make one a session wrote not one to read (`docs::Ignore`). Left out:
+    /// `docs::IGNORE`. A list given replaces them; one that is no regex is
+    /// passed over and said.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub plans: Option<Vec<String>>,
+    pub ignore: Option<Vec<String>>,
 }
 
 impl ReaderPrefs {
     fn is_empty(&self) -> bool {
-        self.plans.is_none()
+        self.ignore.is_none()
     }
 }
 
@@ -429,17 +430,22 @@ mod tests {
     }
 
     #[test]
-    fn reader_plans_round_trip_and_are_strict() {
+    fn reader_ignore_round_trips_and_plans_are_no_more() {
         let (_t, home) = home();
         std::fs::create_dir_all(home.path()).unwrap();
-        assert_eq!(Config::load(&home).unwrap().reader.plans, None);
-        std::fs::write(home.config_json(), r#"{"reader": {"plans": ["^plans/"]}}"#).unwrap();
+        assert_eq!(Config::load(&home).unwrap().reader.ignore, None);
+        std::fs::write(home.config_json(), r#"{"reader": {"ignore": ["^drafts/"]}}"#).unwrap();
         let c = Config::load(&home).unwrap();
-        assert_eq!(c.reader.plans.as_deref(), Some(&["^plans/".to_string()][..]));
+        assert_eq!(c.reader.ignore.as_deref(), Some(&["^drafts/".to_string()][..]));
         c.save(&home).unwrap();
         assert_eq!(Config::load(&home).unwrap(), c);
-        std::fs::write(home.config_json(), r#"{"reader": {"plan": []}}"#).unwrap();
-        assert!(Config::load(&home).is_err());
+        for text in [
+            r#"{"reader": {"plans": ["^plans/"]}}"#,
+            r#"{"reader": {"ignores": []}}"#,
+        ] {
+            std::fs::write(home.config_json(), text).unwrap();
+            assert!(Config::load(&home).is_err(), "{text}");
+        }
     }
 
     #[test]

@@ -397,7 +397,7 @@ impl Server {
     }
 
     /// `show(path, note?)`: the caller asks you to read a file. It is kept
-    /// as one its session wrote, a plan whatever its path
+    /// as one its session wrote, to read whatever its path
     /// (`store::wrote`), so its row's tag says so and it wants you until you
     /// have read it. A relative path is under the folder the server runs in
     /// (the agent's).
@@ -430,7 +430,7 @@ impl Server {
         )
         .map_err(|e| format!("could not keep it: {e}"))?;
         Ok(format!(
-            "{} will appear on your row in Relay's list as a plan to read; their notes on it come to you as mail (see notes and resolve)",
+            "{} will appear on your row in Relay's list as one to read; their notes on it come to you as mail (see notes and resolve)",
             rl_core::display_path(&doc)
         ))
     }
@@ -801,7 +801,7 @@ fn tools() -> Value {
         },
         {
             "name": "show",
-            "description": "Ask the person using Relay to read a file (a plan, a spec): it appears on your session's row in their list as a plan to read, and they can write notes on it in Relay's reader and send them to you.",
+            "description": "Ask the person using Relay to read a file (a plan, a spec): it appears on your session's row in their list as one to read whatever its path, and they can write notes on it in Relay's reader and send them to you.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1840,7 +1840,7 @@ mod tests {
     }
 
     #[test]
-    fn show_keeps_the_file_as_a_plan_of_the_callers_session() {
+    fn show_keeps_the_file_as_one_to_read_of_the_callers_session() {
         use crate::store::wrote;
         let f = fixture();
         let doc = f.home.path().join("notes.md");

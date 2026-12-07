@@ -136,7 +136,7 @@ doing (Claude's `claude logs`, a Codex thread's last turns, a held session's scr
 cursor as you move; nothing is sent to it. `space` or `esc` shuts it.
 
 `/open docs/plan.md` reads a markdown file full screen; `c` notes a block, `s` mails the notes to a session (`t` picks which).
-A plan a session wrote shows on its row as `▤ plan · read me`; `ctrl+]` reads it, from the list or attached.
+Markdown a session wrote shows on its row as `▤ plan.md · read me` until you read it (`reader.ignore` leaves out what you never want to read: by default hidden top folders and changelogs); `ctrl+]` reads it, from the list or attached.
 
 Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return) to
 `~/.relay/trace.log`.

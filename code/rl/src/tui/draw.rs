@@ -76,7 +76,7 @@ pub struct ListHit {
     pub area: Rect,
     pub scroll: usize,
     pub keys: Vec<Option<String>>,
-    /// Where each row's tag was drawn (`▤ plan · read me`): its line's key,
+    /// Where each row's tag was drawn (`▤ plan.md · read me`): its line's key,
     /// and its first column and width, from the area's left.
     pub tags: Vec<(String, usize, usize)>,
 }
@@ -705,7 +705,7 @@ impl App {
         if self
             .peek_row()
             .and_then(|r| r.docs.as_ref())
-            .is_some_and(|d| d.plan().is_some())
+            .is_some_and(|d| d.unread().is_some())
         {
             hints.insert(1, help::hint(help::Id::Read, None));
         }
@@ -713,8 +713,8 @@ impl App {
         if let Some(n) = self.setup_notice() {
             hints.insert(0, n);
         }
-        // A plan regex of yours that is none: passed over, and said.
-        if let Some(n) = self.plans.notice() {
+        // An ignore regex of yours that is none: passed over, and said.
+        if let Some(n) = self.ignore.notice() {
             hints.insert(0, n);
         }
         if let Some(n) = self.drift_notice() {
@@ -904,7 +904,7 @@ impl App {
         if hidden {
             lead.push(Span::raw(HIDDEN_LEAD).dim());
         }
-        // What markdown it wrote: its plan and how that stands with you.
+        // What markdown it wrote, and how that stands with you.
         if let Some(d) = &r.docs {
             lead.push(Span::styled(
                 d.tag.words_in(tag_room(w, tw, hidden)),
@@ -1124,7 +1124,7 @@ mod tests {
             name: "w".into(),
             own: own.map(Into::into),
             attention: 0,
-            plans: 0,
+            to_read: 0,
             empty: false,
             heading: None,
             checkout: checkout.map(Box::new),

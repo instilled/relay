@@ -41,7 +41,7 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | `notes/<project>-<hash>/<path>.json` | your notes on a file in the reader, by its path inside its checkout (every worktree of a repo shares them; outside git, `notes/<sha256 of path>.json`): draft, sent or resolved, each with the text it is on |
 | `wrote/<agent>/<id>.json`, `sessions/<name>/wrote.json` | the markdown a session wrote (its hooks) or asked you to read (`show`), newest first |
 | `read.json` | each file you have read in the reader, as it stood (its last change) then |
-| `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.plans`. Strict |
+| `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them). Strict: an unknown field (`reader.plans` too) is an error |
 | `detect/*.yaml`, `plugins/` | your profile overrides; badge scripts (`gh-pr`) |
 | `drift/` | what Relay noticed a harness change in |
 | `trace.log` | phase timings, only under `RL_TRACE=1` |
@@ -94,26 +94,27 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   changes (looked at every second), else shown as orphaned; notes live in `notes/`, never in the
   file. `s` sends the drafts as one mail from `you` to the row it was opened from, or the one `t`
   picks, through the same `mcp::deliver` as `send`; an agent answers with `resolve`. Where a
-  session wrote the file, the header says `by` it, and `plan` for a plan.
+  session wrote the file, the header says `by` it, then `to read` and how it stood when opened
+  (`read me`, `updated`, `✓ sent`).
 - **What a session wrote** (`docs.rs`, `store/wrote.rs`). Claude's `PostToolUse` (Write, Edit,
-  MultiEdit; the profile's `wrote`) has `rl hook` keep each markdown file it wrote. For a session
-  whose hooks don't say (Codex, a held one), working or lately active, in a worktree of its own: a
-  changed markdown file there modified since it started is its; two in one worktree, the one active
-  last (a guess); the main checkout is shared, so hooks only. `git --no-optional-locks status` of
-  each session's own worktree (`docs/sweep.rs`: off the UI thread, one sweep at a time, one call
-  per worktree, every 10s where a session is active, else 60s, and at once when the reader closes
-  on a file there) also tells every agent row in it of markdown changed since you read it
-  (`read.json`): `▤ README.md · changed`, `▤ N md changed` (teal, never wanting you; a plan with
-  something to say leads; a click reads it, or the picker with them next, `•`). MCP
-  `show(path, note?)` keeps one as a plan whatever its path. A file is a plan if its path from the
-  checkout's root matches `reader.plans` (defaults `^docs/superpowers/(specs|plans)/.*\.md$`,
-  `(^|/)PLAN\.md$`, `\.plan\.md$`; yours replace them; a bad regex is skipped and said in the
-  footer and by `rl doctor`). The row's tag says the newest: `▤ plan · read me` until you read it,
-  `· N notes unsent`, `· ✓ sent`, `· updated` once it changed after the notes went; other markdown
-  quietly by name. A plan to read wants you as a waiting session does (sort, `◌ hidden N`, the
-  header's `· N plans` for those under hidden rows). `ctrl+]` (`keys.read`) or a click on the tag
-  reads it; `ctrl+p` lists what the row wrote first, then what changed unread; `space` shows a
-  plan's first lines.
+  MultiEdit; the profile's `wrote`) has `rl hook` keep each markdown file it wrote. Where a session
+  works in a worktree of its own, `git --no-optional-locks status` there (`docs/sweep.rs`: off the
+  UI thread, one sweep at a time, one call per worktree, every 10s where a session is active, else
+  60s, and at once when the reader closes on a file there) adds the markdown changed or new in it
+  to every agent row in it (whatever its harness; one a hook told of stays the session's that
+  told). The main checkout is shared, so there it is hooks only. Every such file is one to read,
+  unless its path from its checkout's root matches `reader.ignore` (defaults `^\.[^/]+/`, any
+  hidden top folder, and `(^|/)CHANGELOG\.md$`; yours replace them; a bad regex is skipped and
+  said in the footer and by `rl doctor`); MCP `show(path, note?)` makes one to read whatever its
+  path. Each stands as `read me` (never opened, or changed since you read it as it stood:
+  `read.json`), `N notes unsent`, `✓ sent`, `updated` (changed after the notes went), or quiet.
+  The row's tag names the one with something to say, unread first: `▤ plan.md · read me` (rose;
+  `· updated` too), `· 2 notes unsent` (amber), `· ✓ sent` (dim); several unread, `▤ 3 to read`;
+  nothing to say, the newest dimly by name; where a name does not fit, `▤ 1 to read`. Unread wants
+  you as a waiting session does (sort, the title's count, `◌ hidden N`, the header's `· N to read`
+  for those under hidden rows). `ctrl+]` (`keys.read`) reads the newest unread (else the picker);
+  a click on the tag reads what it names (several: the picker); `ctrl+p` lists what the row wrote
+  first, unread first (`▤ read me`, else `▤ wrote`); `space` shows an unread one's first lines.
 - **Read while attached.** `keys.read` is watched in both attach loops and never reaches the
   session. A held one is let go of (`Ended::Read`; the holder keeps its screen) and attached
   again after; a native one is paused (`attach::native::Paused`): its pty kept, its output

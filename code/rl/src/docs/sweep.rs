@@ -1,7 +1,6 @@
 //! The markdown changed or new in each session's own checkout, as
-//! `git status` says: what a row's `▤ README.md · changed` tag and what
-//! `docs::read` takes to be a session's own (for one whose hooks don't tell)
-//! are read from.
+//! `git status` says: what `docs::read` takes to be the files its sessions
+//! wrote, to read (`▤ README.md · read me`), beside what their hooks told.
 //!
 //! Only a linked worktree is asked (`git::own_checkout`): a session in the
 //! project's main checkout shares it with the others there, and with you, so

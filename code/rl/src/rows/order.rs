@@ -9,14 +9,13 @@ pub fn needs_hint(attention: usize) -> Option<String> {
     (attention > 0).then(|| format!("! {attention} need{} you", if attention == 1 { "s" } else { "" }))
 }
 
-/// The same, and how many of them wait for a plan to be read: `! 2 need
-/// you · 1 plan`.
+/// The same, and how many of them wait for a file to be read: `! 2 need
+/// you · 1 to read`.
 pub fn head_hint(h: &Head) -> Option<String> {
     let need = needs_hint(h.attention)?;
-    Some(match h.plans {
+    Some(match h.to_read {
         0 => need,
-        1 => format!("{need} · 1 plan"),
-        n => format!("{need} · {n} plans"),
+        n => format!("{need} · {n} to read"),
     })
 }
 
@@ -164,7 +163,7 @@ pub fn counts(lines: &[Line]) -> (usize, usize, usize) {
     let mut c = (0, 0, 0);
     for r in lines.iter().filter_map(Line::row) {
         use RunState::*;
-        if plan_wants(r) {
+        if to_read(r) {
             c.0 += 1;
             continue;
         }

@@ -72,7 +72,7 @@ pub fn head(folder: &Path, names: &Names, checkouts: &Checkouts, attention: usiz
         name: names.workspace(folder),
         own: names.own(folder),
         attention,
-        plans: 0,
+        to_read: 0,
         empty: false,
         heading: None,
     }
@@ -97,13 +97,13 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
     // off the list now. Its header hints at them.
     let mut buried: HashMap<PathBuf, usize> = HashMap::new();
     let mut buried_under: HashMap<Heading, usize> = HashMap::new();
-    // Of those, how many wait for a plan to be read.
-    let mut buried_plans: HashMap<PathBuf, usize> = HashMap::new();
+    // Of those, how many wait for a file to be read.
+    let mut buried_to_read: HashMap<PathBuf, usize> = HashMap::new();
     let mut bury = |project: &Path, r: &Row| {
         *buried.entry(project.to_path_buf()).or_insert(0) += 1;
         *buried_under.entry(Heading::of_row(r)).or_insert(0) += 1;
-        if plan_wants(r) {
-            *buried_plans.entry(project.to_path_buf()).or_insert(0) += 1;
+        if to_read(r) {
+            *buried_to_read.entry(project.to_path_buf()).or_insert(0) += 1;
         }
     };
     // Every project some row stands under, shown or not: a header not among
@@ -158,7 +158,7 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
     pinned.sort_by_key(|r| prefs.pins.iter().position(|p| *p == r.key));
     let mut lines: Vec<Line<'a>> = pinned.into_iter().map(Line::Session).collect();
     match prefs.grouping {
-        Grouping::Project => lines.extend(by_project(groups, (&buried, &buried_plans), &held, cx, &query)),
+        Grouping::Project => lines.extend(by_project(groups, (&buried, &buried_to_read), &held, cx, &query)),
         Grouping::State => lines.extend(by_state(groups, &buried_under)),
     }
     lines
@@ -168,7 +168,7 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
 /// the rest after them by name.
 fn by_project<'a>(
     groups: Vec<(PathBuf, Vec<&'a Row>)>,
-    (buried, plans): (&HashMap<PathBuf, usize>, &HashMap<PathBuf, usize>),
+    (buried, to_read): (&HashMap<PathBuf, usize>, &HashMap<PathBuf, usize>),
     held: &HashSet<PathBuf>,
     cx: &Context<'_>,
     query: &Query,
@@ -177,7 +177,7 @@ fn by_project<'a>(
     let names = cx.names();
     let attention = |p: &Path| buried.get(p).copied().unwrap_or(0);
     let head = |p: &Path, names: &Names, checkouts: &Checkouts, n: usize| Head {
-        plans: plans.get(p).copied().unwrap_or(0),
+        to_read: to_read.get(p).copied().unwrap_or(0),
         ..head(p, names, checkouts, n)
     };
     let mut blocks: Vec<(String, String, Vec<Line<'a>>)> = Vec::new();
