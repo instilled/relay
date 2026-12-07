@@ -227,8 +227,8 @@ async fn several_unread_count_and_open_the_picker_with_them_first() {
     app.pick_wait().await;
     let s = shown(&app);
     let (flow, readme, notes) = (
-        s.find("▤ read me flow.md").unwrap_or_else(|| panic!("{s}")),
-        s.find("▤ read me README.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ read me   flow.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ read me   README.md").unwrap_or_else(|| panic!("{s}")),
         s.find("  notes.md").unwrap_or_else(|| panic!("{s}")),
     );
     assert!(flow < readme && readme < notes, "newest first, the rest after: {s}");
@@ -247,8 +247,8 @@ async fn several_unread_count_and_open_the_picker_with_them_first() {
     app.pick_wait().await;
     let s = shown(&app);
     let (readme, flow) = (
-        s.find("▤ read me README.md").unwrap_or_else(|| panic!("{s}")),
-        s.find("▤ wrote   flow.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ read me   README.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ wrote     flow.md").unwrap_or_else(|| panic!("{s}")),
     );
     assert!(readme < flow, "{s}");
 }
@@ -393,8 +393,8 @@ async fn only_what_a_session_wrote_inside_its_project_counts_unless_it_showed_it
     ctrl(&mut app, 'p');
     app.pick_wait().await;
     let s = shown(&app);
-    assert!(s.contains("▤ read me shown.md"), "{s}");
-    assert!(s.contains("▤ read me LOGIN.md"), "{s}");
+    assert!(s.contains("▤ read me   shown.md"), "{s}");
+    assert!(s.contains("▤ read me   LOGIN.md"), "{s}");
     assert!(!s.contains("body2.md") && !s.contains("THEIRS.md"), "{s}");
 }
 
@@ -425,4 +425,95 @@ async fn a_session_outside_any_repository_counts_only_what_it_showed() {
     let row = app.rows.iter().find(|r| r.key == "n:claude:ef56").unwrap();
     let got: Vec<PathBuf> = row.docs.iter().flat_map(|d| &d.files).map(|f| f.path.clone()).collect();
     assert_eq!(got, [loose.join("plan.md")]);
+}
+
+/// A project on `main`, and a worktree whose branch committed two specs.
+fn on_a_branch() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = Home::at(root.join("relay"));
+    home.ensure_store().unwrap();
+    std::fs::write(home.config_json(), r#"{"badges": []}"#).unwrap();
+    let main = root.join("shop");
+    std::fs::create_dir_all(&main).unwrap();
+    git_in(&main, &["init", "-q", "-b", "main"]);
+    git_in(&main, &["config", "user.email", "t@example.com"]);
+    git_in(&main, &["config", "user.name", "t"]);
+    git_in(&main, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(main.join("README.md"), "# Shop\n").unwrap();
+    git_in(&main, &["add", "."]);
+    git_in(&main, &["commit", "-q", "-m", "one"]);
+    let wt = root.join("shop-login");
+    git_in(&main, &["worktree", "add", "-q", "-b", "login", wt.to_str().unwrap()]);
+    std::fs::create_dir_all(wt.join("docs")).unwrap();
+    std::fs::write(wt.join("docs/a.md"), "# A\n").unwrap();
+    std::fs::write(wt.join("docs/spec.md"), "# Spec\n").unwrap();
+    git_in(&wt, &["add", "."]);
+    git_in(&wt, &["commit", "-q", "-m", "specs"]);
+    touch_later(&wt.join("docs/a.md"), -3600);
+    touch_later(&wt.join("docs/spec.md"), -60);
+    Fixture {
+        _tmp: tmp,
+        home,
+        main,
+        wt,
+    }
+}
+
+#[tokio::test]
+async fn what_a_worktrees_branch_committed_is_listed_first_on_branch_but_is_none_to_read() {
+    let f = on_a_branch();
+    let mut app = list(&f);
+    swept(&mut app);
+    // Committed, so clean: nothing to read on the row.
+    let row = row_of(&app, "fix the login");
+    assert!(!row.contains('▤'), "{row}");
+    assert!(!app.title().contains("need"), "{}", app.title());
+    ctrl(&mut app, 'p');
+    app.pick_wait().await;
+    let s = shown(&app);
+    let (spec, a, readme) = (
+        s.find("▤ on branch spec.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ on branch a.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("README.md").unwrap_or_else(|| panic!("{s}")),
+    );
+    assert!(spec < a && a < readme, "newest first, the untouched after: {s}");
+    assert_eq!(
+        app.picker.as_ref().unwrap().cands.as_ref().unwrap()[0].rel,
+        "docs/spec.md"
+    );
+    assert!(!s.contains("▤ on branch README.md"), "{s}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.picker.is_none());
+
+    // An older draft, not committed: to read, and first, unread as it is.
+    std::fs::write(f.wt.join("docs/draft.md"), "# Draft\n").unwrap();
+    touch_later(&f.wt.join("docs/draft.md"), -7200);
+    let (sweeps, _) = app.to_sweep();
+    sweeps.refresh(crate::docs::sweep::checkout_of(&f.wt).unwrap());
+    swept(&mut app);
+    let row = row_of(&app, "fix the login");
+    assert!(row.contains("▤ draft.md · read me"), "only the draft counts: {row}");
+    ctrl(&mut app, 'p');
+    app.pick_wait().await;
+    let s = shown(&app);
+    let (draft, spec) = (
+        s.find("▤ read me   draft.md").unwrap_or_else(|| panic!("{s}")),
+        s.find("▤ on branch spec.md").unwrap_or_else(|| panic!("{s}")),
+    );
+    assert!(draft < spec, "unread first: {s}");
+    press(&mut app, KeyCode::Esc);
+
+    // A session on main: its checkout is on the default branch, none of its
+    // own; the worktree's branch files are listed under the others.
+    app.select(Some(MAIN.into()));
+    ctrl(&mut app, 'p');
+    app.pick_wait().await;
+    let s = shown(&app);
+    let others = s.find("── other worktrees ──").unwrap_or_else(|| panic!("{s}"));
+    let spec = s.find("▤ on branch spec.md").unwrap_or_else(|| panic!("{s}"));
+    assert!(others < spec, "{s}");
+    assert_eq!(s.matches("▤ on branch").count(), 2, "spec and a, not main's: {s}");
+    let line = s.lines().find(|l| l.contains("spec.md")).unwrap();
+    assert!(line.contains("⎇ login"), "{line}");
 }

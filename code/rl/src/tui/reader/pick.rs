@@ -1,14 +1,17 @@
 //! `ctrl+p` on a row (or `/open` with nothing after it): the markdown files
 //! of the checkout its session works in (its own worktree, where it has
-//! one) first, then what changed only in the project's other worktrees; on
-//! a row that is no session, every checkout's together, newest first. In a
-//! box over the list, to open one in the reader without knowing its path. In a git checkout they are git's (tracked and
+//! one) first, then what changed or is on the branch only in the project's
+//! other worktrees; on a row that is no session, every checkout's together,
+//! newest first. In a box over the list, to open one in the reader without
+//! knowing its path. In a git checkout they are git's (tracked and
 //! untracked, `.gitignore` kept), what `git status` says changed or is new
-//! first; elsewhere the folder is walked a few levels down. The files the
+//! and what the branch added or changed (`docs::branch`, `▤ on branch`)
+//! first, newest first; elsewhere the folder is walked a few levels down. The files the
 //! row's session wrote come before all of them, those you have not read
 //! first (`docs`). Found off the list's thread, so a big repository never holds a
 //! key up.
 
+use crate::docs::Ignore;
 use crate::md::width;
 use crate::rows::Names;
 use crate::tui::app::App;
@@ -52,6 +55,9 @@ pub struct Cand {
     pub wrote: Option<bool>,
     /// The branch of the other worktree it is in; none in the picker's own.
     pub branch: Option<String>,
+    /// Its checkout's branch added or changed it, against the default
+    /// branch (`docs::branch`): listed `▤ on branch`, never one to read.
+    pub on_branch: bool,
     /// The other copies of the same path in the project's worktrees whose
     /// text differs from this one's (and from each other's).
     pub copies: Vec<Cand>,
@@ -64,6 +70,39 @@ pub fn group(c: &Cand) -> u8 {
         (None, Some(_)) => 1,
         _ => 0,
     }
+}
+
+/// Where a file ranks in the picker for a session: those it wrote you have
+/// not read (0); then the rest of its own checkout's that something says
+/// of, what it wrote, what `git status` says changed or is new, and what
+/// its branch added or changed (1); its checkout's other files (2); and the
+/// other worktrees' (3). Newest first within each.
+pub fn rank(c: &Cand) -> u8 {
+    match (c.wrote, group(c)) {
+        (Some(true), _) => 0,
+        (_, 1) => 3,
+        (Some(false), _) => 1,
+        _ if c.mark.is_some() || c.on_branch => 1,
+        _ => 2,
+    }
+}
+
+/// The picker's files for a session in `rank`'s order, newest first in each.
+pub fn rank_order(cands: &mut [Cand]) {
+    cands.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.at.cmp(&a.at)).then(a.rel.cmp(&b.rel)));
+}
+
+/// The markdown the branch of the checkout at `root` added or changed
+/// (`docs::branch`), there still and not ignored: absolute.
+pub fn on_branch(root: &Path, ignore: &Ignore) -> Vec<PathBuf> {
+    crate::docs::branch::BRANCHES
+        .files(root)
+        .0
+        .into_iter()
+        .filter(|rel| markdown(rel) && !ignore.is_ignored(rel))
+        .map(|rel| root.join(rel))
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 fn markdown(p: &str) -> bool {
@@ -107,6 +146,7 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
                 at,
                 wrote: None,
                 branch: None,
+                on_branch: false,
                 copies: Vec::new(),
             }
         })
@@ -116,19 +156,50 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
 }
 
 /// What the picker over `dir` offers. For a session (`own`): the files of
-/// its own checkout first, changed and new before the rest, then what
-/// changed only in the project's other worktrees, newest first. For no
-/// session in particular: every checkout's together, newest first.
-pub fn found(dir: &Path, own: bool) -> Vec<Cand> {
-    let mut out = fold(candidates(dir), elsewhere(dir));
+/// its own checkout first, changed, new and on its branch before the rest,
+/// then what changed or is on the branch only in the project's other
+/// worktrees; newest first in each (`rank`). For no session in particular:
+/// every checkout's together, newest first. A file on a branch whose path
+/// `ignore` matches is listed as any other, not as on the branch.
+pub fn found(dir: &Path, own: bool, ignore: &Ignore) -> Vec<Cand> {
+    let mut mine = candidates(dir);
+    mark_branch(&mut mine, dir, ignore);
+    let mut out = fold(mine, elsewhere(dir, ignore));
     if own {
-        // Stable: each keeps its order.
-        out.sort_by_key(group);
+        rank_order(&mut out);
     } else {
         out.sort_by(|a, b| b.at.cmp(&a.at).then(a.rel.cmp(&b.rel)));
     }
     out.truncate(MOST);
     out
+}
+
+/// The files of `cands` (found under `dir`) its checkout's branch added or
+/// changed marked so; one not among them (past `MOST`) added.
+fn mark_branch(cands: &mut Vec<Cand>, dir: &Path, ignore: &Ignore) {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let Some(root) = crate::git::toplevel(&dir) else {
+        return;
+    };
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    for full in on_branch(&root, ignore) {
+        match cands.iter_mut().find(|c| c.full == full) {
+            Some(c) => c.on_branch = true,
+            None => {
+                let Ok(rel) = full.strip_prefix(&dir) else { continue };
+                cands.push(Cand {
+                    rel: rel.to_string_lossy().into_owned(),
+                    at: std::fs::metadata(&full).and_then(|m| m.modified()).ok(),
+                    full,
+                    mark: None,
+                    wrote: None,
+                    branch: None,
+                    on_branch: true,
+                    copies: Vec::new(),
+                });
+            }
+        }
+    }
 }
 
 /// One file per path: `own` (the picker's checkout, in order) and
@@ -226,8 +297,9 @@ pub fn copies_of(path: &Path) -> Vec<(PathBuf, String)> {
 const MOST_ELSEWHERE: usize = 200;
 
 /// The changed and new markdown files of the worktrees of `dir`'s project
-/// other than `dir`'s own, newest first, each with its branch.
-pub fn elsewhere(dir: &Path) -> Vec<Cand> {
+/// other than `dir`'s own, and those their branches added or changed
+/// (`on_branch`), newest first, each with its branch.
+pub fn elsewhere(dir: &Path, ignore: &Ignore) -> Vec<Cand> {
     let Some(own) = crate::git::toplevel(dir) else {
         return Vec::new();
     };
@@ -240,16 +312,28 @@ pub fn elsewhere(dir: &Path) -> Vec<Cand> {
             continue;
         }
         let status = git(&path, &["status", "--porcelain", "-z", "--untracked-files=all"]).unwrap_or_default();
-        for (rel, mark) in status_marks(&status) {
+        let committed = on_branch(&path, ignore);
+        let marked: Vec<(String, Option<Mark>)> = status_marks(&status)
+            .into_iter()
+            .map(|(rel, mark)| (rel, Some(mark)))
+            .collect();
+        let rest: Vec<(String, Option<Mark>)> = committed
+            .iter()
+            .filter_map(|full| full.strip_prefix(&path).ok())
+            .map(|rel| (rel.to_string_lossy().into_owned(), None))
+            .filter(|(rel, _)| !marked.iter().any(|(m, _)| m == rel))
+            .collect();
+        for (rel, mark) in marked.into_iter().chain(rest) {
             let full = path.join(&rel);
             if !markdown(&rel) || !full.is_file() {
                 continue;
             }
             out.push(Cand {
                 at: std::fs::metadata(&full).and_then(|m| m.modified()).ok(),
+                on_branch: committed.contains(&full),
                 rel,
                 full,
-                mark: Some(mark),
+                mark,
                 wrote: None,
                 branch: Some(branch.clone()),
                 copies: Vec::new(),
@@ -340,6 +424,7 @@ pub fn put_first(cands: &mut Vec<Cand>, first: &[(PathBuf, bool)], dir: &Path) {
                 mark: None,
                 wrote: None,
                 branch: None,
+                on_branch: false,
                 copies: Vec::new(),
             },
         };
@@ -640,8 +725,9 @@ impl App {
             top: Cell::new(0),
             hit: RefCell::default(),
         });
+        let ignore = self.ignore.clone();
         self.picks.spawn_blocking(move || {
-            let c = found(&folder, !mixed);
+            let c = found(&folder, !mixed, &ignore);
             (folder, c)
         });
     }
@@ -651,6 +737,9 @@ impl App {
         if let Some(p) = self.picker.as_mut().filter(|p| p.folder == folder) {
             let mut cands = cands;
             put_first(&mut cands, &p.first, &folder);
+            if !p.mixed {
+                rank_order(&mut cands);
+            }
             p.cands = Some(cands);
             p.at = 0;
         }
@@ -788,7 +877,7 @@ impl App {
                     .unwrap_or(12);
                 let name_w = longest.clamp(12, (inner_w / 2).clamp(12, 36));
                 // The marks' column.
-                let lead = 11;
+                let lead = 13;
                 let hi = theme::accent().add_modifier(ratatui::style::Modifier::BOLD);
                 for (at, &(i, j)) in shown.iter().enumerate().skip(top) {
                     let Some(cand) = p.cand((i, j)) else { continue };
@@ -804,11 +893,12 @@ impl App {
                         break;
                     }
                     let mark = match (cand.wrote, cand.mark) {
-                        (Some(true), _) => Span::styled(" ▤ read me ", Style::default().fg(theme::ROSE)),
-                        (Some(false), _) => Span::styled(" ▤ wrote   ", theme::accent()),
-                        (_, Some(Mark::Changed)) => Span::styled(" ● changed ", theme::needs()),
-                        (_, Some(Mark::New)) => Span::styled(" ● new     ", theme::accent()),
-                        (_, None) => Span::raw("           "),
+                        (Some(true), _) => Span::styled(" ▤ read me   ", Style::default().fg(theme::ROSE)),
+                        (Some(false), _) => Span::styled(" ▤ wrote     ", theme::accent()),
+                        (_, Some(Mark::Changed)) => Span::styled(" ● changed   ", theme::needs()),
+                        (_, Some(Mark::New)) => Span::styled(" ● new       ", theme::accent()),
+                        (_, None) if cand.on_branch => Span::styled(" ▤ on branch ", theme::dim()),
+                        (_, None) => Span::raw("             "),
                     };
                     let age = cand
                         .at
@@ -987,6 +1077,7 @@ mod tests {
             at: None,
             wrote: None,
             branch: None,
+            on_branch: false,
             copies: Vec::new(),
         };
         let mut cands = vec![c("a.md"), c("docs/PLAN.md"), c("notes.md")];
@@ -1058,7 +1149,7 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
 
         // A session in `a`: its own checkout's files first (changed before
         // the rest), each path once, then what is only elsewhere.
-        let got = found(&a, true);
+        let got = found(&a, true, &Ignore::default());
         let view: Vec<(&str, Option<&str>, u8, usize)> = got
             .iter()
             .map(|c| (c.rel.as_str(), c.branch.as_deref(), group(c), c.copies.len()))
@@ -1081,8 +1172,10 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
         assert_eq!(got[1].copies[0].branch.as_deref(), Some("trunk"));
 
         // A session on the main checkout: main's files first.
-        let on_main: Vec<(String, Option<String>)> =
-            found(&main, true).into_iter().map(|c| (c.rel, c.branch)).collect();
+        let on_main: Vec<(String, Option<String>)> = found(&main, true, &Ignore::default())
+            .into_iter()
+            .map(|c| (c.rel, c.branch))
+            .collect();
         assert_eq!(
             on_main,
             [
@@ -1093,7 +1186,10 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
         );
 
         // No session in particular: every checkout's together, newest first.
-        let all: Vec<String> = found(&main, false).iter().map(|c| c.rel.clone()).collect();
+        let all: Vec<String> = found(&main, false, &Ignore::default())
+            .iter()
+            .map(|c| c.rel.clone())
+            .collect();
         assert_eq!(all, ["plan.md", "spec.md", "README.md"]);
 
         // The reader's copies of it: those whose text differs, in git's
@@ -1155,6 +1251,7 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             at: None,
             wrote: None,
             branch: None,
+            on_branch: false,
             copies: Vec::new(),
         };
         let mut p = Picker {

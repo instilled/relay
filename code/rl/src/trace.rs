@@ -15,7 +15,8 @@
 //! when the screen was taken back (`screen.taken`) and its settle done
 //! (`screen.settled`), so what came in a handover can be read off; and each
 //! sweep of the sessions' worktrees for changed markdown (`docs::sweep`):
-//! `sweep asked <n> of <m> checkouts in <ms> ms`.
+//! `sweep asked <n> of <m> checkouts, <d> branch diffs, in <ms> ms` (`d`:
+//! the checkouts whose HEAD moved, `docs::branch`).
 
 use rl_core::Home;
 use std::io::Write;

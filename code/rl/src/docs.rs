@@ -31,6 +31,7 @@ use rl_core::state::{RunKind, RunState};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub mod branch;
 pub mod sweep;
 
 /// What is never to read where `reader.ignore` says nothing: anything in a
