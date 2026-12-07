@@ -34,7 +34,8 @@ daemon: `rl`, `rl-session` holders and plain files. What is done is in git.
 The intent-level `Harness` trait (stable contracts only, no screen reading to act); `/project`;
 peek (`space`); `ctrl+\` detaching under CSI u terminals; the first frame inside the settle;
 socket paths kept under macOS's 104 bytes (`rl-core`, hashed when long). The markdown reader
-(2026-12-07, #247, #249, #250): `ctrl+p` and `ctrl+]` open what a session wrote full-screen, notes by block
+(2026-12-07, #247, #249, #250, #251): `ctrl+p` and `ctrl+]` open what a session wrote full-screen, notes by block
 or phrase go back to the session as mail, and every markdown file a session wrote is one to read
 until opened, unless `reader.ignore` says not or it lies outside the session's project; a cheap git sweep sees writes in a session's own
-worktree. Git has the rest.
+worktree, and `ctrl+p` lists what its branch committed first (`▤ on branch`). `rl rm` waits out a
+closing holder's last write (#252). Git has the rest.
