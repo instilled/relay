@@ -608,7 +608,10 @@ async fn the_header_says_what_git_says_of_the_file() {
         // Its age is a few seconds, however slow the machine.
         let (words, age) = line.trim_end().rsplit_once(' ').unwrap();
         assert!(words.ends_with(says), "{line}");
-        assert!(age.ends_with('s') && age[..age.len() - 1].parse::<u32>().is_ok(), "{line}");
+        assert!(
+            age.ends_with('s') && age[..age.len() - 1].parse::<u32>().is_ok(),
+            "{line}"
+        );
         press(&mut app, KeyCode::Esc);
     }
 }
