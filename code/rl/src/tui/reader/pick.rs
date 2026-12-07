@@ -1,8 +1,8 @@
 //! `ctrl+p` on a row (or `/open` with nothing after it): the markdown files
 //! of the checkout its session works in (its own worktree, where it has
-//! one), then what changed in the project's other worktrees, in a box over
-//! the list, to open one in the reader
-//! without knowing its path. In a git checkout they are git's (tracked and
+//! one) first, then what changed only in the project's other worktrees; on
+//! a row that is no session, every checkout's together, newest first. In a
+//! box over the list, to open one in the reader without knowing its path. In a git checkout they are git's (tracked and
 //! untracked, `.gitignore` kept), what `git status` says changed or is new
 //! first; elsewhere the folder is walked a few levels down. The files the
 //! row's session wrote come before all of them, its plans first
@@ -57,15 +57,12 @@ pub struct Cand {
     pub copies: Vec<Cand>,
 }
 
-/// Where a file stands in the picker: what the session wrote and what
-/// changed in its own checkout (0), what changed in the project's other
-/// worktrees (1), everything else in its own (2).
+/// Where a file stands in the picker: in the session's own checkout (0),
+/// or only in another of the project's worktrees (1).
 pub fn group(c: &Cand) -> u8 {
-    match (c.wrote, &c.branch, c.mark) {
-        (Some(_), _, _) => 0,
-        (None, Some(_), _) => 1,
-        (None, None, Some(_)) => 0,
-        (None, None, None) => 2,
+    match (c.wrote, &c.branch) {
+        (None, Some(_)) => 1,
+        _ => 0,
     }
 }
 
@@ -118,21 +115,18 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
     cands
 }
 
-/// What the picker over `dir` offers: its own checkout's changed and new
-/// files, then those of the project's other worktrees (newest first), then
-/// the rest of its own.
-pub fn found(dir: &Path) -> Vec<Cand> {
+/// What the picker over `dir` offers. For a session (`own`): the files of
+/// its own checkout first, changed and new before the rest, then what
+/// changed only in the project's other worktrees, newest first. For no
+/// session in particular: every checkout's together, newest first.
+pub fn found(dir: &Path, own: bool) -> Vec<Cand> {
     let mut out = fold(candidates(dir), elsewhere(dir));
-    // Stable: its own groups keep their order; the other worktrees' files
-    // go newest first.
-    out.sort_by(|a, b| {
-        let by_age = if group(a) == 1 && group(b) == 1 {
-            b.at.cmp(&a.at)
-        } else {
-            std::cmp::Ordering::Equal
-        };
-        group(a).cmp(&group(b)).then(by_age)
-    });
+    if own {
+        // Stable: each keeps its order.
+        out.sort_by_key(group);
+    } else {
+        out.sort_by(|a, b| b.at.cmp(&a.at).then(a.rel.cmp(&b.rel)));
+    }
     out.truncate(MOST);
     out
 }
@@ -140,8 +134,8 @@ pub fn found(dir: &Path) -> Vec<Cand> {
 /// One file per path: `own` (the picker's checkout, in order) and
 /// `others` (changed and new in the other worktrees, newest first) folded
 /// by their path inside the checkout. The copy shown is its own where it
-/// changed, else the newest changed elsewhere, else its own; the rest are
-/// its `copies`, those with the same text as one kept left out.
+/// has one, else the newest elsewhere; the rest are its `copies`, those
+/// with the same text as one kept left out.
 pub fn fold(own: Vec<Cand>, others: Vec<Cand>) -> Vec<Cand> {
     let mut by_rel: std::collections::BTreeMap<String, Vec<Cand>> = Default::default();
     let mut order: Vec<String> = Vec::new();
@@ -168,18 +162,8 @@ pub fn fold(own: Vec<Cand>, others: Vec<Cand>) -> Vec<Cand> {
 /// `copies`.
 fn one_of(own: Option<Cand>, others: Vec<Cand>) -> Cand {
     let mut all: Vec<Cand> = Vec::new();
-    match own {
-        Some(o) if o.mark.is_some() => {
-            all.push(o);
-            all.extend(others);
-        }
-        Some(o) => {
-            // A copy elsewhere with its text is its own, unchanged here.
-            all.extend(others.into_iter().filter(|c| !same(&c.full, &o.full)));
-            all.push(o);
-        }
-        None => all.extend(others),
-    }
+    all.extend(own);
+    all.extend(others);
     let mut kept: Vec<Cand> = Vec::new();
     for c in all {
         if !kept.iter().any(|k| same(&k.full, &c.full)) {
@@ -522,6 +506,9 @@ pub struct Picker {
     pub name: String,
     /// The branch the folder's checkout is on.
     pub branch: Option<String>,
+    /// Opened for no session in particular: every checkout's files
+    /// together, newest first, in no groups.
+    pub mixed: bool,
     /// The files, once found.
     pub cands: Option<Vec<Cand>>,
     pub line: line::Line,
@@ -637,10 +624,12 @@ impl App {
             .filter(|b| !b.is_empty());
         self.peek = None;
         self.help = false;
+        let mixed = target.is_none();
         self.picker = Some(Picker {
             folder: folder.clone(),
             name,
             branch,
+            mixed,
             cands: None,
             line: line::Line::default(),
             at: 0,
@@ -651,7 +640,7 @@ impl App {
             hit: RefCell::default(),
         });
         self.picks.spawn_blocking(move || {
-            let c = found(&folder);
+            let c = found(&folder, !mixed);
             (folder, c)
         });
     }
@@ -772,8 +761,8 @@ impl App {
         }
         lines.push(Line::from(filter));
         let shown = p.shown();
-        // Room for the headings of the two groups after the first.
-        let top = viewport(shown.len(), rows_h.saturating_sub(2).max(1), p.at, p.top.get());
+        // Room for the other worktrees' heading.
+        let top = viewport(shown.len(), rows_h.saturating_sub(1).max(1), p.at, p.top.get());
         p.top.set(top);
         let mut hits = Vec::new();
         match &p.cands {
@@ -802,12 +791,10 @@ impl App {
                     let Some(cand) = p.cand((i, j)) else { continue };
                     let g = group(&c[i]);
                     let before = at.checked_sub(1).map(|b| group(&c[shown[b].0]));
-                    if j.is_none() && before.map_or(g > 0 && at > 0, |b| b != g) && hits.len() < rows_h {
-                        let words = match g {
-                            1 => " ── other worktrees ──".to_string(),
-                            _ => format!(" ── {own}, everything else ──"),
-                        };
-                        lines.push(Line::styled(words, theme::dim()));
+                    // The other worktrees' files under a heading of their
+                    // own, after the session's.
+                    if !p.mixed && j.is_none() && g == 1 && before != Some(1) && hits.len() < rows_h {
+                        lines.push(Line::styled(" ── other worktrees ──", theme::dim()));
                         hits.push(None);
                     }
                     if hits.len() >= rows_h {
@@ -1066,7 +1053,9 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
         std::fs::write(b.join("README.md"), "changed").unwrap();
         touch(&b.join("README.md"), 900);
 
-        let got = found(&a);
+        // A session in `a`: its own checkout's files first (changed before
+        // the rest), each path once, then what is only elsewhere.
+        let got = found(&a, true);
         let view: Vec<(&str, Option<&str>, u8, usize)> = got
             .iter()
             .map(|c| (c.rel.as_str(), c.branch.as_deref(), group(c), c.copies.len()))
@@ -1075,17 +1064,34 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             view,
             [
                 ("plan.md", None, 0, 0),
+                ("README.md", None, 0, 1),
                 ("spec.md", Some("feat-b"), 1, 0),
-                ("README.md", Some("trunk"), 1, 1),
             ],
-            "one row per path"
+            "one row per path, its own first"
         );
-        assert_eq!(got[1].full, b.join("spec.md"));
-        assert_eq!(got[1].mark, Some(Mark::New));
-        // The README shown is the newest changed one; b's has its text, so
-        // only its own (unchanged) is a copy.
-        assert_eq!(got[2].copies[0].full, a.join("README.md"));
-        assert_eq!(got[2].copies[0].branch, None);
+        assert_eq!(got[2].full, b.join("spec.md"));
+        assert_eq!(got[2].mark, Some(Mark::New));
+        // Its own README is shown; the changed one is a copy (b's has the
+        // same text as trunk's, so it is not another).
+        assert_eq!(got[1].full, a.join("README.md"));
+        assert_eq!(got[1].copies[0].full, main.join("README.md"));
+        assert_eq!(got[1].copies[0].branch.as_deref(), Some("trunk"));
+
+        // A session on the main checkout: main's files first.
+        let on_main: Vec<(String, Option<String>)> =
+            found(&main, true).into_iter().map(|c| (c.rel, c.branch)).collect();
+        assert_eq!(
+            on_main,
+            [
+                ("README.md".into(), None),
+                ("plan.md".into(), None),
+                ("spec.md".into(), Some("feat-b".into())),
+            ]
+        );
+
+        // No session in particular: every checkout's together, newest first.
+        let all: Vec<String> = found(&main, false).iter().map(|c| c.rel.clone()).collect();
+        assert_eq!(all, ["plan.md", "spec.md", "README.md"]);
 
         // The reader's copies of it: those whose text differs, in git's
         // order, itself among them.
@@ -1098,9 +1104,10 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             folder: a.clone(),
             name: "main".into(),
             branch: Some("feat-a".into()),
+            mixed: false,
             cands: Some(got),
             line: line::Line::default(),
-            at: 2,
+            at: 1,
             open: Default::default(),
             target: None,
             first: Vec::new(),
@@ -1108,14 +1115,14 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             hit: RefCell::default(),
         };
         p.unfold(true);
-        assert_eq!(p.shown(), [(0, None), (1, None), (2, None), (2, Some(0))]);
+        assert_eq!(p.shown(), [(0, None), (1, None), (1, Some(0)), (2, None)]);
         p.step(1);
         assert_eq!(
             p.cand(p.shown()[p.at]).map(|c| c.full.clone()),
-            Some(a.join("README.md"))
+            Some(main.join("README.md"))
         );
         p.unfold(false);
-        assert_eq!((p.shown().len(), p.at), (3, 2));
+        assert_eq!((p.shown().len(), p.at), (3, 1));
         // The session in `a` reads its own copy; one in the main checkout
         // reads the project.
         assert_eq!(crate::tui::app::own_checkout(Some(&a)), Some(a.clone()));
@@ -1151,6 +1158,7 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             folder: "/r".into(),
             name: "r".into(),
             branch: None,
+            mixed: false,
             cands: Some(vec![c("plans/notes.md"), c("docs/plan.md")]),
             line: line::Line::default(),
             at: 0,

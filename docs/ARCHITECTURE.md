@@ -81,10 +81,10 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   an answer for a row the cursor has left is dropped, so a slow harness never holds up a key.
   Read only: nothing is sent to the session. `space` or `esc` shuts it.
 - **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of markdown files from
-  `git ls-files` in the checkout the row's session works in, its own worktree where it has one:
-  changed and new first, then the changed and new of the project's other worktrees with their
-  branch, then the rest; one row per path inside the checkout, its copies with other text under
-  `→`; found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
+  `git ls-files`: on a session, its own checkout's first (its worktree where it has one; changed
+  and new before the rest), then what changed only in the project's other worktrees, with their
+  branch; on no session, every checkout's together, newest first; one row per path inside the
+  checkout, its copies with other text under `→`; found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
   offsets, syntect for code) over the whole screen, under a header that keeps its context in sight:
   project, branch and path inside the checkout (and the branches holding other text of it, `w`
   to switch), what `git status` says of it (asked off the UI thread with the file's check)
