@@ -575,12 +575,10 @@ impl App {
         let Mode::Rename(r) = &mut self.mode else {
             return;
         };
-        // `home` and `end` go to the name's ends, and `^a` to its start, as a
-        // shell's line does: the filters wait till the name is done.
-        let ctrl = k.modifiers == crossterm::event::KeyModifiers::CONTROL;
+        // `home` and `end` go to the name's ends (`^a` and `^e` are the
+        // line's own): the filters wait till the name is done.
         match k.code {
             KeyCode::Home => return r.line.home(),
-            KeyCode::Char('a') if ctrl => return r.line.home(),
             KeyCode::End => return r.line.end(),
             _ => {}
         }

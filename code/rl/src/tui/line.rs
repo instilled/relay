@@ -185,6 +185,7 @@ impl Line {
             KeyCode::Char('f') if alt => self.cursor = self.word_right(),
             KeyCode::Left => self.cursor = self.before().unwrap_or(0),
             KeyCode::Right => self.cursor = self.after().unwrap_or(self.text.len()),
+            KeyCode::Char('a') if ctrl => self.cursor = 0,
             KeyCode::Char('e') if ctrl => self.cursor = self.text.len(),
             KeyCode::Char('u') if ctrl => {
                 self.text.drain(..self.cursor);
@@ -219,6 +220,7 @@ impl Line {
             }
             KeyCode::Char('b') if alt => self.go(r.start),
             KeyCode::Char('f') if alt => self.go(r.end),
+            KeyCode::Char('a') if ctrl => self.go(r.start),
             KeyCode::Char('e') if ctrl => self.go(r.end),
             KeyCode::Left => self.go(r.start),
             KeyCode::Right => self.go(r.end),
@@ -347,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn home_and_ctrl_e_go_to_the_ends() {
+    fn home_ctrl_a_and_ctrl_e_go_to_the_ends() {
         let mut l = Line::default();
         press(&mut l, "make test");
         l.home();
@@ -356,6 +358,8 @@ mod tests {
         assert_eq!(l.text(), "sudo make test");
         assert_eq!(l.key(&ctrl('e')), Act::Typing);
         assert_eq!(l.cursor(), 14);
+        assert_eq!(l.key(&ctrl('a')), Act::Typing);
+        assert_eq!(l.cursor(), 0);
     }
 
     #[test]

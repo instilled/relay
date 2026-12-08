@@ -62,10 +62,13 @@ impl App {
             Mode::List => {}
         }
         // The filters are on ctrl keys, so every letter types: `^a` agents,
-        // `^l` shells, `^o` hidden, whatever is being typed.
+        // `^l` shells, `^o` hidden, whatever is being typed. Except `^a`
+        // while a line has text: there it goes to the line's start, as a
+        // shell's does.
+        let typing = !self.cmd.is_empty() || self.search.as_ref().is_some_and(|s| !s.line.text().is_empty());
         if k.modifiers == KeyModifiers::CONTROL {
             match k.code {
-                KeyCode::Char('a') => return self.toggle_agents(),
+                KeyCode::Char('a') if !typing => return self.toggle_agents(),
                 KeyCode::Char('l') => return self.toggle_shells(),
                 KeyCode::Char('o') => return self.toggle_hidden(),
                 _ => {}
