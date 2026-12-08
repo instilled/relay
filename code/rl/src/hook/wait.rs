@@ -16,7 +16,6 @@ use super::{WITHIN, Words, agent_pid, asking, caller_of, held_session, registry,
 use crate::mcp;
 use crate::store::mail;
 use rl_core::Home;
-use rl_detect::sessions::Unit;
 use serde_json::Value;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -52,10 +51,7 @@ pub async fn wait(home: &Home, words: &Words) -> i32 {
         let _ = stdin_until(deadline);
         return 0;
     };
-    let lasts = match hooks.unit {
-        Unit::Seconds => Duration::from_secs(waits.timeout),
-        Unit::Millis => Duration::from_millis(waits.timeout),
-    };
+    let lasts = Duration::from_secs(waits.timeout);
     let Some(raw) = stdin_until(deadline) else { return 0 };
     let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     let held = held_session(

@@ -160,7 +160,6 @@ pub(crate) fn mcp_place(p: &Profile, env: &dyn Fn(&str) -> Option<OsString>, how
         harness: name.to_string(),
         path,
         how,
-        note: m.note.clone(),
     }))
 }
 
@@ -799,16 +798,13 @@ pub(crate) mod held {
         crate::setup::parts(&p.name, hooks, mcp, p.settings.as_ref(), p.annotate.as_ref(), env)
     }
 
-    /// Written into its profile's `mcp` file, or through its CLI's `mcp.cli`
-    /// words.
+    /// Through its CLI's `mcp.cli` words: a profile whose harness has no
+    /// way of its own names them (`registry`).
     pub fn mcp_how(p: &Profile, bin: &str, found: bool) -> How {
-        match p.mcp.as_ref() {
-            Some(m) if !m.cli.is_empty() => How::Cli {
-                cli: cli_name(p),
-                bin: found.then(|| PathBuf::from(bin)),
-                words: m.cli.clone(),
-            },
-            _ => How::Json,
+        How::Cli {
+            cli: cli_name(p),
+            bin: found.then(|| PathBuf::from(bin)),
+            words: p.mcp.as_ref().map(|m| m.cli.clone()).unwrap_or_default(),
         }
     }
 }
@@ -1277,9 +1273,21 @@ mod tests {
         assert!(gone, "its whole group is killed");
     }
 
+    /// The built-ins, Antigravity carrying a conversation on as a user's
+    /// file says (`resume`): what no built-in held harness has.
+    fn agy_resuming() -> Registry {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("antigravity.yaml"),
+            "resume: [\"--resume\", \"{session}\"]\n",
+        )
+        .unwrap();
+        Registry::load_from(dir.path()).unwrap()
+    }
+
     #[test]
     fn the_held_list_nothing_of_their_own_and_relay_holds_what_they_start() {
-        let all = harnesses(&Registry::with_xagent(), |_| None);
+        let all = harnesses(&Registry::builtin(), |_| None);
         let get = |n: &str| all.iter().find(|h| h.info().name == n).unwrap();
         for h in all
             .iter()
@@ -1287,24 +1295,23 @@ mod tests {
         {
             assert_eq!(h.sessions(LIST_WAIT), Listed::Rows(Vec::new()), "{}", h.info().name);
         }
-        let xagent = get("xagent");
+        let agy = get("antigravity");
         assert!(
-            !xagent.info().found && xagent.info().bin == "xagent",
+            !agy.info().found && agy.info().bin == "agy",
             "its first binary, not here"
         );
         assert_eq!(
-            xagent
-                .start(&Start {
-                    cwd: "/w".into(),
-                    prompt: Some("fix it".into()),
-                    ..Start::default()
-                })
-                .unwrap(),
-            Started::Held(vec!["fix it".into()]),
-            "Relay holds it"
+            agy.start(&Start {
+                cwd: "/w".into(),
+                prompt: Some("fix it".into()),
+                ..Start::default()
+            })
+            .unwrap(),
+            Started::Held(vec!["-i".into(), "fix it".into()]),
+            "Relay holds it, the prompt where its profile says"
         );
         let env = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
-        assert!(!xagent.setup(&env).unwrap().is_empty(), "its hooks and its server");
+        assert!(!agy.setup(&env).unwrap().is_empty(), "its hooks and its server");
         let sh = get("sh");
         let elsewhere = Session {
             harness: "sh".into(),
@@ -1459,7 +1466,7 @@ mod tests {
                 ..Reach::default()
             },
             ..session(
-                "xagent",
+                "antigravity",
                 Owner::Relay {
                     live: true,
                     dir: dir.clone(),
@@ -1533,7 +1540,7 @@ mod tests {
         assert_eq!(nudge(&idle, SystemTime::now() + NUDGE_EVERY), Notified::Nudged);
         assert_eq!(kept.0.lock().unwrap().len(), 2);
 
-        assert_eq!(Notified::Nudged.words("xagent"), " · nudged xagent");
+        assert_eq!(Notified::Nudged.words("agy"), " · nudged agy");
         assert_eq!(
             not("you are attached to it").words("antigravity"),
             " · antigravity will see it at its next turn (you are attached to it)"
@@ -1543,10 +1550,10 @@ mod tests {
 
     #[test]
     fn a_held_harness_binds_each_intent_through_its_profile_and_relays_holder() {
-        let all = harnesses(&Registry::with_xagent(), |_| None);
-        let xagent = all.iter().find(|h| h.info().name == "xagent").unwrap();
+        let all = harnesses(&agy_resuming(), |_| None);
+        let agy = all.iter().find(|h| h.info().name == "antigravity").unwrap();
         let at = Path::new("/w");
-        let start = |s: Start| Harness::start(xagent.as_ref(), &s).unwrap();
+        let start = |s: Start| Harness::start(agy.as_ref(), &s).unwrap();
         assert_eq!(
             start(Start {
                 words: Some(vec!["-m".into(), "x".into()]),
@@ -1564,7 +1571,7 @@ mod tests {
             "carried on as its profile's resume says"
         );
         let held = session(
-            "xagent",
+            "antigravity",
             Owner::Relay {
                 live: true,
                 dir: "/h/sessions/x".into(),
@@ -1572,9 +1579,9 @@ mod tests {
             RunState::Working,
             at,
         );
-        assert_eq!(xagent.attach(&held), Attach::Held);
+        assert_eq!(agy.attach(&held), Attach::Held);
         let elsewhere = session(
-            "xagent",
+            "antigravity",
             Owner::Elsewhere {
                 listed: false,
                 open: false,
@@ -1582,7 +1589,7 @@ mod tests {
             RunState::Idle,
             at,
         );
-        let Attach::CarryOn(s) = xagent.attach(&elsewhere) else {
+        let Attach::CarryOn(s) = agy.attach(&elsewhere) else {
             panic!("carried on in a session Relay holds");
         };
         assert_eq!(s.resume.as_deref(), Some("s-1"));
@@ -1590,24 +1597,24 @@ mod tests {
             state: RunState::Working,
             ..elsewhere.clone()
         };
-        assert_eq!(xagent.attach(&busy), Attach::No, "in use where it is");
+        assert_eq!(agy.attach(&busy), Attach::No, "in use where it is");
         assert_eq!(
-            xagent.actions(&held),
+            agy.actions(&held),
             Actions {
                 stop: true,
                 remove: true,
                 rename: RenameHow::RelayOnly
             }
         );
-        assert_eq!(xagent.actions(&elsewhere), Actions::NONE);
+        assert_eq!(agy.actions(&elsewhere), Actions::NONE);
         let kept = std::sync::Arc::new(Kept::default());
         set_holder(kept.clone());
         let held = Session {
-            id: "api-xagent".into(),
+            id: "api-agy".into(),
             ..held
         };
-        Harness::stop(xagent.as_ref(), &held).unwrap();
-        Harness::remove(xagent.as_ref(), &held).unwrap();
+        Harness::stop(agy.as_ref(), &held).unwrap();
+        Harness::remove(agy.as_ref(), &held).unwrap();
         let ended = Session {
             owner: Owner::Relay {
                 live: false,
@@ -1615,53 +1622,43 @@ mod tests {
             },
             ..held.clone()
         };
-        Harness::remove(xagent.as_ref(), &ended).unwrap();
+        Harness::remove(agy.as_ref(), &ended).unwrap();
         assert_eq!(
             *kept.0.lock().unwrap(),
-            [
-                "stop api-xagent",
-                "stop api-xagent",
-                "remove api-xagent",
-                "remove api-xagent"
-            ],
+            ["stop api-agy", "stop api-agy", "remove api-agy", "remove api-agy"],
             "a live one stopped before it is removed"
         );
         assert_eq!(
-            xagent.peek(&held, 2),
-            Peek::Lines(vec!["api-xagent $ make".into(), "ok".into()]),
+            agy.peek(&held, 2),
+            Peek::Lines(vec!["api-agy $ make".into(), "ok".into()]),
             "its holder's screen, its last lines, blank ends left off"
         );
-        assert_eq!(kept.0.lock().unwrap().pop().as_deref(), Some("screen api-xagent 2"));
+        assert_eq!(kept.0.lock().unwrap().pop().as_deref(), Some("screen api-agy 2"));
         assert_eq!(
-            xagent.peek(&elsewhere, 5),
+            agy.peek(&elsewhere, 5),
             Peek::Nothing(ELSEWHERE.into()),
             "no screen read"
         );
-        assert!(Harness::stop(xagent.as_ref(), &elsewhere).is_err());
-        assert_eq!(Harness::rename(xagent.as_ref(), &held, "x"), Renamed::RelayOnly(None));
+        assert!(Harness::stop(agy.as_ref(), &elsewhere).is_err());
+        assert_eq!(Harness::rename(agy.as_ref(), &held, "x"), Renamed::RelayOnly(None));
         let mail = Mail {
             from: "api".into(),
             from_harness: "codex".into(),
         };
         assert_eq!(
-            xagent.notify(&held, &mail),
+            agy.notify(&held, &mail),
             Notified::NextTurn(Some("it is busy".into())),
             "its hooks tell it, and it is nudged only when idle"
         );
         assert_eq!(
-            xagent.notify(&elsewhere, &mail),
+            agy.notify(&elsewhere, &mail),
             Notified::NextTurn(Some("Relay does not hold it".into()))
         );
-        assert_eq!(xagent.caller(&|_| Some("x".into())), None);
+        assert_eq!(agy.caller(&|_| Some("x".into())), None);
         let env = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
-        let parts: Vec<String> = xagent
-            .setup(&env)
-            .unwrap()
-            .iter()
-            .map(|p| p.what().to_string())
-            .collect();
+        let parts: Vec<String> = agy.setup(&env).unwrap().iter().map(|p| p.what().to_string()).collect();
         assert_eq!(parts, ["hooks", "mcp relay"]);
-        assert!(xagent.setup(&|_| None).is_err(), "no HOME: its files are not known");
+        assert!(agy.setup(&|_| None).is_err(), "no HOME: its files are not known");
         let sh = all.iter().find(|h| h.info().name == "sh").unwrap();
         assert!(sh.setup(&env).unwrap().is_empty());
         assert_eq!(sh.info().kind, RunKind::Shell);
