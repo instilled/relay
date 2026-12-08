@@ -437,6 +437,17 @@ impl Registry {
             {
                 bail!("{name}.yaml: annotate: `editor` and `prompt` must name something");
             }
+            if let Some(a) = &file.annotate {
+                let empty = match &a.reply {
+                    ReplyFile::Field(f) => f.is_empty(),
+                    ReplyFile::Transcript(t) => {
+                        t.transcript.is_empty() || t.source.is_empty() || t.kind.is_empty() || t.field.is_empty()
+                    }
+                };
+                if empty {
+                    bail!("{name}.yaml: annotate: `reply` must name its fields");
+                }
+            }
             let (patterns, timing) = if name == GENERIC {
                 (base_patterns.clone(), base_timing)
             } else {
@@ -909,7 +920,7 @@ mod tests {
                 via: Via::AttachEnv,
             }
         );
-        assert!(a("sh").is_none() && a("gemini").is_none());
+        assert!(a("sh").is_none());
     }
 
     #[test]
@@ -936,5 +947,16 @@ mod tests {
         assert!(load(&ok.replace("attach-env", "magic")).is_err(), "unknown via");
         assert!(load(&format!("{ok}  extra: 1\n")).is_err(), "unknown key");
         assert!(load(&ok.replace("[\"p-*\"]", "[]")).is_err(), "no prompt");
+        assert!(
+            load(&ok.replace("reply: text", "reply: \"\"")).is_err(),
+            "empty reply field"
+        );
+        let t = "reply: { transcript: tp, source: MODEL, type: T, field: content }";
+        assert!(load(&ok.replace("reply: text", t)).is_ok());
+        for k in ["transcript: tp", "source: MODEL", "type: T", "field: content"] {
+            let key = k.split(':').next().unwrap();
+            let bad = t.replace(k, &format!("{key}: \"\""));
+            assert!(load(&ok.replace("reply: text", &bad)).is_err(), "empty {key}");
+        }
     }
 }

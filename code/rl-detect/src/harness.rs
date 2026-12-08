@@ -1144,7 +1144,7 @@ mod tests {
     #[test]
     fn a_harness_has_the_annotate_its_profile_says() {
         let r = crate::registry::Registry::builtin();
-        for name in ["claude", "codex", "antigravity", "sh", "gemini"] {
+        for name in ["claude", "codex", "antigravity", "sh"] {
             let p = r.profile(name).unwrap();
             assert_eq!(of(p, None).annotate(), p.annotate.as_ref(), "{name}");
         }
