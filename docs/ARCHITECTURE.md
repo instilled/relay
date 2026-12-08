@@ -99,7 +99,7 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   (`setup.editor_found`: Claude's settings hide your shell's `VISUAL`), `$VISUAL`, `$EDITOR`, `vi`,
   Relay's own passed over. The wizard names the same choice (`own_editor_after`). `rl doctor` says
   `annotate: on`/`off` and, on, each annotate harness whose hooks or editor `rl setup --check` names.
-- **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of markdown files from
+- **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+]` / `/open` alone, a picker of markdown files from
   `git ls-files`: on a session, its own checkout's first (its worktree where it has one; what it
   wrote unread, then changed, new and `▤ on branch` before the rest, newest first: on branch is
   what the branch added or changed since the default branch, `docs/branch.rs`, diffed once per
@@ -146,13 +146,19 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   `· updated` too), `· 2 notes unsent` (amber), `· ✓ sent` (dim); several unread, `▤ 3 to read`;
   nothing to say, the newest dimly by name; where a name does not fit, `▤ 1 to read`. Unread wants
   you as a waiting session does (sort, the title's count, `◌ hidden N`, the header's `· N to read`
-  for those under hidden rows). `ctrl+]` (`keys.read`) reads the newest unread (else the picker);
-  a click on the tag reads what it names (several: the picker); `ctrl+p` lists what the row wrote
-  first, unread first (`▤ read me`, else `▤ wrote`); `space` shows an unread one's first lines.
+  for those under hidden rows). `ctrl+]` (`keys.read`) is the one key for what a session wrote, on
+  its row and attached alike: the picker (`open_picker_for`, one path for both), over the folder it
+  reads in (`App::reading_folder_of`: its own checkout where it is a worktree of its project, else
+  its project, else where `rl` started), what it wrote first, unread first (`▤ read me`, else
+  `▤ wrote`), its default plan at the top under the cursor (`pick::default_plan`: the newest that
+  wants you, else the newest it wrote), so one `enter` reads it; a remembered group tab that would
+  hide it gives way to the plan's own (`Picker::settle_tab`). Off a session's row, the picker over
+  the project the cursor is on. A click on the tag reads what it names (several: the picker);
+  `space` shows an unread one's first lines.
 - **Read while attached.** `keys.read` is watched in both attach loops and never reaches the
   session. A held one is let go of (`Ended::Read`; the holder keeps its screen) and attached
   again after; a native one is paused (`attach::native::Paused`): its pty kept, its output
-  drained and dropped. The list shows the picker over its project, then the reader (full screen,
+  drained and dropped. The list shows the picker as its row's `ctrl+]` does (the same folder, first files and cursor), then the reader (full screen,
   as from the list), notes going to it; `back` steps out, from the picker to the session. Taken again, what the program asked of
   the terminal (alt screen, modes, kitty keyboard; `AltScreen::again`) is asked again, and it is
   made a row shorter and given its size back 200 ms later: a size the same as before sends no

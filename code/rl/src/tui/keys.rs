@@ -271,7 +271,7 @@ impl App {
             return self.reorder(up);
         }
         if self.config.keys.read.is(&k) {
-            return self.read_here();
+            return self.open_picker();
         }
         match (k.code, k.modifiers) {
             (KeyCode::Enter, _) => self.enter(),
@@ -279,7 +279,6 @@ impl App {
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => self.rename_here("ctrl+r"),
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_pin("ctrl+t"),
             (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.cycle_colour(),
-            (KeyCode::Char('p'), KeyModifiers::CONTROL) => self.open_picker(),
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                 if armed == Some(Arm::Quit) {
                     self.quit = true;

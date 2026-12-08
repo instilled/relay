@@ -243,7 +243,7 @@ async fn several_unread_count_and_open_the_picker_with_them_first() {
         shown(&app)
     );
     // The unread first in the picker, then what it wrote that you read.
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     let s = shown(&app);
     let (readme, flow) = (
@@ -254,23 +254,22 @@ async fn several_unread_count_and_open_the_picker_with_them_first() {
 }
 
 #[tokio::test]
-async fn read_opens_the_newest_unread_and_once_none_is_the_picker() {
+async fn read_opens_the_picker_on_the_newest_unread_and_once_none_on_the_newest() {
     let f = fixture();
     std::fs::write(f.wt.join("README.md"), "# Shop\n\nLogin.\n").unwrap();
     std::fs::write(f.wt.join("LOGIN.md"), "# Login\n").unwrap();
     touch_later(&f.wt.join("LOGIN.md"), 2);
     let mut app = list(&f);
     swept(&mut app);
-    for want in ["LOGIN.md", "README.md"] {
+    for want in ["LOGIN.md", "README.md", "LOGIN.md"] {
         ctrl(&mut app, ']');
+        assert!(app.reader.is_none(), "the picker, not the reader");
+        app.pick_wait().await;
+        assert_eq!(under_cursor(&app), f.wt.join(want));
+        press(&mut app, KeyCode::Enter);
         assert_eq!(app.reader.as_ref().expect("the reader").path, f.wt.join(want));
         press(&mut app, KeyCode::Esc);
     }
-    ctrl(&mut app, ']');
-    assert!(
-        app.reader.is_none() && app.picker.is_some(),
-        "nothing unread: the picker"
-    );
 }
 
 #[tokio::test]
@@ -390,7 +389,7 @@ async fn only_what_a_session_wrote_inside_its_project_counts_unless_it_showed_it
     assert_eq!(got, want);
     assert!(row_of(&app, "fix the login").contains("▤ 3 to read"), "{}", shown(&app));
     // The picker lists what counts, not the scratch.
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     let s = shown(&app);
     assert!(s.contains("▤ read me   shown.md"), "{s}");
@@ -469,7 +468,7 @@ async fn what_a_worktrees_branch_committed_is_listed_first_on_branch_but_is_none
     let row = row_of(&app, "fix the login");
     assert!(!row.contains('▤'), "{row}");
     assert!(!app.title().contains("need"), "{}", app.title());
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     let s = shown(&app);
     let (spec, a, readme) = (
@@ -494,7 +493,7 @@ async fn what_a_worktrees_branch_committed_is_listed_first_on_branch_but_is_none
     swept(&mut app);
     let row = row_of(&app, "fix the login");
     assert!(row.contains("▤ draft.md · read me"), "only the draft counts: {row}");
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     let s = shown(&app);
     let (draft, spec) = (
@@ -507,7 +506,7 @@ async fn what_a_worktrees_branch_committed_is_listed_first_on_branch_but_is_none
     // A session on main: its checkout is on the default branch, none of its
     // own; the worktree's branch files are listed under the others.
     app.select(Some(MAIN.into()));
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     let s = shown(&app);
     let others = s.find("── other worktrees ──").unwrap_or_else(|| panic!("{s}"));
@@ -592,9 +591,11 @@ async fn the_picker_has_a_tab_per_group_tab_cycles_them_and_the_filter_stays_in_
     std::fs::write(f.wt.join("PLAN.md"), "# Plan\n").unwrap();
     std::fs::write(f.wt.join("docs/guide.md"), "# Guide\n").unwrap();
     std::fs::write(f.wt.join("LOGIN.md"), "# Login\n").unwrap();
+    // The newest it wrote, in plans: the remembered tab holds it.
+    touch_later(&f.wt.join("PLAN.md"), 5);
     let mut app = list(&f);
     swept(&mut app);
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     // plans: a.md, PLAN.md; docs: guide.md, notes.md, README.md (the
     // first match wins: docs/plans/a.md is no doc); rest: LOGIN.md.
@@ -631,7 +632,7 @@ async fn the_picker_has_a_tab_per_group_tab_cycles_them_and_the_filter_stays_in_
     // Remembered: the next picker opens on plans.
     press(&mut app, KeyCode::Esc);
     assert!(app.picker.is_none());
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     assert_eq!(app.picker.as_ref().unwrap().tab(), Some(0));
     assert_eq!(picked_names(&app).len(), 2);
@@ -664,7 +665,7 @@ async fn without_groups_the_picker_has_no_tabs_and_the_tag_no_group() {
     let mut app = list(&f);
     swept(&mut app);
     assert!(row_of(&app, "fix the login").contains("▤ LOGIN.md · read me"));
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     let t = title_line(&app, 120);
     assert!(!t.contains("all") && !t.contains("rest"), "{t}");
@@ -690,11 +691,12 @@ async fn a_quiet_groups_unread_file_is_listed_but_never_wants_you() {
     let d = r.docs.as_ref().unwrap();
     assert!(!d.wants() && d.unread().is_none());
     assert_eq!(theme_of(&d.tag), crate::tui::theme::dim());
-    // `read` has nothing to open: the picker, the file in it.
+    // `read`: the picker, the file in it, the newest it wrote.
     ctrl(&mut app, ']');
     assert!(app.reader.is_none() && app.picker.is_some());
     app.pick_wait().await;
     assert!(shown(&app).contains("▤ read me   q.md"), "{}", shown(&app));
+    assert_eq!(under_cursor(&app), f.wt.join("docs/plans/q.md"));
     press(&mut app, KeyCode::Esc);
     // One in no quiet group wins the tag, and wants you.
     std::fs::write(f.wt.join("LOGIN.md"), "# Login\n").unwrap();
@@ -704,7 +706,10 @@ async fn a_quiet_groups_unread_file_is_listed_but_never_wants_you() {
     let row = row_of(&app, "fix the login");
     assert!(row.contains("▤ rest · LOGIN.md · read me"), "{row}");
     assert!(app.title().contains("1 needs you"), "{}", app.title());
+    // It wants you: first.
     ctrl(&mut app, ']');
+    app.pick_wait().await;
+    press(&mut app, KeyCode::Enter);
     assert_eq!(app.reader.as_ref().unwrap().path, f.wt.join("LOGIN.md"));
 }
 
@@ -726,7 +731,7 @@ async fn the_picker_shows_its_own_checkout_first_and_the_others_join_under_the_c
     // Only in the main checkout: another worktree's.
     std::fs::write(f.main.join("SPEC.md"), "# Spec\n").unwrap();
     let mut app = list(&f);
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     // The other worktrees slow: what was asked is let go of, and the two
     // goes come by hand.
     app.picks.detach_all();
@@ -774,7 +779,7 @@ async fn the_picker_shows_the_list_last_found_at_once_then_the_fresh_one_in_its_
     let f = fixture();
     std::fs::write(f.main.join("SPEC.md"), "# Spec\n").unwrap();
     let mut app = list(&f);
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     assert!(shown(&app).contains("SPEC.md"), "{}", shown(&app));
     press(&mut app, KeyCode::Esc);
@@ -782,7 +787,7 @@ async fn the_picker_shows_the_list_last_found_at_once_then_the_fresh_one_in_its_
     // Meanwhile: a new file of its own, and one more elsewhere.
     std::fs::write(f.wt.join("FRESH.md"), "# Fresh\n").unwrap();
     std::fs::write(f.main.join("MORE.md"), "# More\n").unwrap();
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     // At once, before anything is found: the list last found.
     let p = app.picker.as_ref().unwrap();
     assert_eq!(p.phase, Some(Phase::Stale));

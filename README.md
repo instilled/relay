@@ -147,11 +147,11 @@ doing (Claude's `claude logs`, a Codex thread's last turns, a held session's scr
 cursor as you move; nothing is sent to it. `space` or `esc` shuts it.
 
 `/open docs/plan.md` reads a markdown file full screen; `c` notes a block, `s` mails the notes to a session (`t` picks which).
-Markdown a session wrote shows on its row as `▤ plan.md · read me` until you read it (`reader.ignore` leaves out what you never want to read: by default hidden top folders and changelogs; `reader.groups` sorts the rest into named groups, `[{"name": "plans", "match": ["^docs/plans/"]}]`, shown as tabs in the `ctrl+p` picker (`tab` switches) and before the file's name on the row, and a `"quiet": true` group's files never count as waiting on you); `ctrl+]` reads it, from the list or attached.
+Markdown a session wrote shows on its row as `▤ plan.md · read me` until you read it (`reader.ignore` leaves out what you never want to read: by default hidden top folders and changelogs; `reader.groups` sorts the rest into named groups, `[{"name": "plans", "match": ["^docs/plans/"]}]`, shown as tabs in the `ctrl+]` picker (`tab` switches) and before the file's name on the row, and a `"quiet": true` group's files never count as waiting on you); `ctrl+]` is the one key to read what a session wrote, on its row or attached: the picker over its project, its default plan (the newest it wrote that you haven't read, else the newest it wrote) at the top under the cursor, so one `enter` reads it; `/open` alone opens the same picker.
 
 With annotate on (`rl setup`, step 3), `ctrl+g` in a Claude, Codex or agy session opens the session's last reply in the reader: `v` or drag picks a passage, `c` writes a note, `s` puts `> quote` and your notes in the prompt (not sent), `q` leaves the prompt as it was. ctrl+g opens your own editor until a turn has ended in that session, or when Relay's hooks aren't from this `rl`; run `rl setup` again after moving or updating `rl`. `rl doctor` says whether annotate is on and, if so, which harness's hooks or editor still need `rl setup`. Replies are kept only while annotate is on; the copy the reader opens goes when its session ends, or a week after you last opened it or its notes.
 
-Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return, the `ctrl+p` picker's files) to
+Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return, the `ctrl+]` picker's files) to
 `~/.relay/trace.log`.
 
 **Start by typing.** The line at the bottom starts things in the project of the row under the cursor

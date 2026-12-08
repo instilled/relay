@@ -43,6 +43,7 @@ impl App {
 
     fn key_file(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let read = self.config.keys.read.is(&k);
         let back = self.config.keys.back.is(&k) || (k.code, k.modifiers) == (KeyCode::Char('q'), KeyModifiers::NONE);
         let Some(r) = self.reader.as_mut() else { return };
         // `back` (or `q`) lets go of a selection or a search first.
@@ -59,7 +60,7 @@ impl App {
             KeyCode::Char('d') if ctrl => r.scroll(half),
             KeyCode::Char('u') if ctrl => r.scroll(-half),
             // `rl edit` has the reply alone: no picker over it.
-            KeyCode::Char('p') if ctrl => {
+            _ if read => {
                 self.edit_refuses();
             }
             _ if ctrl => {}

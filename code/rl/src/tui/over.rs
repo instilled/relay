@@ -1,16 +1,14 @@
 //! `impl App` — the markdown a session wrote, from its row and from inside
-//! it: `read` (`ctrl+]`) on a row opens its newest unread file in the
-//! reader (else the picker, what it wrote first), as a click on its tag
-//! does; and
-//! pressed while attached, the session goes on under the picker for its
-//! project (`Over`), the reader's notes going to it. `back` from the reader
-//! returns to the picker, and from the picker to the session (`back_to`;
-//! `main_loop` gives the terminal back).
+//! it: `read` (`ctrl+]`) opens the picker for the session, what it wrote
+//! first and its default plan at the top under the cursor, the same on
+//! its row and attached (`open_picker_for`). Attached, the session goes on
+//! under the picker (`Over`), the reader's notes going to it. `back` from
+//! the reader returns to the picker, and from the picker to the session
+//! (`back_to`; `main_loop` gives the terminal back). A click on a row's
+//! tag reads what it names.
 
 use super::app::{App, Hand, To};
-use super::reader::pick::written;
 use crate::attach::native::Paused;
-use crate::rows::{self, Line as ListLine, Names};
 use crate::store::attached::Mark;
 use std::path::PathBuf;
 
@@ -34,7 +32,7 @@ impl App {
         self.open_over_picker();
     }
 
-    /// The picker over the paused session's project.
+    /// The picker for the paused session, as its row's `read` opens it.
     fn open_over_picker(&mut self) {
         let Some(o) = &self.over else { return };
         let key = o.hand.key.clone();
@@ -43,15 +41,8 @@ impl App {
             To::Here { cwd, .. } => Some(cwd.clone()),
             To::Argv { .. } => None,
         };
-        let names = Names::new(&self.config.list.names);
-        let (folder, first) = match self.rows.iter().find(|r| r.key == key) {
-            Some(r) => (
-                super::app::own_checkout(Some(&r.cwd)).unwrap_or_else(|| rows::project_of(r, &names)),
-                written(r),
-            ),
-            None => (cwd.unwrap_or_else(|| self.started_in.clone()), Vec::new()),
-        };
-        self.open_picker_in(folder, Some(key), first);
+        let elsewhere = cwd.unwrap_or_else(|| self.started_in.clone());
+        self.open_picker_for(Some(key), elsewhere);
     }
 
     /// The session under the picker, if `read` paused one.
@@ -80,24 +71,6 @@ impl App {
         self.picker = None;
         self.reader = None;
         self.back_to = true;
-    }
-
-    /// `read` on the list: the newest file the row under the cursor wrote
-    /// that you have not read, in the reader; where there is none, the
-    /// picker, what it wrote first.
-    pub(super) fn read_here(&mut self) {
-        let unread = match self.selected() {
-            Some(ListLine::Session(r)) => r
-                .docs
-                .as_ref()
-                .and_then(|d| d.unread())
-                .map(|p| (p.to_path_buf(), r.key.clone())),
-            _ => None,
-        };
-        match unread {
-            Some((path, key)) => self.open_written(path, key),
-            None => self.open_picker(),
-        }
     }
 
     /// A click on a row's tag: what it names, in the reader; several

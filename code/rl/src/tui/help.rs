@@ -35,7 +35,6 @@ pub enum Id {
     Hidden,
     Project,
     Open,
-    Pick,
     PickTab,
     ReaderMove,
     ReaderNote,
@@ -61,7 +60,7 @@ const fn key(id: Id, keys: &'static str, does: &'static str) -> Key {
 
 /// Every key the list has, the ones used most first; the grid fills its
 /// rows in this order.
-pub const KEYS: [Key; 33] = [
+pub const KEYS: [Key; 32] = [
     key(Id::Enter, "enter", "to attach"),
     key(Id::Peek, "space", "to peek"),
     key(Id::Detach, "ctrl+\\", "to detach"),
@@ -83,7 +82,6 @@ pub const KEYS: [Key; 33] = [
     key(Id::Shells, "ctrl+l", "to show shells"),
     key(Id::Hidden, "ctrl+o", "to show hidden"),
     key(Id::Project, "/project", "to add a project"),
-    key(Id::Pick, "ctrl+p", "to read a file"),
     key(Id::PickTab, "tab", "for groups (picker)"),
     key(Id::Open, "/open path", "to read by path"),
     key(Id::ReaderMove, "]/[ o / w", "to jump (reader)"),
@@ -330,6 +328,12 @@ mod tests {
         assert_eq!(keys_with(get(Id::Back), Some(set)), "q");
         assert_eq!(keys_with(get(Id::Enter), Some(set)), "enter");
         assert_eq!(keys_with(get(Id::Read), None), "ctrl+]");
+    }
+
+    #[test]
+    fn read_is_the_one_key_for_what_an_agent_wrote() {
+        assert!(KEYS.iter().all(|k| !k.keys.contains("ctrl+p")), "ctrl+p is gone");
+        assert_eq!(text(get(Id::Read)), "ctrl+] to read what it wrote");
     }
 
     #[test]

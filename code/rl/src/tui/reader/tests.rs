@@ -677,11 +677,11 @@ async fn on_a_wide_terminal_the_mouse_finds_the_centred_text_and_the_edge_scroll
 }
 
 #[tokio::test]
-async fn ctrl_p_picks_from_the_projects_markdown_changed_and_new_first_and_enter_reads_it() {
+async fn read_picks_from_the_projects_markdown_changed_and_new_first_and_enter_reads_it() {
     let f = fixture();
     checkout(&f);
     let mut app = list(&f);
-    app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
     assert!(shown(&app).contains("looking…"));
     app.pick_wait().await;
     let s = shown(&app);
@@ -735,7 +735,7 @@ async fn a_project_without_markdown_says_so() {
     let f = fixture();
     std::fs::remove_file(f.repo.join("docs/plan.md")).unwrap();
     let mut app = list(&f);
-    app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
     app.pick_wait().await;
     assert!(shown(&app).contains("no markdown files in shop"), "{}", shown(&app));
     press(&mut app, KeyCode::Enter);
@@ -845,7 +845,7 @@ async fn edit_t_is_refused() {
     assert_eq!(app.flashing(), not_here);
     press(&mut app, KeyCode::Char('w'));
     assert_eq!(app.flashing(), not_here);
-    app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
     assert!(app.picker.is_none());
     assert_eq!(app.flashing(), not_here);
     // `/open`, with or without a file.
