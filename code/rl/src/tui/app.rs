@@ -246,6 +246,9 @@ pub struct App {
     pub picker: Option<super::reader::pick::Picker>,
     /// Its files being found, off the UI thread.
     pub picks: JoinSet<super::reader::pick::Found>,
+    /// The picker's tab last chosen (a `reader.groups` name; none: `all`),
+    /// for the next one opened.
+    pub pick_tab: Option<String>,
     /// `/open`: the reader over the list, while it is open (`reader`).
     pub reader: Option<Box<super::reader::Reader>>,
     /// What `git status` says of the reader's file, being asked off the UI
@@ -279,7 +282,7 @@ impl App {
         let badges = Badges::new(home.plugins_dir(), badges::EVERY, badges::WAIT);
         let mut app = App {
             home,
-            ignore: Ignore::new(config.reader.ignore.as_deref()),
+            ignore: Ignore::of(&config.reader),
             config,
             config_at,
             rows: Vec::new(),
@@ -317,6 +320,7 @@ impl App {
             list_h: Cell::new(0),
             picker: None,
             picks: JoinSet::new(),
+            pick_tab: None,
             reader: None,
             reader_git: JoinSet::new(),
             over: None,
@@ -418,7 +422,7 @@ impl App {
         }
         self.config_at = at;
         if let Ok(c) = Config::load(&self.home) {
-            self.ignore = Ignore::new(c.reader.ignore.as_deref());
+            self.ignore = Ignore::of(&c.reader);
             super::help::bind(&c.keys);
             self.config = c;
         }

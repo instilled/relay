@@ -753,6 +753,17 @@ impl App {
         Some((name, format!("({} · {})", r.harness, r.words)))
     }
 
+    /// The group (`reader.groups`) of the reader's file as one a session
+    /// wrote, where there are groups to show; and whether it is quiet.
+    pub fn read_group(&self) -> Option<(Option<String>, bool)> {
+        let path = &self.reader.as_ref()?.path;
+        self.rows
+            .iter()
+            .filter_map(|r| r.docs.as_ref()?.files.iter().find(|f| &f.path == path))
+            .max_by_key(|f| f.at)
+            .map(|f| (f.group.clone(), f.quiet))
+    }
+
     /// What the header says of a file to read: that it was unread, or
     /// changed after its notes went (as it stood when opened, before reading
     /// it marked it read), or that notes on it are out.

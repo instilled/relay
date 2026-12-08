@@ -523,7 +523,7 @@ pub fn doctor(home: &Home, out: &mut dyn Write) -> Result<()> {
     }
     // What of your config is passed over rather than refused.
     if let Ok(c) = crate::config::Config::load(home) {
-        for bad in crate::docs::Ignore::new(c.reader.ignore.as_deref()).bad {
+        for bad in crate::docs::Ignore::of(&c.reader).bad {
             writeln!(out, "config: {bad}")?;
         }
     }
