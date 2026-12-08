@@ -33,7 +33,6 @@ sessions:
     file: ["$CLAUDE_CONFIG_DIR/settings.json", "~/.claude/settings.json"]
     # The shape of Relay's per-run settings, `timeout` in seconds.
     timeout: 5s
-    unit: s
     # The Claude sessions Relay holds have hooks of their own already
     # (--settings, above), which Claude runs beside these: this copy says
     # --user after its event, and is let go under a held session.

@@ -18,10 +18,6 @@ use std::time::Duration;
 
 pub const GENERIC: &str = "generic";
 
-/// A test profile with the features no built-in uses (`with_xagent`).
-#[cfg(test)]
-const XAGENT: &str = include_str!("../../fixtures/xagent.yaml");
-
 const BUILTIN: &[(&str, &str)] = &[
     (GENERIC, include_str!("../../../detect/generic.yaml")),
     ("antigravity", include_str!("../../../detect/antigravity.yaml")),
@@ -102,7 +98,6 @@ struct McpFile {
     file: Vec<String>,
     #[serde(default)]
     cli: Vec<String>,
-    note: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -316,11 +311,10 @@ pub struct Mcp {
     /// `$HOME`.
     pub file: Vec<String>,
     /// The harness's own words, after its binary, that add and remove an
-    /// entry in that file (`[mcp]`: `agy mcp add|remove`), where it owns
-    /// the file; empty, and Relay writes `mcpServers` there itself.
+    /// entry in that file (`[mcp]`: `agy mcp add|remove`). Empty only for
+    /// a harness with a list reader of its own (`sessions.list`), which
+    /// registers the server its own way (`claude mcp`, Codex's TOML).
     pub cli: Vec<String>,
-    /// Said beside what setup did there (`mcp format unverified`).
-    pub note: Option<String>,
 }
 
 impl Mcp {
@@ -407,15 +401,6 @@ impl Registry {
         Self::compile(raw)
     }
 
-    /// Built-in profiles and `xagent` (`XAGENT`): the profile features no
-    /// built-in uses, for tests.
-    #[cfg(test)]
-    pub(crate) fn with_xagent() -> Self {
-        let mut raw = builtin_raw();
-        raw.insert("xagent".into(), serde_norway::from_str(XAGENT).unwrap());
-        Self::compile(raw).unwrap()
-    }
-
     fn compile(raw: BTreeMap<String, ProfileFile>) -> Result<Self> {
         let generic = raw.get(GENERIC).cloned().unwrap_or_default();
         let base_patterns = compile_patterns(GENERIC, &Patterns::default(), generic.patterns.as_ref())?;
@@ -460,6 +445,13 @@ impl Registry {
                     bail!("{name}.yaml: annotate: `reply` must name its fields");
                 }
             }
+            let sessions = file.sessions.map(|s| crate::sessions::compile(&name, s)).transpose()?;
+            let own_reader = sessions.as_ref().is_some_and(|s| s.list.is_some());
+            if file.mcp.as_ref().is_some_and(|m| m.cli.is_empty()) && !own_reader {
+                bail!(
+                    "{name}.yaml: mcp: `cli` is missing: the words of its CLI that add and remove an MCP server ([mcp])"
+                );
+            }
             let (patterns, timing) = if name == GENERIC {
                 (base_patterns.clone(), base_timing)
             } else {
@@ -485,11 +477,10 @@ impl Registry {
                     color: file.color.map(|c| parse_color(&name, &c)).transpose()?,
                     patterns,
                     timing,
-                    sessions: file.sessions.map(|s| crate::sessions::compile(&name, s)).transpose()?,
+                    sessions,
                     mcp: file.mcp.map(|m| Mcp {
                         file: m.file,
                         cli: m.cli,
-                        note: m.note,
                     }),
                     settings: file.settings.map(|s| Settings {
                         file: s.file,
@@ -817,13 +808,58 @@ mod tests {
         assert!(r.profile("cursor").unwrap().mcp.is_none() && r.profile("sh").unwrap().mcp.is_none());
 
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("cursor.yaml"), "mcp:\n  file: [~/.cursor/mcp.json]\n").unwrap();
+        std::fs::write(
+            dir.path().join("cursor.yaml"),
+            "mcp:\n  file: [~/.cursor/mcp.json]\n  cli: [mcp]\n",
+        )
+        .unwrap();
         let r = Registry::load_from(dir.path()).unwrap();
         let m = r.profile("cursor").unwrap().mcp.as_ref().unwrap();
         assert_eq!(m.file(env).unwrap(), Path::new("/h/.cursor/mcp.json"));
-        std::fs::write(dir.path().join("cursor.yaml"), "mcp:\n  file: []\n").unwrap();
-        let err = format!("{:#}", Registry::load_from(dir.path()).unwrap_err());
-        assert!(err.contains("cursor.yaml") && err.contains("mcp"), "{err}");
+        for (bad, says) in [
+            ("mcp:\n  file: []\n  cli: [mcp]\n", "`file`"),
+            ("mcp:\n  file: [~/.cursor/mcp.json]\n", "`cli`"),
+        ] {
+            std::fs::write(dir.path().join("cursor.yaml"), bad).unwrap();
+            let err = format!("{:#}", Registry::load_from(dir.path()).unwrap_err());
+            assert!(err.contains("cursor.yaml") && err.contains(says), "{bad}: {err}");
+        }
+        // A user's file that moves Claude's or Codex's: their harnesses
+        // register the server their own way, with no `cli`.
+        std::fs::write(dir.path().join("cursor.yaml"), "").unwrap();
+        std::fs::write(dir.path().join("codex.yaml"), "mcp:\n  file: [/c/config.toml]\n").unwrap();
+        assert!(Registry::load_from(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn keys_only_gemini_cli_used_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let hooks = "kind: agent\nsessions:\n  hooks:\n    file: [/x/hooks.json]\n    timeout: 1s\n    events:\n      Stop: idle\n";
+        let mcp = "kind: agent\nmcp:\n  file: [/x/mcp.json]\n  cli: [mcp]\n";
+        std::fs::write(dir.path().join("x.yaml"), hooks).unwrap();
+        std::fs::write(dir.path().join("y.yaml"), mcp).unwrap();
+        Registry::load_from(dir.path()).expect("the same without them");
+        for (file, bad, key) in [
+            ("x.yaml", format!("{hooks}    unit: s\n"), "unit"),
+            ("x.yaml", format!("{hooks}    unit: ms\n"), "unit"),
+            (
+                "x.yaml",
+                format!("{hooks}    from_env: {{ session_id: X_ID, cwd: X_CWD }}\n"),
+                "from_env",
+            ),
+            (
+                "x.yaml",
+                format!("{hooks}    settings: {{ ui.useAlternateBuffer: true }}\n"),
+                "settings",
+            ),
+            ("y.yaml", format!("{mcp}  note: unverified\n"), "note"),
+        ] {
+            let was = std::fs::read_to_string(dir.path().join(file)).unwrap();
+            std::fs::write(dir.path().join(file), &bad).unwrap();
+            let err = format!("{:#}", Registry::load_from(dir.path()).unwrap_err());
+            assert!(err.contains(file) && err.contains(key), "{bad}: {err}");
+            std::fs::write(dir.path().join(file), was).unwrap();
+        }
     }
 
     #[test]

@@ -511,10 +511,7 @@ fn one(
     let name = place.name;
     let mut parts = Vec::new();
     let mut notes = Vec::new();
-    let mcp_line = |p: &Piece, word: &str| {
-        let note = p.note().map(|n| format!(" ({n})")).unwrap_or_default();
-        format!("mcp {SERVER} {word} ({}){note}", tilde(p.file(), env))
-    };
+    let mcp_line = |p: &Piece, word: &str| format!("mcp {SERVER} {word} ({})", tilde(p.file(), env));
     let mut was = None;
     if remove {
         for p in &place.parts {
@@ -725,7 +722,7 @@ mod tests {
     /// Claude and agy are the stand-ins; the others are never run.
     fn bin(p: &Profile, gone: &[&str]) -> Option<PathBuf> {
         let name = p.name.as_str();
-        if gone.contains(&name) || !["claude", "codex", "antigravity", "xagent"].contains(&name) {
+        if gone.contains(&name) || !["claude", "codex", "antigravity"].contains(&name) {
             return None;
         }
         Some(match name {
@@ -1123,67 +1120,6 @@ mod tests {
         let lines = f.try_run(&[], true, &["codex"]).unwrap();
         assert_eq!(changes(&lines), 3, "{lines:?}");
         assert!(f.codex_gone());
-    }
-
-    impl Fixture {
-        /// The test profile `xagent` among the user's own, its hooks and
-        /// MCP entry in `~/.xagent/settings.json`, written by Relay.
-        fn with_xagent(self) -> Self {
-            let detect = self.home.detect_dir();
-            std::fs::create_dir_all(&detect).unwrap();
-            std::fs::write(detect.join("xagent.yaml"), include_str!("../../fixtures/xagent.yaml")).unwrap();
-            self
-        }
-    }
-
-    #[test]
-    fn a_profile_with_no_mcp_cli_has_its_entry_written_by_relay() {
-        let f = Fixture::new().with_xagent();
-        let file = ".xagent/settings.json";
-        f.put(file, r#"{"theme": "dark", "mcpServers": {"s": {"command": "y"}}}"#);
-        let x = &f.try_check(&["xagent"], RL).unwrap()[0];
-        assert_eq!(
-            x.touches(),
-            "xagent: ~/.xagent/settings.json (hooks, mcp relay)",
-            "one file named once"
-        );
-        assert_eq!(
-            f.run(&["xagent"], false),
-            ["xagent: hooks installed · mcp relay registered (~/.xagent/settings.json) (xagent mcp format unverified)"]
-        );
-        let x = f.json(file);
-        assert_eq!(x["mcpServers"]["relay"], json!({"command": RL, "args": args("xagent")}));
-        assert_eq!(x["theme"], "dark");
-        assert_eq!(x["mcpServers"]["s"]["command"], "y");
-        assert!(x["hooks"].is_object());
-        assert_eq!(f.run(&["xagent"], false), ["nothing to change"]);
-        assert_eq!(
-            f.try_check(&["xagent"], "/new/rl").unwrap()[0].to_string(),
-            "xagent: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)"
-        );
-
-        let mut elsewhere = Fixture::new();
-        elsewhere.home = Home::at(elsewhere.dir.join("elsewhere"));
-        let elsewhere = elsewhere.with_xagent();
-        elsewhere.run(&["xagent"], false);
-        let home = elsewhere.dir.join("elsewhere").to_string_lossy().into_owned();
-        assert_eq!(
-            elsewhere.json(file)["mcpServers"]["relay"]["env"],
-            json!({"RELAY_HOME": home})
-        );
-
-        // Gone from PATH, it is still taken out.
-        let lines = f.try_run(&["xagent"], true, &["xagent"]).unwrap();
-        assert_eq!(changes(&lines), 1, "{lines:?}");
-        let x = f.json(file);
-        assert!(
-            x["mcpServers"].get("relay").is_none() && x["hooks"].as_object().is_none_or(|h| h.is_empty()),
-            "{x}"
-        );
-        assert_eq!(x["mcpServers"]["s"]["command"], "y");
-
-        f.put(file, "{ nope");
-        assert!(f.try_check(&["xagent"], RL).is_err());
     }
 
     impl Fixture {

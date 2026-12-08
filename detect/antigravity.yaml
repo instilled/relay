@@ -28,7 +28,6 @@ sessions:
     # it: Relay's are `relay`. `timeout` in seconds (default 30).
     shape: named
     timeout: 5s
-    unit: s
     # Its payload is camelCase: the conversation's id, its folder (empty
     # with no workspace: then the first workspace's), its transcript.
     fields:

@@ -175,8 +175,7 @@ async fn hook_event(home: &Home, words: &Words) {
     let Some(raw) = stdin_until(deadline) else { return };
     let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     let said = async {
-        let env = |k: &str| std::env::var(k).ok();
-        let Some(word) = Word::of(hooks, &words.event, &payload, env) else {
+        let Some(word) = Word::of(hooks, &words.event, &payload) else {
             return Ok(());
         };
         // Working, waiting on you, or gone: its waiter has nothing to wake.
@@ -355,9 +354,8 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
     Some(serde_json::json!({ "decision": decision, "reason": reason }))
 }
 
-/// What a hook's payload says of its session: its id and folder (read from
-/// the variables the agent's profile names, `env`, where the payload lacks
-/// them), the conversation's file, and the event's detail.
+/// What a hook's payload says of its session: its id and folder, the
+/// conversation's file, and the event's detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Word {
     session_id: String,
@@ -368,20 +366,16 @@ struct Word {
 
 impl Word {
     /// None without a session and a whole folder.
-    fn of(hooks: &UserHooks, event: &str, payload: &Value, env: impl Fn(&str) -> Option<String>) -> Option<Self> {
+    fn of(hooks: &UserHooks, event: &str, payload: &Value) -> Option<Self> {
         let field = |k: &str| rl_detect::sessions::at_path(payload, k).map(str::to_string);
-        let named = |var: &Option<String>| var.as_deref().and_then(&env);
         let f = &hooks.fields;
-        let session_id = session_id_of(hooks, payload)
-            .or_else(|| named(&hooks.from_env.session_id))
-            .filter(|s| !s.is_empty())?;
+        let session_id = session_id_of(hooks, payload).filter(|s| !s.is_empty())?;
         let cwd = f
             .cwd
             .iter()
             .filter_map(|k| field(k))
             .find(|c| std::path::Path::new(c).is_absolute())
-            .or_else(|| field("cwd"))
-            .or_else(|| named(&hooks.from_env.cwd))?;
+            .or_else(|| field("cwd"))?;
         let cwd = PathBuf::from(cwd);
         if !cwd.is_absolute() {
             return None;
@@ -570,10 +564,10 @@ pub fn processes(text: &str) -> HashMap<u32, (u32, String)> {
 /// up. How each one's process is named is not certain: codex's npm package
 /// starts a native binary (`…/codex/codex` or a per-platform name) under a
 /// node launcher, and an agent may relaunch itself under node with flags
-/// (`node --max-old-space-size=… …/xagent-cli/…`). So a process names the
+/// (`node --max-old-space-size=… …/myagent-cli/…`). So a process names the
 /// agent where its program, or the first argument after it that is not a
 /// flag, has a path part that is the agent's name, starts with it and a
-/// `-` or `.` (`xagent-cli`, `codex.js`). A shell is never the agent, though
+/// `-` or `.` (`myagent-cli`, `codex.js`). A shell is never the agent, though
 /// its command names `rl hook <agent>`.
 pub fn agent_among(table: &HashMap<u32, (u32, String)>, me: u32, agent: &str) -> Option<u32> {
     ancestor(table, me, |args| names(args, agent))
@@ -756,13 +750,11 @@ mod tests {
 
     #[test]
     fn a_hook_needs_its_session_and_a_whole_folder() {
-        let none = |_: &str| None;
         let codex = h("codex");
         let w = Word::of(
             &codex,
             "PermissionRequest",
             &json!({"session_id": "s1", "cwd": "/w/app", "tool_name": "shell", "hook_event_name": "PermissionRequest", "transcript_path": "/t/s1.jsonl"}),
-            none,
         )
         .unwrap();
         assert_eq!(
@@ -770,32 +762,9 @@ mod tests {
             ("s1", Some("/w/app"), Some("shell"))
         );
         assert_eq!(w.transcript_path.as_deref(), Some(Path::new("/t/s1.jsonl")));
-        assert!(Word::of(&codex, "Stop", &json!({"cwd": "/w"}), none).is_none());
-        assert!(Word::of(&codex, "Stop", &json!({"session_id": "s", "cwd": "w"}), none).is_none());
-        assert!(Word::of(&codex, "Stop", &Value::Null, none).is_none());
-        // A profile may name them in the agent's environment too.
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("xagent.yaml"),
-            include_str!("../../fixtures/xagent.yaml"),
-        )
-        .unwrap();
-        let xagent = Registry::load_from(dir.path())
-            .unwrap()
-            .user_hooks("xagent")
-            .unwrap()
-            .clone();
-        let env = |k: &str| match k {
-            "XAGENT_SESSION_ID" => Some("g1".to_string()),
-            "XAGENT_CWD" => Some("/w/g".to_string()),
-            _ => None,
-        };
-        let g = Word::of(&xagent, "AfterAgent", &Value::Null, env).unwrap();
-        assert_eq!((g.session_id.as_str(), g.cwd.to_str()), ("g1", Some("/w/g")));
-        assert!(
-            Word::of(&codex, "Stop", &Value::Null, env).is_none(),
-            "xagent's, not codex's"
-        );
+        assert!(Word::of(&codex, "Stop", &json!({"cwd": "/w"})).is_none());
+        assert!(Word::of(&codex, "Stop", &json!({"session_id": "s", "cwd": "w"})).is_none());
+        assert!(Word::of(&codex, "Stop", &Value::Null).is_none());
     }
 
     #[test]
@@ -881,9 +850,9 @@ mod tests {
                601   600 /opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex\n\
                700   601 /bin/sh -lc /Users/me/codex/bin/rl hook codex Stop\n\
                701   700 /Users/me/codex/bin/rl hook codex Stop\n\
-               800   500 node --max-old-space-size=8192 /usr/local/lib/node_modules/xagent-cli/dist/index.js\n\
-               801   800 bash -c /x/rl hook xagent AfterAgent\n\
-               802   801 /x/rl hook xagent AfterAgent\n\
+               800   500 node --max-old-space-size=8192 /usr/local/lib/node_modules/myagent-cli/dist/index.js\n\
+               801   800 bash -c /x/rl hook myagent AfterAgent\n\
+               802   801 /x/rl hook myagent AfterAgent\n\
                900   500 /usr/bin/vim notes-on-codex.md\n\
                901   900 /x/rl hook codex Stop\n",
         );
@@ -896,7 +865,7 @@ mod tests {
             Some(601),
             "the nearest, not the launcher"
         );
-        assert_eq!(agent_among(&table, 802, "xagent"), Some(800));
+        assert_eq!(agent_among(&table, 802, "myagent"), Some(800));
         assert_eq!(agent_among(&table, 901, "codex"), None, "a file named for it is not it");
         assert_eq!(agent_among(&table, 802, "codex"), None);
         assert_eq!(agent_among(&table, 12345, "codex"), None, "not in the table");

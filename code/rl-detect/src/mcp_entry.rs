@@ -7,9 +7,6 @@
 //!   --scope user` (`How::ClaudeCli`).
 //! - A harness CLI that owns its file and adds and removes entries itself
 //!   (`How::Cli`: `agy mcp add|remove`).
-//! - `mcpServers.relay = {command, args, env?}` in a JSON settings file Relay
-//!   writes itself (`How::Json`: a profile whose `mcp` names a file and no
-//!   `cli`).
 //! - `[mcp_servers.relay]` with `command`, `args`, `env_vars` and `env?` in a
 //!   TOML file (`How::Toml`: Codex's `config.toml`).
 //!
@@ -74,8 +71,6 @@ pub struct Place {
     pub harness: String,
     pub path: PathBuf,
     pub how: How,
-    /// Said beside what a run did (its profile's `mcp.note`).
-    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,8 +85,6 @@ pub enum How {
         bin: Option<PathBuf>,
         words: Vec<String>,
     },
-    /// `mcpServers.<name> = {command, args, env?}`, written here.
-    Json,
     /// `[mcp_servers.<name>]` with `command`, `args`, `env_vars`, `env?`.
     Toml,
 }
@@ -130,19 +123,6 @@ impl Place {
                     None => Some(State::Missing),
                     Some(h) if fits(&h) => None,
                     Some(h) => Some(stale(&h)),
-                }
-            }
-            How::Json => {
-                let doc = user_hooks::read(path)?.unwrap_or_default();
-                let have = match doc.get("mcpServers") {
-                    None => None,
-                    Some(Value::Object(servers)) => servers.get(SERVER),
-                    Some(_) => bail!("{}: `mcpServers` is not an object; left as it was", path.display()),
-                };
-                match have {
-                    None => Some(State::Missing),
-                    Some(h) if *h == json_entry(want, &args) => None,
-                    Some(h) => Some(stale(h)),
                 }
             }
             How::Toml => {
@@ -209,14 +189,6 @@ impl Place {
                     ),
                 }
             }
-            How::Json => {
-                let entry = json_entry(want, &args);
-                edit_json(path, |servers| {
-                    servers.insert(SERVER.into(), entry);
-                    true
-                })
-                .map(drop)
-            }
             How::Toml => edit_toml(path, |doc| {
                 let servers = match doc.entry("mcp_servers").or_insert_with(|| {
                     let mut t = Table::new();
@@ -280,7 +252,6 @@ impl Place {
                 }
                 Ok(true)
             }
-            How::Json => edit_json_existing(path, |servers| servers.remove(SERVER).is_some()),
             How::Toml => edit_toml(path, |doc| {
                 let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_mut) else {
                     return Ok(false);
@@ -293,18 +264,6 @@ impl Place {
             }),
         }
     }
-}
-
-/// What a JSON `mcpServers.relay` is to be: this `rl` with these `args`,
-/// and `env` where there is one.
-fn json_entry(want: &Want, args: &[String]) -> Value {
-    let mut entry = Map::new();
-    entry.insert("command".into(), json!(want.rl));
-    entry.insert("args".into(), json!(args));
-    if want.relay_home.is_some() {
-        entry.insert("env".into(), Value::Object(want.env()));
-    }
-    Value::Object(entry)
 }
 
 /// What a TOML `[mcp_servers.relay]` is to be, as JSON (`toml_json`).
@@ -377,43 +336,6 @@ pub fn toml_json(item: &Item) -> Value {
         Item::ArrayOfTables(a) => Value::Array(a.iter().map(|t| toml_json(&Item::Table(t.clone()))).collect()),
         Item::None => Value::Null,
     }
-}
-
-/// Changes `mcpServers` with `f` (true: it did), creating the file and the
-/// object where they are not there.
-fn edit_json(path: &Path, f: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<bool> {
-    let mut doc = user_hooks::read(path)?.unwrap_or_default();
-    let servers = match doc.entry("mcpServers").or_insert_with(|| Value::Object(Map::new())) {
-        Value::Object(m) => m,
-        _ => bail!("{}: `mcpServers` is not an object; left as it was", path.display()),
-    };
-    if !f(servers) {
-        return Ok(false);
-    }
-    user_hooks::write(path, &doc)?;
-    Ok(true)
-}
-
-/// `edit_json` for taking out: a file or key that is not there stays not
-/// there, and an `mcpServers` left empty goes.
-fn edit_json_existing(path: &Path, f: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<bool> {
-    let Some(mut doc) = user_hooks::read(path)? else {
-        return Ok(false);
-    };
-    let Some(servers) = doc.get_mut("mcpServers") else {
-        return Ok(false);
-    };
-    let Value::Object(servers) = servers else {
-        bail!("{}: `mcpServers` is not an object; left as it was", path.display());
-    };
-    if !f(servers) {
-        return Ok(false);
-    }
-    if servers.is_empty() {
-        doc.shift_remove("mcpServers");
-    }
-    user_hooks::write(path, &doc)?;
-    Ok(true)
 }
 
 /// The TOML file as it reads; empty where it is not there.
