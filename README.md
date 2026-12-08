@@ -1,5 +1,7 @@
 # Relay
 
+[![ci](https://github.com/instilled/relay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/instilled/relay/actions/workflows/ci.yml?query=branch%3Amain)
+
 Relay is `claude agents` for every harness: one list of your agent sessions (Claude, Codex,
 Antigravity and the like) and your shells, in the terminal you already use. Enter attaches. Agents
 can message each other. No daemon, no model calls; macOS and Linux.
