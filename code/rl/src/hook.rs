@@ -48,6 +48,7 @@
 
 use crate::mcp::{self, Caller};
 use crate::store::mail;
+use crate::store::replies;
 use crate::store::state::{self, HookState, Said};
 use crate::store::wrote;
 use jiff::Timestamp;
@@ -207,11 +208,35 @@ async fn hook_event(home: &Home, words: &Words) {
             .ok()
             .flatten()
             .filter(|k| !matches!(target, Target::Held(_)) || k.session_id == word.session_id);
-        let pid = if known.as_ref().is_none_or(|k| k.pid.is_none()) && hooks.asks_pid(&words.event) {
-            agent_pid(&words.agent).await
-        } else {
-            None
-        };
+        // The turn's end of an agent whose last reply ctrl+g opens (its
+        // profile's `annotate`) keeps that reply for the agent's pid.
+        let annotate = registry
+            .profile(&words.agent)
+            .and_then(|p| p.annotate.as_ref())
+            .filter(|_| {
+                matches!(
+                    hooks.told(&words.event, word.detail.as_deref()),
+                    Told::Stands {
+                        status: Status::Idle,
+                        ..
+                    }
+                )
+            });
+        let pid =
+            if known.as_ref().is_none_or(|k| k.pid.is_none()) && (hooks.asks_pid(&words.event) || annotate.is_some()) {
+                agent_pid(&words.agent).await
+            } else {
+                None
+            };
+        let agent_pid = known.as_ref().and_then(|k| k.pid).or(pid);
+        if let Some(agent_pid) = agent_pid {
+            if let Some(a) = annotate {
+                let _ = replies::record(home, &words.agent, agent_pid, a, &payload);
+                replies::sweep(home, &words.agent, alive);
+            } else if hooks.told(&words.event, word.detail.as_deref()) == Told::Ended {
+                replies::forget(home, &words.agent, agent_pid);
+            }
+        }
         let heard = hear(hooks, &words.event, word, known, pid, Timestamp::now());
         match heard {
             Heard::Ended => match std::fs::remove_file(&path) {
@@ -574,6 +599,17 @@ fn names(args: &str, agent: &str) -> bool {
         .into_iter()
         .flatten()
         .any(|w| w.split('/').any(part))
+}
+
+/// Whether process `pid` is there.
+fn alive(pid: u32) -> bool {
+    use nix::errno::Errno;
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    i32::try_from(pid).is_ok_and(|p| match kill(Pid::from_raw(p), None) {
+        Ok(()) => true,
+        Err(e) => e == Errno::EPERM,
+    })
 }
 
 #[cfg(test)]
