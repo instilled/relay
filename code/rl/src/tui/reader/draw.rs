@@ -203,7 +203,17 @@ impl App {
             from.push(Span::styled(format!(" {how} · "), theme::dim()));
         }
         if by.is_some() {
-            from.push(Span::styled("to read", Style::default().fg(theme::ROSE)));
+            // In a quiet group it never wants you: said dimly.
+            let (group, quiet) = self.read_group().unwrap_or((None, false));
+            let rose = if quiet {
+                theme::dim()
+            } else {
+                Style::default().fg(theme::ROSE)
+            };
+            from.push(Span::styled("to read", rose));
+            if let Some(g) = group {
+                from.push(Span::styled(format!(" · {g}"), theme::dim()));
+            }
             if let Some(words) = self.read_words() {
                 from.push(Span::styled(format!(" · {words}"), theme::dim()));
             }

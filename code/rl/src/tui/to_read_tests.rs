@@ -517,3 +517,197 @@ async fn what_a_worktrees_branch_committed_is_listed_first_on_branch_but_is_none
     let line = s.lines().find(|l| l.contains("spec.md")).unwrap();
     assert!(line.contains("⎇ login"), "{line}");
 }
+
+/// `reader.groups` set in the fixture's home (before the list is read).
+fn grouped(f: &Fixture, groups: &str) {
+    std::fs::write(
+        f.home.config_json(),
+        format!(r#"{{"badges": [], "reader": {{"groups": {groups}}}}}"#),
+    )
+    .unwrap();
+}
+
+const PLANS_DOCS: &str = r#"[
+    {"name": "plans", "match": ["^docs/plans/", "(^|/)PLAN\\.md$"]},
+    {"name": "docs", "match": ["^docs/", "(^|/)README\\.md$"]}
+]"#;
+
+/// The picker's title line, on a screen `w` wide.
+fn title_line(app: &App, w: u16) -> String {
+    screen(app, w, 30)
+        .into_iter()
+        .find(|l| l.contains("open · shop"))
+        .unwrap_or_else(|| panic!("no title:\n{}", screen(app, w, 30).join("\n")))
+}
+
+/// The names of the files the picker shows.
+fn picked_names(app: &App) -> Vec<String> {
+    let p = app.picker.as_ref().unwrap();
+    p.shown()
+        .into_iter()
+        .filter_map(|s| p.cand(s))
+        .map(|c| c.rel.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_to_read_is_named_with_its_group_on_the_row_and_in_the_reader() {
+    let f = fixture();
+    grouped(&f, PLANS_DOCS);
+    std::fs::create_dir_all(f.wt.join("docs/plans")).unwrap();
+    std::fs::write(f.wt.join("docs/plans/room-span.md"), "# Room\n").unwrap();
+    // Ignored first, though a group would take it.
+    std::fs::create_dir_all(f.wt.join(".claude/docs/plans")).unwrap();
+    std::fs::write(f.wt.join(".claude/docs/plans/x.md"), "# X\n").unwrap();
+    let mut app = list(&f);
+    swept(&mut app);
+    let wide = screen(&app, 160, 30).join("\n");
+    let row = wide.lines().find(|l| l.contains("fix the login")).unwrap();
+    assert!(
+        row_of(&app, "fix the login").contains("▤ 1 to read"),
+        "narrower, it counts"
+    );
+    assert!(row.contains("▤ plans · room-span.md · read me"), "{row}");
+    let files: Vec<PathBuf> = app
+        .rows
+        .iter()
+        .find(|r| r.key == WT)
+        .and_then(|r| r.docs.as_ref())
+        .map(|d| d.files.iter().map(|f| f.path.clone()).collect())
+        .unwrap();
+    assert_eq!(files, [f.wt.join("docs/plans/room-span.md")], "ignore first");
+    assert!(app.title().contains("1 needs you"), "{}", app.title());
+    click_tag(&mut app, 140, "▤ plans · room-span.md");
+    assert!(app.reader.is_some());
+    let s = screen(&app, 140, 30).join("\n");
+    assert!(s.contains("to read · plans · read me"), "{s}");
+}
+
+#[tokio::test]
+async fn the_picker_has_a_tab_per_group_tab_cycles_them_and_the_filter_stays_in_one() {
+    let f = fixture();
+    grouped(&f, PLANS_DOCS);
+    std::fs::create_dir_all(f.wt.join("docs/plans")).unwrap();
+    std::fs::write(f.wt.join("docs/plans/a.md"), "# A\n").unwrap();
+    std::fs::write(f.wt.join("PLAN.md"), "# Plan\n").unwrap();
+    std::fs::write(f.wt.join("docs/guide.md"), "# Guide\n").unwrap();
+    std::fs::write(f.wt.join("LOGIN.md"), "# Login\n").unwrap();
+    let mut app = list(&f);
+    swept(&mut app);
+    ctrl(&mut app, 'p');
+    app.pick_wait().await;
+    // plans: a.md, PLAN.md; docs: guide.md, notes.md, README.md (the
+    // first match wins: docs/plans/a.md is no doc); rest: LOGIN.md.
+    let t = title_line(&app, 120);
+    assert!(
+        t.contains("open · shop ⎇ login") && t.contains("all 6 │ plans 2 │ docs 3 │ rest 1"),
+        "{t}"
+    );
+    assert_eq!(picked_names(&app).len(), 6, "all");
+    press(&mut app, KeyCode::Tab);
+    let mut got = picked_names(&app);
+    got.sort();
+    assert_eq!(got, ["PLAN.md", "docs/plans/a.md"]);
+    press(&mut app, KeyCode::Tab);
+    let mut got = picked_names(&app);
+    got.sort();
+    assert_eq!(got, ["README.md", "docs/guide.md", "docs/notes.md"]);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(picked_names(&app), ["LOGIN.md"]);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.picker.as_ref().unwrap().tab(), None, "round to all");
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(picked_names(&app), ["LOGIN.md"], "shift+tab goes back");
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::BackTab);
+    // The filter searches the tab shown; the counts say what it leaves.
+    for c in "guide".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    assert!(picked_names(&app).is_empty(), "no plan is a guide");
+    let t = title_line(&app, 120);
+    assert!(t.contains("all 1 │ plans 0 │ docs 1 │ rest 0"), "{t}");
+    assert!(shown(&app).contains("nothing matches"), "{}", shown(&app));
+    // Remembered: the next picker opens on plans.
+    press(&mut app, KeyCode::Esc);
+    assert!(app.picker.is_none());
+    ctrl(&mut app, 'p');
+    app.pick_wait().await;
+    assert_eq!(app.picker.as_ref().unwrap().tab(), Some(0));
+    assert_eq!(picked_names(&app).len(), 2);
+    // A click on a tab shows it.
+    let s = screen(&app, 120, 30);
+    let (y, line) = s.iter().enumerate().find(|(_, l)| l.contains("open · shop")).unwrap();
+    let x = line[..line.find("docs 3").unwrap()].chars().count() as u16;
+    app.mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: x + 1,
+        row: y as u16,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(app.picker.is_some(), "a click on a tab opens nothing");
+    assert_eq!(app.picker.as_ref().unwrap().tab(), Some(1));
+    assert_eq!(app.pick_tab.as_deref(), Some("docs"));
+    // Narrow: the tabs give way before the title does.
+    let t = title_line(&app, 60);
+    assert!(t.contains("open · shop ⎇ login"), "{t}");
+    assert!(t.contains("all │ plans │ docs │ rest") && !t.contains("docs 3"), "{t}");
+    let t = title_line(&app, 50);
+    assert!(t.contains("open · shop ⎇ login") && t.contains("◂ docs ▸"), "{t}");
+    assert!(!t.contains("plans"), "{t}");
+}
+
+#[tokio::test]
+async fn without_groups_the_picker_has_no_tabs_and_the_tag_no_group() {
+    let f = fixture();
+    std::fs::write(f.wt.join("LOGIN.md"), "# Login\n").unwrap();
+    let mut app = list(&f);
+    swept(&mut app);
+    assert!(row_of(&app, "fix the login").contains("▤ LOGIN.md · read me"));
+    ctrl(&mut app, 'p');
+    app.pick_wait().await;
+    let t = title_line(&app, 120);
+    assert!(!t.contains("all") && !t.contains("rest"), "{t}");
+    assert!(!shown(&app).contains("tab for groups"));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.picker.as_ref().unwrap().tab(), None);
+    assert!(app.pick_tab.is_none());
+}
+
+#[tokio::test]
+async fn a_quiet_groups_unread_file_is_listed_but_never_wants_you() {
+    let f = fixture();
+    grouped(&f, r#"[{"name": "plans", "match": ["^docs/plans/"], "quiet": true}]"#);
+    std::fs::create_dir_all(f.wt.join("docs/plans")).unwrap();
+    std::fs::write(f.wt.join("docs/plans/q.md"), "# Q\n").unwrap();
+    let mut app = list(&f);
+    swept(&mut app);
+    // Named, dimly, with nothing else to say; not counted.
+    let row = row_of(&app, "fix the login");
+    assert!(row.contains("▤ plans · q.md · read me"), "{row}");
+    assert!(!app.title().contains("need"), "{}", app.title());
+    let r = app.rows.iter().find(|r| r.key == WT).unwrap();
+    let d = r.docs.as_ref().unwrap();
+    assert!(!d.wants() && d.unread().is_none());
+    assert_eq!(theme_of(&d.tag), crate::tui::theme::dim());
+    // `read` has nothing to open: the picker, the file in it.
+    ctrl(&mut app, ']');
+    assert!(app.reader.is_none() && app.picker.is_some());
+    app.pick_wait().await;
+    assert!(shown(&app).contains("▤ read me   q.md"), "{}", shown(&app));
+    press(&mut app, KeyCode::Esc);
+    // One in no quiet group wins the tag, and wants you.
+    std::fs::write(f.wt.join("LOGIN.md"), "# Login\n").unwrap();
+    let (sweeps, _) = app.to_sweep();
+    sweeps.refresh(crate::docs::sweep::checkout_of(&f.wt).unwrap());
+    swept(&mut app);
+    let row = row_of(&app, "fix the login");
+    assert!(row.contains("▤ rest · LOGIN.md · read me"), "{row}");
+    assert!(app.title().contains("1 needs you"), "{}", app.title());
+    ctrl(&mut app, ']');
+    assert_eq!(app.reader.as_ref().unwrap().path, f.wt.join("LOGIN.md"));
+}
+
+fn theme_of(t: &crate::docs::Tag) -> ratatui::style::Style {
+    crate::tui::theme::tag(t)
+}

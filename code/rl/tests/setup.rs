@@ -28,10 +28,23 @@ fn check_says_what_setup_would_change_and_exits_1_until_it_is_done() {
     assert_eq!(check.status.code(), Some(1), "{check:?}");
     assert_eq!(stdout(&check), "codex: hooks missing · mcp relay missing\n");
     assert!(!home.join(".codex").exists(), "check writes nothing");
+    assert!(!home.join(".relay/config.schema.json").exists() && !home.join(".relay/config.md").exists());
 
     let run = rl(home, &["setup", "--harness", "codex"]);
     assert!(run.status.success(), "{run:?}");
     assert!(stdout(&run).starts_with("codex: hooks installed · mcp relay registered"));
+    assert!(!stdout(&run).contains("skill"), "{run:?}");
+    assert!(
+        !home.join(".agents").exists() && !home.join(".codex/skills").exists(),
+        "no skill"
+    );
+    let guide = std::fs::read_to_string(home.join(".relay/config.md")).unwrap();
+    assert!(
+        guide.starts_with("# Relay config\n") && guide.contains("## Keys"),
+        "{guide}"
+    );
+    let schema = std::fs::read_to_string(home.join(".relay/config.schema.json")).unwrap();
+    assert!(schema.contains("\"additionalProperties\": false"), "{schema}");
 
     let check = rl(home, &["setup", "--check", "--harness", "codex"]);
     assert_eq!(check.status.code(), Some(0), "{check:?}");

@@ -11,7 +11,7 @@
 //! first (`docs`). Found off the list's thread, so a big repository never holds a
 //! key up.
 
-use crate::docs::Ignore;
+use crate::docs::{Groups, Ignore};
 use crate::md::width;
 use crate::rows::Names;
 use crate::tui::app::App;
@@ -61,6 +61,10 @@ pub struct Cand {
     /// The other copies of the same path in the project's worktrees whose
     /// text differs from this one's (and from each other's).
     pub copies: Vec<Cand>,
+    /// Its group in `reader.groups` (`docs::Groups::of`; `rest` where there
+    /// are none), and whether that group is quiet: set once found (`place`).
+    pub tab: usize,
+    pub quiet: bool,
 }
 
 /// Where a file stands in the picker: in the session's own checkout (0),
@@ -73,13 +77,14 @@ pub fn group(c: &Cand) -> u8 {
 }
 
 /// Where a file ranks in the picker for a session: those it wrote you have
-/// not read (0); then the rest of its own checkout's that something says
+/// not read (0; in a quiet group, 1); then the rest of its own checkout's that something says
 /// of, what it wrote, what `git status` says changed or is new, and what
 /// its branch added or changed (1); its checkout's other files (2); and the
 /// other worktrees' (3). Newest first within each.
 pub fn rank(c: &Cand) -> u8 {
     match (c.wrote, group(c)) {
-        (Some(true), _) => 0,
+        // Unread in a quiet group (`reader.groups`): wrote, never wanting.
+        (Some(true), _) if !c.quiet => 0,
         (_, 1) => 3,
         (Some(false), _) => 1,
         _ if c.mark.is_some() || c.on_branch => 1,
@@ -148,6 +153,8 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
                 branch: None,
                 on_branch: false,
                 copies: Vec::new(),
+                tab: 0,
+                quiet: false,
             }
         })
         .collect();
@@ -196,6 +203,8 @@ fn mark_branch(cands: &mut Vec<Cand>, dir: &Path, ignore: &Ignore) {
                     branch: None,
                     on_branch: true,
                     copies: Vec::new(),
+                    tab: 0,
+                    quiet: false,
                 });
             }
         }
@@ -337,6 +346,8 @@ pub fn elsewhere(dir: &Path, ignore: &Ignore) -> Vec<Cand> {
                 wrote: None,
                 branch: Some(branch.clone()),
                 copies: Vec::new(),
+                tab: 0,
+                quiet: false,
             });
         }
     }
@@ -426,6 +437,8 @@ pub fn put_first(cands: &mut Vec<Cand>, first: &[(PathBuf, bool)], dir: &Path) {
                 branch: None,
                 on_branch: false,
                 copies: Vec::new(),
+                tab: 0,
+                quiet: false,
             },
         };
         c.wrote = Some(*unread);
@@ -609,21 +622,108 @@ pub struct Picker {
     /// Where its rows were drawn, for the mouse: their area, and which of
     /// the shown files each row is (none for a group's heading).
     pub hit: RefCell<(Rect, Vec<Option<usize>>)>,
+    /// `reader.groups`: the tabs, where there are groups to show.
+    pub groups: Groups,
+    /// The tab chosen: a group, or none for `all`. One with no file in it
+    /// is passed over for `all` (`tab`).
+    pub tab: Option<usize>,
+    /// Where the tabs were drawn on the title's line, for the mouse: its
+    /// row, and each tab's columns.
+    pub tab_hit: RefCell<(u16, Vec<TabAt<u16>>)>,
+}
+
+/// Each file of `cands` (found under `dir`), and its copies, put in its
+/// group of `groups` by its path under its checkout's root.
+pub fn place(cands: &mut [Cand], groups: &Groups, dir: &Path) {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let root = crate::git::toplevel(&dir).map(|r| std::fs::canonicalize(&r).unwrap_or(r));
+    fn one(c: &mut Cand, groups: &Groups, root: Option<&Path>) {
+        let rel = root
+            .and_then(|r| c.full.strip_prefix(r).ok())
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|| c.rel.clone());
+        c.tab = groups.of(&rel);
+        c.quiet = groups.quiet(c.tab);
+        for k in &mut c.copies {
+            one(k, groups, root);
+        }
+    }
+    for c in cands {
+        one(c, groups, root.as_deref());
+    }
 }
 
 impl Picker {
-    /// The files the filter leaves, by their place in `cands`, each
-    /// followed by its copies where it is open (the copy's place in
-    /// `copies`).
-    pub fn shown(&self) -> Vec<(usize, Option<usize>)> {
+    /// Whether the file `c` is one the filter leaves.
+    fn kept(&self, c: &Cand) -> bool {
         let q = self.line.text().trim();
         let on_branch = |c: &Cand| c.branch.as_deref().is_some_and(|b| matches(b, q));
+        matches(&c.rel, q) || on_branch(c) || c.copies.iter().any(on_branch)
+    }
+
+    /// How many files each group holds (`rest` the last): all of them
+    /// where `filtered` is false, else those the filter leaves.
+    pub fn counts(&self, filtered: bool) -> Vec<usize> {
+        let mut n = vec![0; self.groups.len()];
+        for c in self.cands.as_deref().unwrap_or_default() {
+            if (!filtered || self.kept(c))
+                && let Some(x) = n.get_mut(c.tab)
+            {
+                *x += 1;
+            }
+        }
+        n
+    }
+
+    /// The tabs to show, `all` (none) first, then each group with a file
+    /// in it; none where there are no groups to show.
+    pub fn tabs(&self) -> Vec<Option<usize>> {
+        if !self.groups.any() {
+            return Vec::new();
+        }
+        let n = self.counts(false);
+        std::iter::once(None)
+            .chain((0..n.len()).filter(|&g| n[g] > 0).map(Some))
+            .collect()
+    }
+
+    /// The tab shown: the one chosen, else `all` where it has no file.
+    pub fn tab(&self) -> Option<usize> {
+        self.tab.filter(|t| self.tabs().contains(&Some(*t)))
+    }
+
+    /// `tab` (`by` 1) or `shift+tab` (-1): the next tab, round.
+    pub fn cycle(&mut self, by: isize) {
+        let tabs = self.tabs();
+        if tabs.is_empty() {
+            return;
+        }
+        let now = tabs.iter().position(|t| *t == self.tab()).unwrap_or(0);
+        let next = (now as isize + by).rem_euclid(tabs.len() as isize) as usize;
+        self.choose(tabs[next]);
+    }
+
+    /// `t` the tab shown, the cursor at its top.
+    pub fn choose(&mut self, t: Option<usize>) {
+        self.tab = t;
+        self.at = 0;
+        self.top.set(0);
+    }
+
+    /// The name of the tab chosen, to remember.
+    pub fn tab_name(&self) -> Option<String> {
+        self.tab.map(|t| self.groups.name(t).to_string())
+    }
+
+    /// The files the filter leaves in the tab shown, by their place in
+    /// `cands`, each followed by its copies where it is open (the copy's
+    /// place in `copies`).
+    pub fn shown(&self) -> Vec<(usize, Option<usize>)> {
+        let q = self.line.text().trim();
         let cands = self.cands.as_deref().unwrap_or_default();
+        let tab = self.tab();
         let mut kept: Vec<usize> = (0..cands.len())
-            .filter(|&i| {
-                let c = &cands[i];
-                matches(&c.rel, q) || on_branch(c) || c.copies.iter().any(on_branch)
-            })
+            .filter(|&i| tab.is_none_or(|t| cands[i].tab == t) && self.kept(&cands[i]))
             .collect();
         // Within a group, a match in the file's name before one only in
         // its folder (or branch).
@@ -711,6 +811,11 @@ impl App {
         self.peek = None;
         self.help = false;
         let mixed = target.is_none();
+        let groups = self.ignore.groups.clone();
+        let tab = self
+            .pick_tab
+            .as_deref()
+            .and_then(|n| (0..groups.len()).find(|&g| groups.name(g) == n));
         self.picker = Some(Picker {
             folder: folder.clone(),
             name,
@@ -724,6 +829,9 @@ impl App {
             first,
             top: Cell::new(0),
             hit: RefCell::default(),
+            groups,
+            tab,
+            tab_hit: RefCell::default(),
         });
         let ignore = self.ignore.clone();
         self.picks.spawn_blocking(move || {
@@ -737,6 +845,7 @@ impl App {
         if let Some(p) = self.picker.as_mut().filter(|p| p.folder == folder) {
             let mut cands = cands;
             put_first(&mut cands, &p.first, &folder);
+            place(&mut cands, &p.groups, &folder);
             if !p.mixed {
                 rank_order(&mut cands);
             }
@@ -766,7 +875,8 @@ impl App {
     }
 
     /// A key while the picker is open: typing filters, the arrows (and
-    /// `ctrl+j`/`ctrl+k`) move, `enter` opens, `esc` goes back.
+    /// `ctrl+j`/`ctrl+k`) move, `tab`/`shift+tab` switch the group's tab,
+    /// `enter` opens, `esc` goes back.
     pub(in crate::tui) fn picker_key(&mut self, k: KeyEvent) {
         let back = self.config.keys.back;
         let Some(p) = self.picker.as_mut() else { return };
@@ -787,6 +897,10 @@ impl App {
             KeyCode::Char('k') if ctrl => p.step(-1),
             KeyCode::PageDown => p.step(10),
             KeyCode::PageUp => p.step(-10),
+            KeyCode::Tab | KeyCode::BackTab if !p.tabs().is_empty() => {
+                p.cycle(if k.code == KeyCode::Tab { 1 } else { -1 });
+                self.pick_tab = p.tab_name();
+            }
             _ => {
                 if p.line.key(&k) == line::Act::Typing {
                     p.at = 0;
@@ -795,10 +909,21 @@ impl App {
         }
     }
 
-    /// The wheel moves the picker's cursor; a click opens the file clicked.
+    /// The wheel moves the picker's cursor; a click opens the file clicked,
+    /// or shows the tab clicked.
     pub(in crate::tui) fn picker_mouse(&mut self, m: MouseEvent) {
         let Some(p) = self.picker.as_mut() else { return };
         let (area, rows) = p.hit.borrow().clone();
+        if m.kind == MouseEventKind::Down(MouseButton::Left) {
+            let (y, tabs) = p.tab_hit.borrow().clone();
+            if m.row == y
+                && let Some(&(_, _, t)) = tabs.iter().find(|(a, b, _)| m.column >= *a && m.column < *b)
+            {
+                p.choose(t);
+                self.pick_tab = p.tab_name();
+                return;
+            }
+        }
         match m.kind {
             MouseEventKind::ScrollDown => p.step(1),
             MouseEventKind::ScrollUp => p.step(-1),
@@ -848,6 +973,9 @@ impl App {
         filter.extend(theme::with_caret(p.line.text(), p.line.cursor(), Default::default()));
         if p.line.is_empty() {
             filter.push(Span::styled(" type to filter", theme::dim()));
+            if !p.tabs().is_empty() {
+                filter.push(Span::styled(" · tab for groups", theme::dim()));
+            }
         }
         lines.push(Line::from(filter));
         let shown = p.shown();
@@ -893,6 +1021,7 @@ impl App {
                         break;
                     }
                     let mark = match (cand.wrote, cand.mark) {
+                        (Some(true), _) if cand.quiet => Span::styled(" ▤ read me   ", theme::dim()),
                         (Some(true), _) => Span::styled(" ▤ read me   ", Style::default().fg(theme::ROSE)),
                         (Some(false), _) => Span::styled(" ▤ wrote     ", theme::accent()),
                         (_, Some(Mark::Changed)) => Span::styled(" ● changed   ", theme::needs()),
@@ -973,19 +1102,104 @@ impl App {
             },
             hits,
         );
+        let head = match &p.branch {
+            Some(b) => format!(" open · {} ⎇ {b} ", p.name),
+            None => format!(" open · {} ", p.name),
+        };
+        // The tabs after it, in what the title's line has left.
+        let room = (w as usize).saturating_sub(2 + width(&head));
+        let (tabs, at) = tab_spans(&title_tabs(p), room);
+        let x0 = boxed.x + 1 + width(&head) as u16;
+        *p.tab_hit.borrow_mut() = (
+            boxed.y,
+            at.into_iter()
+                .map(|(a, b, t)| (x0 + a as u16, x0 + b as u16, t))
+                .collect(),
+        );
+        let mut title = vec![Span::styled(head, theme::dim())];
+        title.extend(tabs);
         f.render_widget(Clear, boxed);
         f.render_widget(
-            Paragraph::new(lines).block(
-                Block::bordered()
-                    .title(match &p.branch {
-                        Some(b) => format!(" open · {} ⎇ {b} ", p.name),
-                        None => format!(" open · {} ", p.name),
-                    })
-                    .border_style(theme::dim()),
-            ),
+            Paragraph::new(lines).block(Block::bordered().title(Line::from(title)).border_style(theme::dim())),
             boxed,
         );
     }
+}
+
+/// A tab for the title: its group (none: `all`), its name, how many files
+/// the filter leaves in it, and whether it is the one shown.
+pub type TitleTab = (Option<usize>, String, usize, bool);
+
+/// Where a tab was drawn: its first column, the one past its last, and its
+/// group (none: `all`).
+pub type TabAt<T> = (T, T, Option<usize>);
+
+/// The picker's tabs for its title; none where there are no groups.
+pub fn title_tabs(p: &Picker) -> Vec<TitleTab> {
+    let n = p.counts(true);
+    let shown = p.tab();
+    p.tabs()
+        .into_iter()
+        .map(|t| {
+            let (name, count) = match t {
+                None => (crate::config::ALL.to_string(), n.iter().sum()),
+                Some(g) => (p.groups.name(g).to_string(), n[g]),
+            };
+            (t, name, count, t == shown)
+        })
+        .collect()
+}
+
+/// `tabs` drawn in `room` columns, `all 9 │ plans 3 │ rest 6`, the one
+/// shown lit; where that does not fit, without their counts, then only the
+/// one shown (`◂ plans ▸`), cut as need be; nothing in less than 4. And
+/// each tab's columns from the start, for the mouse.
+pub fn tab_spans(tabs: &[TitleTab], room: usize) -> (Vec<Span<'static>>, Vec<TabAt<usize>>) {
+    const SEP: &str = " │ ";
+    if tabs.is_empty() || room < 4 {
+        return (Vec::new(), Vec::new());
+    }
+    let full = |counts: bool| -> Vec<(String, Option<usize>, bool)> {
+        tabs.iter()
+            .map(|(t, name, n, on)| {
+                let label = if counts { format!("{name} {n}") } else { name.clone() };
+                (label, *t, *on)
+            })
+            .collect()
+    };
+    let wide = |ls: &[(String, Option<usize>, bool)]| {
+        ls.iter().map(|(l, _, _)| width(l)).sum::<usize>() + width(SEP) * ls.len().saturating_sub(1) + 2
+    };
+    let mut labels = full(true);
+    if wide(&labels) > room {
+        labels = full(false);
+    }
+    if wide(&labels) > room {
+        labels.retain(|(_, _, on)| *on);
+        if let Some(l) = labels.first_mut() {
+            l.0 = fit_left(&format!("◂ {} ▸", l.0), room - 2);
+        }
+    }
+    let mut spans = vec![Span::raw(" ")];
+    let mut at = Vec::new();
+    let mut x = 1;
+    for (k, (label, t, on)) in labels.into_iter().enumerate() {
+        if k > 0 {
+            spans.push(Span::styled(SEP, theme::dim()));
+            x += width(SEP);
+        }
+        let w = width(&label);
+        at.push((x, x + w, t));
+        x += w;
+        let style = if on {
+            theme::accent().add_modifier(ratatui::style::Modifier::BOLD)
+        } else {
+            theme::dim()
+        };
+        spans.push(Span::styled(label, style));
+    }
+    spans.push(Span::raw(" "));
+    (spans, at)
 }
 
 #[cfg(test)]
@@ -1079,6 +1293,8 @@ mod tests {
             branch: None,
             on_branch: false,
             copies: Vec::new(),
+            tab: 0,
+            quiet: false,
         };
         let mut cands = vec![c("a.md"), c("docs/PLAN.md"), c("notes.md")];
         let first = vec![
@@ -1212,6 +1428,9 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             first: Vec::new(),
             top: Cell::new(0),
             hit: RefCell::default(),
+            groups: Groups::default(),
+            tab: None,
+            tab_hit: RefCell::default(),
         };
         p.unfold(true);
         assert_eq!(p.shown(), [(0, None), (1, None), (1, Some(0)), (2, None)]);
@@ -1253,6 +1472,8 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             branch: None,
             on_branch: false,
             copies: Vec::new(),
+            tab: 0,
+            quiet: false,
         };
         let mut p = Picker {
             folder: "/r".into(),
@@ -1267,6 +1488,9 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             first: Vec::new(),
             top: Cell::new(0),
             hit: RefCell::default(),
+            groups: Groups::default(),
+            tab: None,
+            tab_hit: RefCell::default(),
         };
         assert_eq!(p.shown(), [(0, None), (1, None)], "no filter: as found");
         for ch in "plan".chars() {

@@ -48,13 +48,15 @@ pub fn needs() -> Style {
 }
 
 /// A row's tag for the markdown it wrote: rose while a file waits for you
-/// to read it, amber while notes on one wait to be sent, else quiet.
+/// to read it, amber while notes on one wait to be sent, else quiet (and
+/// always, for a file in a quiet group).
 pub fn tag(t: &crate::docs::Tag) -> Style {
     use crate::docs::{ReadState, Tag};
     match t {
         _ if t.wants() => Style::default().fg(ROSE).add_modifier(Modifier::BOLD),
         Tag::One {
             state: ReadState::Unsent(_),
+            quiet: false,
             ..
         } => Style::default().fg(NEEDS),
         _ => dim(),

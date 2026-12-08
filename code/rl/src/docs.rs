@@ -20,6 +20,9 @@
 //! session asked you to read always is. One to read wants you, as a session
 //! waiting on you does, until you have opened it in the reader as it stands
 //! (`read.json`), and again once it changed since.
+//!
+//! With `reader.groups`, each falls in the first group whose regex matches
+//! that path (else `rest`), named in its tag; a quiet group's never want you.
 
 use crate::sources::Row;
 use crate::store::notes::{self, Note, State};
@@ -44,12 +47,104 @@ const RECENT: SignedDuration = SignedDuration::from_mins(15);
 /// How many of a file's first lines a peek shows.
 const HEAD: usize = 40;
 
-/// The regexes that make a file one not to read, and the ones that are none.
+/// The reader's rules over a path under its checkout's root: the regexes
+/// that make a file one not to read (`reader.ignore`), the groups the rest
+/// fall in (`reader.groups`), and the regexes that are none.
 #[derive(Debug, Clone)]
 pub struct Ignore {
     res: Vec<Regex>,
+    pub groups: Groups,
     /// What did not compile, and why: said in the footer and by `rl doctor`.
     pub bad: Vec<String>,
+}
+
+/// One of `reader.groups`, its regexes compiled.
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub name: String,
+    res: Vec<Regex>,
+    pub quiet: bool,
+}
+
+/// `reader.groups`: the groups in order, then the implicit `rest` (what
+/// none matches). With none given (`rest` alone at most), there are no
+/// groups to show: one list, no tabs, no group named.
+#[derive(Debug, Clone, Default)]
+pub struct Groups {
+    list: Vec<Group>,
+    /// Whether `rest` is quiet (`{"name": "rest", "quiet": true}`).
+    rest_quiet: bool,
+}
+
+impl Groups {
+    /// `given`, those of its regexes that are none said in `bad`.
+    pub fn new(given: &[crate::config::GroupPrefs], bad: &mut Vec<String>) -> Groups {
+        let mut g = Groups::default();
+        for p in given {
+            if p.name == crate::config::REST {
+                g.rest_quiet = p.quiet;
+                continue;
+            }
+            let mut res = Vec::new();
+            for m in &p.matches {
+                match Regex::new(m) {
+                    Ok(r) => res.push(r),
+                    Err(e) => bad.push(format!(
+                        "reader.groups {:?} match {m:?} is not a regex ({}), skipped",
+                        p.name,
+                        e.to_string().lines().last().unwrap_or("").trim()
+                    )),
+                }
+            }
+            g.list.push(Group {
+                name: p.name.clone(),
+                res,
+                quiet: p.quiet,
+            });
+        }
+        g
+    }
+
+    /// Whether there are groups to show: one given besides `rest`.
+    pub fn any(&self) -> bool {
+        !self.list.is_empty()
+    }
+
+    /// How many there are, `rest` the last.
+    pub fn len(&self) -> usize {
+        self.list.len() + 1
+    }
+
+    /// Never: `rest` is always one.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// The group of the file at `rel` (under its checkout's root): the
+    /// first whose regex matches, else `rest` (`len() - 1`).
+    pub fn of(&self, rel: &str) -> usize {
+        self.list
+            .iter()
+            .position(|g| g.res.iter().any(|r| r.is_match(rel)))
+            .unwrap_or(self.list.len())
+    }
+
+    /// The name of group `i`.
+    pub fn name(&self, i: usize) -> &str {
+        self.list.get(i).map_or(crate::config::REST, |g| g.name.as_str())
+    }
+
+    /// Whether group `i`'s files never want you.
+    pub fn quiet(&self, i: usize) -> bool {
+        self.list.get(i).map_or(self.rest_quiet, |g| g.quiet)
+    }
+
+    /// The name a file at `rel` is shown under (none where there are no
+    /// groups to show), and whether it is quiet.
+    pub fn place(&self, rel: &str) -> (Option<String>, bool) {
+        let i = self.of(rel);
+        (self.any().then(|| self.name(i).to_string()), self.quiet(i))
+    }
 }
 
 impl Default for Ignore {
@@ -76,7 +171,19 @@ impl Ignore {
                 )),
             }
         }
-        Ignore { res, bad }
+        Ignore {
+            res,
+            groups: Groups::default(),
+            bad,
+        }
+    }
+
+    /// The rules `reader` (`config.json`'s) sets: its `ignore` and its
+    /// `groups`.
+    pub fn of(reader: &crate::config::ReaderPrefs) -> Ignore {
+        let mut i = Ignore::new(reader.ignore.as_deref());
+        i.groups = Groups::new(&reader.groups, &mut i.bad);
+        i
     }
 
     /// Whether the file at `rel` (under its checkout's root) is not to read.
@@ -172,17 +279,30 @@ pub fn state_of(home: &Home, path: &Path, reads: &Reads) -> ReadState {
 /// newest, quiet), or how many are unread where several are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tag {
-    One { name: String, state: ReadState },
+    One {
+        name: String,
+        state: ReadState,
+        /// Its group's name, where `reader.groups` has groups to show.
+        group: Option<String>,
+        /// Its group is quiet: it never wants you, and is said dimly.
+        quiet: bool,
+    },
     Several(usize),
 }
 
 impl Tag {
     pub fn words(&self) -> String {
         match self {
-            Tag::One { name, state } => match state.words() {
-                Some(w) => format!("▤ {name} · {w}"),
-                None => format!("▤ {name}"),
-            },
+            Tag::One { name, state, group, .. } => {
+                let name = match group {
+                    Some(g) => format!("{g} · {name}"),
+                    None => name.clone(),
+                };
+                match state.words() {
+                    Some(w) => format!("▤ {name} · {w}"),
+                    None => format!("▤ {name}"),
+                }
+            }
             Tag::Several(n) => format!("▤ {n} to read"),
         }
     }
@@ -192,7 +312,7 @@ impl Tag {
     pub fn words_in(&self, room: usize) -> String {
         let w = self.words();
         match self {
-            Tag::One { state, .. } if state.unread() && w.chars().count() > room => "▤ 1 to read".into(),
+            Tag::One { .. } if self.wants() && w.chars().count() > room => "▤ 1 to read".into(),
             _ => w,
         }
     }
@@ -200,7 +320,7 @@ impl Tag {
     /// Whether it wants you, as a session waiting on you does.
     pub fn wants(&self) -> bool {
         match self {
-            Tag::One { state, .. } => state.unread(),
+            Tag::One { state, quiet, .. } => state.unread() && !quiet,
             Tag::Several(_) => true,
         }
     }
@@ -213,12 +333,23 @@ pub struct DocFile {
     pub path: PathBuf,
     pub state: ReadState,
     pub at: Timestamp,
+    /// Its group's name, where `reader.groups` has groups to show.
+    pub group: Option<String>,
+    /// Its group is quiet: unread, it still does not want you.
+    pub quiet: bool,
+}
+
+impl DocFile {
+    /// Whether it wants you: unread, and in no quiet group.
+    pub fn wants(&self) -> bool {
+        self.state.unread() && !self.quiet
+    }
 }
 
 /// The files a row's session wrote, and what its tag says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Docs {
-    /// The unread first, then the rest; each newest first.
+    /// Those that want you first, then the rest; each newest first.
     pub files: Vec<DocFile>,
     pub tag: Tag,
     /// What the tag opens: the file it names (several unread: the newest of
@@ -232,7 +363,7 @@ impl Docs {
     /// `files` (in any order) as a row's: in order, tagged; none where there
     /// are none.
     pub fn of(mut files: Vec<DocFile>) -> Option<Docs> {
-        files.sort_by(|a, b| b.state.unread().cmp(&a.state.unread()).then(b.at.cmp(&a.at)));
+        files.sort_by(|a, b| b.wants().cmp(&a.wants()).then(b.at.cmp(&a.at)));
         let (tag, open) = tag_of(&files)?;
         let head = head_of(&tag, &open);
         Some(Docs { files, tag, open, head })
@@ -242,12 +373,9 @@ impl Docs {
         self.tag.wants()
     }
 
-    /// The newest unread file, if one is.
+    /// The newest unread file that wants you (in no quiet group), if one is.
     pub fn unread(&self) -> Option<&Path> {
-        self.files
-            .first()
-            .filter(|f| f.state.unread())
-            .map(|f| f.path.as_path())
+        self.files.first().filter(|f| f.wants()).map(|f| f.path.as_path())
     }
 
     /// Whether the tag opens the picker rather than one file: several unread.
@@ -276,18 +404,27 @@ fn name_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The tag of `files` (in order: `Docs::files`), and what it opens.
+/// The tag of `files` (in order: `Docs::files`), and what it opens: one
+/// in a quiet group only where none in another has something to say.
 fn tag_of(files: &[DocFile]) -> Option<(Tag, PathBuf)> {
-    let unread = files.iter().filter(|f| f.state.unread()).count();
+    let unread = files.iter().filter(|f| f.wants()).count();
     let first = files.first()?;
     if unread > 1 {
         return Some((Tag::Several(unread), first.path.clone()));
     }
-    let f = files.iter().find(|f| f.state != ReadState::Quiet).unwrap_or(first);
+    let says = |f: &&DocFile| f.state != ReadState::Quiet;
+    let f = files
+        .iter()
+        .filter(|f| !f.quiet)
+        .find(says)
+        .or_else(|| files.iter().find(says))
+        .unwrap_or(first);
     Some((
         Tag::One {
             name: name_of(&f.path),
             state: f.state,
+            group: f.group.clone(),
+            quiet: f.quiet,
         },
         f.path.clone(),
     ))
@@ -449,10 +586,13 @@ fn docs_of(
             if !w.shown && ignore.is_ignored(&rel) {
                 return None;
             }
+            let (group, quiet) = ignore.groups.place(&rel);
             Some(DocFile {
                 state: state_of(home, &path, reads),
                 path,
                 at: w.at,
+                group,
+                quiet,
             })
         })
         .collect();
@@ -506,6 +646,101 @@ mod tests {
         assert!(!Ignore::new(Some(&[])).is_ignored(".claude/x.md"), "none at all");
     }
 
+    fn group(name: &str, matches: &[&str], quiet: bool) -> crate::config::GroupPrefs {
+        crate::config::GroupPrefs {
+            name: name.into(),
+            matches: matches.iter().map(|m| m.to_string()).collect(),
+            quiet,
+        }
+    }
+
+    #[test]
+    fn a_file_is_the_first_matching_groups_else_rests_and_a_bad_regex_is_said() {
+        let reader = crate::config::ReaderPrefs {
+            ignore: None,
+            groups: vec![
+                group("plans", &["^docs/superpowers/", r"(^|/)PLAN\.md$"], false),
+                group("docs", &["^docs/", "("], true),
+            ],
+        };
+        let i = Ignore::of(&reader);
+        let g = &i.groups;
+        assert!(g.any());
+        assert_eq!(g.len(), 3);
+        for (rel, want) in [
+            ("docs/superpowers/plans/x.md", "plans"),
+            ("code/PLAN.md", "plans"),
+            ("docs/guide.md", "docs"),
+            ("docs/PLAN.md", "plans"),
+            ("README.md", "rest"),
+            ("notes/docs/x.md", "rest"),
+        ] {
+            assert_eq!(g.name(g.of(rel)), want, "{rel}");
+        }
+        assert_eq!(g.place("docs/guide.md"), (Some("docs".into()), true));
+        assert_eq!(g.place("README.md"), (Some("rest".into()), false));
+        // The ignore list stands as it was: its defaults, applied first.
+        assert!(i.is_ignored(".claude/docs/x.md"));
+        assert_eq!(i.bad.len(), 1);
+        let n = i.notice().unwrap();
+        assert!(
+            n.contains("reader.groups") && n.contains("\"docs\"") && n.contains("\"(\""),
+            "{n}"
+        );
+
+        // None, or `rest` alone: no groups to show, nothing named; `rest`
+        // quiet all the same.
+        let none = Ignore::of(&Default::default()).groups;
+        assert!(!none.any());
+        assert_eq!(none.place("docs/x.md"), (None, false));
+        let rest = Groups::new(&[group("rest", &[], true)], &mut Vec::new());
+        assert!(!rest.any());
+        assert_eq!(rest.place("docs/x.md"), (None, true));
+    }
+
+    #[test]
+    fn a_quiet_groups_unread_file_never_wants_you_and_names_the_tag_only_where_nothing_else_says() {
+        use ReadState::*;
+        let file = |p: &str, state: ReadState, at: i64, quiet: bool| DocFile {
+            path: p.into(),
+            state,
+            at: ts(at),
+            group: Some(if quiet { "plans" } else { "rest" }.into()),
+            quiet,
+        };
+        let d = Docs::of(vec![file("/w/q.md", ReadMe, 9, true), file("/w/r.md", Quiet, 1, false)]).unwrap();
+        assert!(!d.wants() && d.unread().is_none() && !d.opens_picker());
+        assert_eq!(
+            d.tag,
+            Tag::One {
+                name: "q.md".into(),
+                state: ReadMe,
+                group: Some("plans".into()),
+                quiet: true
+            }
+        );
+        assert_eq!(d.tag.words(), "▤ plans · q.md · read me");
+        assert_eq!(d.tag.words_in(5), "▤ plans · q.md · read me", "cut, not counted");
+        assert!(d.head.is_empty());
+        // One elsewhere with something to say wins it, though older.
+        let d = Docs::of(vec![
+            file("/w/q.md", ReadMe, 9, true),
+            file("/w/q2.md", Updated, 8, true),
+            file("/w/s.md", Sent, 1, false),
+        ])
+        .unwrap();
+        assert!(!d.wants());
+        assert_eq!(d.tag.words(), "▤ rest · s.md · ✓ sent");
+        let d = Docs::of(vec![
+            file("/w/q.md", ReadMe, 9, true),
+            file("/w/a.md", ReadMe, 2, false),
+            file("/w/b.md", ReadMe, 1, false),
+        ])
+        .unwrap();
+        assert_eq!(d.tag, Tag::Several(2), "the quiet one not counted");
+        assert_eq!(d.unread(), Some(Path::new("/w/a.md")));
+    }
+
     fn note(state: State, sent: Option<i64>) -> Note {
         let mut n = Note::draft(
             "n1".into(),
@@ -549,6 +784,8 @@ mod tests {
         Tag::One {
             name: name.into(),
             state,
+            group: None,
+            quiet: false,
         }
     }
 
@@ -581,6 +818,8 @@ mod tests {
             path: p.into(),
             state,
             at: ts(at),
+            group: None,
+            quiet: false,
         };
         let mut d = Docs::of(vec![
             file("/w/old.md", Quiet, 1),
