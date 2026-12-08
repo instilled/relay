@@ -530,7 +530,7 @@ fn wizard_annotate_step_after_changes() {
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Annotate, "after the changes, before they are made");
     assert!(wz.annotate, "the cursor on yes");
-    assert_eq!(f.check().len(), 4, "nothing made yet");
+    assert_eq!(f.check().len(), 3, "nothing made yet");
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);

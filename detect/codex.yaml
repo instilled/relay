@@ -30,7 +30,6 @@ sessions:
     # "timeout" (seconds), "async"}]}]}}. Codex waits this long; `rl hook` is
     # done well before.
     timeout: 3s
-    unit: s
     # Codex runs it in its background, so it can never hold a turn up; never
     # the end's, which codex might not wait for as it exits (uncertain). So
     # hooks arrive out of order, several at once.

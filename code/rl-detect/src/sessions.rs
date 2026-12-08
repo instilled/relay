@@ -11,7 +11,6 @@
 //!   hooks:
 //!     file: ["$CODEX_HOME/hooks.json", "~/.codex/hooks.json"]
 //!     timeout: 3s
-//!     unit: s
 //!     async: true
 //!     after_install: "codex asks you to trust it once: open codex, /hooks"
 //!     events:
@@ -138,14 +137,11 @@ struct RenameFile {
 struct HooksFile {
     file: Option<Vec<String>>,
     timeout: Option<String>,
-    unit: Option<String>,
     #[serde(rename = "async")]
     background: Option<bool>,
     marker: Option<String>,
     after_install: Option<String>,
-    from_env: Option<FromEnv>,
     events: Option<Map<String, Value>>,
-    settings: Option<Map<String, Value>>,
     shape: Option<String>,
     fields: Option<Fields>,
     mail: Option<String>,
@@ -180,15 +176,6 @@ struct ListFile {
     reader: String,
 }
 
-/// Variables the agent sets for its hooks, read where the payload lacks
-/// the session's id or folder.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FromEnv {
-    pub session_id: Option<String>,
-    pub cwd: Option<String>,
-}
-
 impl SessionsFile {
     pub(crate) fn merge(&mut self, over: SessionsFile) {
         if let Some(h) = over.hooks {
@@ -199,13 +186,10 @@ impl SessionsFile {
             take!(
                 file,
                 timeout,
-                unit,
                 background,
                 marker,
                 after_install,
-                from_env,
                 events,
-                settings,
                 shape,
                 fields,
                 mail,
@@ -303,13 +287,6 @@ pub struct List {
     pub reader: String,
 }
 
-/// The unit the hooks file writes a timeout in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unit {
-    Seconds,
-    Millis,
-}
-
 /// An agent's own hooks: where they go, how each is written, and what each
 /// event says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,9 +296,9 @@ pub struct UserHooks {
     /// Where the file is: the first of these whose variables are all set
     /// (`$NAME`; `~` is `$HOME`).
     pub file: Vec<String>,
-    /// How long the agent waits for a hook, in `unit`.
+    /// How long the agent waits for a hook, in seconds: the hooks file's
+    /// unit.
     pub timeout: u64,
-    pub unit: Unit,
     /// Whether the agent runs the hooks in its background (codex's
     /// `async`). Never an end's: the agent may not wait for it as it exits.
     pub background: bool,
@@ -331,13 +308,8 @@ pub struct UserHooks {
     pub marker: Option<String>,
     /// What the agent asks of you once its hooks are added, if anything.
     pub after_install: Option<String>,
-    pub from_env: FromEnv,
     /// The events hooked, in order, and what each says.
     pub events: Vec<(String, Event)>,
-    /// The agent's own settings set beside the hooks, each by its dotted
-    /// path in the file (`ui.useAlternateBuffer`), in order: what makes it
-    /// draw well under Relay. Set only where the file has no value there.
-    pub settings: Vec<(String, Value)>,
     /// How the file is written (`shape`).
     pub shape: Shape,
     /// Where its payload says what Claude's says by name (`fields`).
@@ -399,7 +371,7 @@ impl MailHooks {
 pub struct Wait {
     /// The events that start one.
     pub events: Vec<String>,
-    /// How long the agent lets it run, in the hooks' unit.
+    /// How long the agent lets it run, in seconds.
     pub timeout: u64,
 }
 
@@ -562,26 +534,20 @@ fn compile_hooks(name: &str, h: HooksFile) -> Result<UserHooks> {
     let Some(file) = file else {
         bail!("{} is missing: where the hooks file is", at("file"))
     };
-    let unit = match h.unit.as_deref().unwrap_or("s") {
-        "s" => Unit::Seconds,
-        "ms" => Unit::Millis,
-        other => bail!("{} `{other}` is not s or ms", at("unit")),
-    };
     let Some(timeout) = h.timeout else {
         bail!("{} is missing: how long the agent waits for a hook", at("timeout"))
     };
-    let in_unit = |timeout: &str, what: &str| -> Result<u64> {
+    let secs = |timeout: &str, what: &str| -> Result<u64> {
         let Some(d) = parse_duration(timeout).filter(|d| d.is_positive()) else {
-            bail!("{} `{timeout}` is not a duration (500ms, 3s)", at(what))
+            bail!("{} `{timeout}` is not a duration (3s, 1m)", at(what))
         };
         let ms = d.as_millis().max(0) as u64;
-        Ok(match unit {
-            Unit::Seconds if !ms.is_multiple_of(1000) => bail!("{} `{timeout}` is not whole seconds", at(what)),
-            Unit::Seconds => ms / 1000,
-            Unit::Millis => ms,
-        })
+        if !ms.is_multiple_of(1000) {
+            bail!("{} `{timeout}` is not whole seconds", at(what));
+        }
+        Ok(ms / 1000)
     };
-    let timeout = in_unit(&timeout, "timeout")?;
+    let timeout = secs(&timeout, "timeout")?;
     let shape = match h.shape.as_deref() {
         None | Some("grouped") => Shape::Grouped,
         Some("named") => Shape::Named,
@@ -601,7 +567,7 @@ fn compile_hooks(name: &str, h: HooksFile) -> Result<UserHooks> {
             }
             Some(Wait {
                 events: w.events,
-                timeout: in_unit(&w.timeout, "wait.timeout")?,
+                timeout: secs(&w.timeout, "wait.timeout")?,
             })
         }
     };
@@ -637,34 +603,14 @@ fn compile_hooks(name: &str, h: HooksFile) -> Result<UserHooks> {
             prompts.join(" and ")
         );
     }
-    let settings = h
-        .settings
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(key, v)| {
-            if key.split('.').any(str::is_empty) {
-                bail!(
-                    "{} `{key}` is not a dotted path (ui.useAlternateBuffer)",
-                    at("settings")
-                );
-            }
-            if key.split('.').next() == Some("hooks") {
-                bail!("{} `{key}`: `hooks` is the hooks', not a setting", at("settings"));
-            }
-            Ok((key, v))
-        })
-        .collect::<Result<Vec<_>>>()?;
     Ok(UserHooks {
         agent: name.to_string(),
         file,
         timeout,
-        unit,
         background: h.background.unwrap_or(false),
         marker: h.marker,
         after_install: h.after_install,
-        from_env: h.from_env.unwrap_or_default(),
         events,
-        settings,
         shape,
         fields: h.fields.unwrap_or_default(),
         mail,
@@ -960,9 +906,9 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
 
-    /// A built-in's hooks, or the test profile's (`xagent`).
+    /// A built-in's hooks.
     fn hooks(agent: &str) -> UserHooks {
-        Registry::with_xagent().user_hooks(agent).unwrap().clone()
+        Registry::builtin().user_hooks(agent).unwrap().clone()
     }
 
     #[test]
@@ -970,13 +916,12 @@ mod tests {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(v))
         };
-        let (claude, codex, xagent) = (hooks("claude"), hooks("codex"), hooks("xagent"));
+        let (claude, codex, agy) = (hooks("claude"), hooks("codex"), hooks("antigravity"));
         let home = env(&[("HOME", "/h")]);
         assert_eq!(codex.file(home).unwrap(), Path::new("/h/.codex/hooks.json"));
-        assert_eq!(xagent.file(home).unwrap(), Path::new("/h/.xagent/settings.json"));
-        let moved = env(&[("HOME", "/h"), ("CODEX_HOME", "/c"), ("XAGENT_HOME", "/g")]);
+        assert_eq!(agy.file(home).unwrap(), Path::new("/h/.gemini/config/hooks.json"));
+        let moved = env(&[("HOME", "/h"), ("CODEX_HOME", "/c")]);
         assert_eq!(codex.file(moved).unwrap(), Path::new("/c/hooks.json"));
-        assert_eq!(xagent.file(moved).unwrap(), Path::new("/g/.xagent/settings.json"));
         assert_eq!(codex.file(env(&[("CODEX_HOME", "")])), None, "empty is unset");
         assert_eq!(claude.file(home).unwrap(), Path::new("/h/.claude/settings.json"));
         let config = env(&[("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/cc")]);
@@ -1024,33 +969,21 @@ mod tests {
     #[test]
     fn events_say_how_a_session_stands() {
         let stands = |status, waiting_for| Told::Stands { status, waiting_for };
-        let (codex, xagent) = (hooks("codex"), hooks("xagent"));
+        let (codex, agy) = (hooks("codex"), hooks("antigravity"));
         assert_eq!(
             codex.told("PermissionRequest", Some("Bash")),
             stands(Status::Waiting, Some("permission prompt"))
         );
-        assert_eq!(
-            xagent.told("Notification", Some("ToolPermission")),
-            stands(Status::Waiting, Some("permission prompt"))
-        );
-        assert_eq!(xagent.told("Notification", Some("Other")), Told::Nothing);
-        assert_eq!(xagent.told("Notification", None), Told::Nothing);
         assert_eq!(codex.told("UserPromptSubmit", None), stands(Status::Busy, None));
-        assert_eq!(xagent.told("BeforeAgent", None), stands(Status::Busy, None));
+        assert_eq!(agy.told("PreInvocation", None), stands(Status::Busy, None));
         assert_eq!(codex.told("Stop", None), stands(Status::Idle, None));
-        assert_eq!(xagent.told("AfterAgent", None), stands(Status::Idle, None));
-        assert_eq!(xagent.told("SessionStart", Some("startup")), stands(Status::Idle, None));
+        assert_eq!(agy.told("Stop", None), stands(Status::Idle, None));
+        assert_eq!(agy.told("SessionStart", None), stands(Status::Idle, None));
         assert_eq!(codex.told("SessionEnd", None), Told::Ended);
         assert_eq!(
-            codex.told("BeforeAgent", None),
+            codex.told("PreInvocation", None),
             Told::Nothing,
-            "xagent's word, not codex's"
-        );
-        assert_eq!(
-            xagent
-                .detail("Notification", &json!({"notification_type": "ToolPermission"}))
-                .as_deref(),
-            Some("ToolPermission")
+            "agy's word, not codex's"
         );
         assert_eq!(
             codex
@@ -1059,7 +992,7 @@ mod tests {
             Some("shell")
         );
         assert_eq!(codex.detail("Stop", &json!({"last_assistant_message": "long"})), None);
-        assert!(codex.starts("SessionStart") && xagent.starts("SessionStart"));
+        assert!(codex.starts("SessionStart") && agy.starts("SessionStart"));
         assert!(!codex.starts("Stop"));
     }
 
@@ -1095,7 +1028,7 @@ mod tests {
     #[test]
     fn a_tool_that_ran_ends_the_wait_and_an_interrupt_ends_the_turn() {
         // Approve, then the tool runs: working again.
-        for (agent, ran) in [("codex", "PostToolUse"), ("xagent", "AfterTool")] {
+        for (agent, ran) in [("codex", "PostToolUse"), ("claude", "PostToolUse")] {
             let h = hooks(agent);
             assert!(h.event_names().any(|e| e == ran), "{agent} hooks {ran}");
             assert_eq!(
@@ -1123,18 +1056,18 @@ mod tests {
         for (agent, e) in [
             ("codex", "SessionStart"),
             ("codex", "UserPromptSubmit"),
-            ("xagent", "BeforeAgent"),
+            ("antigravity", "SessionStart"),
             ("claude", "UserPromptSubmit"),
         ] {
             assert!(hooks(agent).asks_pid(e), "{agent} {e}");
         }
         for (agent, e) in [
-            ("xagent", "AfterTool"),
+            ("antigravity", "PreInvocation"),
             ("codex", "PostToolUse"),
             ("claude", "Notification"),
             ("codex", "PermissionRequest"),
             ("codex", "Stop"),
-            ("xagent", "AfterAgent"),
+            ("antigravity", "Stop"),
             ("codex", "SessionEnd"),
         ] {
             assert!(!hooks(agent).asks_pid(e), "{agent} {e}");
@@ -1167,17 +1100,7 @@ mod tests {
                 "SessionEnd"
             ]
         );
-        assert_eq!(
-            names("xagent"),
-            [
-                "SessionStart",
-                "BeforeAgent",
-                "Notification",
-                "AfterTool",
-                "AfterAgent",
-                "SessionEnd"
-            ]
-        );
+        assert_eq!(names("antigravity"), ["SessionStart", "PreInvocation", "Stop"]);
         assert_eq!(
             hooks("codex").after_install.as_deref(),
             Some("codex asks you to trust it once: open codex, /hooks")
@@ -1188,31 +1111,16 @@ mod tests {
                 "Claude picks it up in sessions started from now on; ones already open may ask you to review it in /hooks"
             )
         );
-        assert_eq!(hooks("xagent").after_install, None);
-        assert_eq!(
-            hooks("xagent").settings,
-            [("ui.useAlternateBuffer".to_string(), json!(true))]
-        );
-        assert!(hooks("claude").settings.is_empty() && hooks("codex").settings.is_empty());
+        assert_eq!(hooks("antigravity").after_install, None);
         let timing = |a: &str| {
             let h = hooks(a);
-            (h.timeout, h.unit, h.background)
+            (h.timeout, h.background)
         };
-        assert_eq!(
-            timing("claude"),
-            (crate::claude::HOOK_TIMEOUT_SECS as u64, Unit::Seconds, false)
-        );
-        assert_eq!(timing("codex"), (3, Unit::Seconds, true));
-        assert_eq!(timing("xagent"), (2000, Unit::Millis, false));
+        assert_eq!(timing("claude"), (crate::claude::HOOK_TIMEOUT_SECS as u64, false));
+        assert_eq!(timing("codex"), (3, true));
+        assert_eq!(timing("antigravity"), (5, false));
         assert_eq!(hooks("claude").marker.as_deref(), Some(MARKER));
         assert_eq!(hooks("codex").marker, None);
-        assert_eq!(
-            hooks("xagent").from_env,
-            FromEnv {
-                session_id: Some("XAGENT_SESSION_ID".into()),
-                cwd: Some("XAGENT_CWD".into())
-            }
-        );
         let r = Registry::builtin();
         let claude = r.profile("claude").unwrap().sessions.as_ref().unwrap();
         assert_eq!(
@@ -1267,7 +1175,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ok =
             "sessions:\n  hooks:\n    file: [\"~/.x/hooks.json\"]\n    timeout: 3s\n    events:\n      Stop: idle\n";
-        std::fs::write(dir.path().join("xagent.yaml"), ok).unwrap();
+        std::fs::write(dir.path().join("x.yaml"), ok).unwrap();
         crate::Registry::load_from(dir.path()).unwrap();
         for (bad, says) in [
             (ok.replace("Stop: idle", "Stop: snoozing"), "snoozing"),
@@ -1276,7 +1184,6 @@ mod tests {
                 "colour",
             ),
             (ok.replace("Stop: idle", "Note: { by: kind, a: asleep }"), "asleep"),
-            (ok.replace("timeout: 3s", "timeout: 3s\n    unit: min"), "min"),
             (ok.replace("timeout: 3s", "timeout: 1500ms"), "whole seconds"),
             (ok.replace("timeout: 3s", "timeout: soon"), "soon"),
             (ok.replace("timeout: 3s", "timeout: 3s\n    marker: --mine"), "--mine"),
@@ -1301,8 +1208,6 @@ mod tests {
             (format!("{ok}  wake: {{ idle: type }}\n"), "wake"),
             (format!("{ok}  typing: {{ input: '^> (.*)$' }}\n"), "typing"),
             (format!("{ok}  agents_view: ['^x']\n"), "agents_view"),
-            (format!("{ok}    settings: {{ \"ui..x\": true }}\n"), "ui..x"),
-            (format!("{ok}    settings: {{ hooks.Stop: [] }}\n"), "hooks.Stop"),
             (ok.replace("    events:\n      Stop: idle\n", ""), "events"),
             (ok.replace("Stop: idle", "Pre Tool: idle"), "Pre Tool"),
             (ok.replace("Stop: idle", "\"Stop;rm\": idle"), "Stop;rm"),
@@ -1318,12 +1223,12 @@ mod tests {
                 "a case's",
             ),
         ] {
-            std::fs::write(dir.path().join("xagent.yaml"), &bad).unwrap();
+            std::fs::write(dir.path().join("x.yaml"), &bad).unwrap();
             let err = format!("{:#}", crate::Registry::load_from(dir.path()).unwrap_err());
-            assert!(err.contains("xagent.yaml") && err.contains(says), "{bad}: {err}");
+            assert!(err.contains("x.yaml") && err.contains(says), "{bad}: {err}");
         }
         // The agent's own name goes in the command as well.
-        std::fs::remove_file(dir.path().join("xagent.yaml")).unwrap();
+        std::fs::remove_file(dir.path().join("x.yaml")).unwrap();
         std::fs::write(dir.path().join("x agent.yaml"), ok).unwrap();
         let err = format!("{:#}", crate::Registry::load_from(dir.path()).unwrap_err());
         assert!(err.contains("x agent.yaml") && err.contains("named only"), "{err}");

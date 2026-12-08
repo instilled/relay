@@ -20,12 +20,6 @@
 //! any other (a claude started in a held shell), or none, it tells of one
 //! of the agent's own sessions.
 //!
-//! Beside the hooks, a profile may name settings of the agent's own that
-//! make it draw well under Relay (`UserHooks::settings`, an
-//! alternate buffer). They are set with the hooks where the file has no
-//! value there, never over one, and stay when the hooks are taken out:
-//! they are the agent's, not Relay's.
-//!
 //! Nothing is written but on a yes in `rl setup`. The file stays the
 //! user's: Relay's entries are appended, never anything removed or moved
 //! but Relay's own (`is_relays`), and a file that does not read is never
@@ -131,7 +125,7 @@ fn set_wait(hook: &mut Map<String, Value>, wait: &Wait, command: String) {
 }
 
 /// One event's entry: a matcher-less group with Relay's one command, its
-/// timeout in the agent's unit, and `async` where the agent runs its hooks
+/// timeout in seconds, and `async` where the agent runs its hooks
 /// in its background — but not an end's, which the agent might not wait
 /// for as it exits; `rl hook` is done in milliseconds anyway.
 fn entry(hooks: &UserHooks, event: &str, command: String) -> Value {
@@ -361,49 +355,7 @@ fn installed_doc(path: &Path, hooks: &UserHooks, rl_bin: &Path) -> Result<Option
             groups.push(wait_entry(w, wait_command(rl_bin, hooks)));
         }
     }
-    for (key, value) in &hooks.settings {
-        settle(&mut doc, key, value);
-    }
     Ok((doc != before).then_some(doc))
-}
-
-/// The profile's settings the file has no value for yet, by their dotted
-/// paths: what an install would set. All of them for a file that is not
-/// there yet; an error for one that does not read.
-pub fn unset<'a>(path: &Path, hooks: &'a UserHooks) -> Result<Vec<&'a str>> {
-    let doc = read(path)?.unwrap_or_default();
-    Ok(hooks
-        .settings
-        .iter()
-        .filter(|(key, _)| at(&doc, key).is_none())
-        .map(|(key, _)| key.as_str())
-        .collect())
-}
-
-/// The value at a dotted path, if every step on the way is an object.
-fn at<'a>(doc: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
-    let mut steps = key.split('.');
-    let mut here = doc.get(steps.next()?)?;
-    for step in steps {
-        here = here.as_object()?.get(step)?;
-    }
-    Some(here)
-}
-
-/// Sets `value` at the dotted path `key` where nothing is there, making
-/// the objects on the way. A value already there is the user's and is left,
-/// as is a path that runs into something not an object.
-fn settle(doc: &mut Map<String, Value>, key: &str, value: &Value) {
-    let steps: Vec<&str> = key.split('.').collect();
-    let (last, way) = steps.split_last().expect("a path has a step");
-    let mut here = doc;
-    for step in way {
-        match here.entry(*step).or_insert_with(|| Value::Object(Map::new())) {
-            Value::Object(m) => here = m,
-            _ => return,
-        }
-    }
-    here.entry(*last).or_insert_with(|| value.clone());
 }
 
 /// Takes Relay's hooks for the agent out of `path`: only commands that are
@@ -572,10 +524,9 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    /// An agent's hooks, as its built-in profile has them, or the test
-    /// profile's (`xagent`).
+    /// An agent's hooks, as its built-in profile has them.
     fn h(agent: &str) -> UserHooks {
-        Registry::with_xagent().user_hooks(agent).unwrap().clone()
+        Registry::builtin().user_hooks(agent).unwrap().clone()
     }
 
     fn names(agent: &str) -> Vec<String> {
@@ -614,10 +565,7 @@ mod tests {
                                "timeout": 3, "async": true}]}])
         );
         assert!(installed(&path, &h(CODEX)).unwrap());
-        assert!(
-            !installed(&path, &h("xagent")).unwrap(),
-            "another agent's are not these"
-        );
+        assert!(!installed(&path, &h(CLAUDE)).unwrap(), "another agent's are not these");
     }
 
     #[test]
@@ -640,69 +588,62 @@ mod tests {
     }
 
     #[test]
-    fn xagent_keeps_every_other_key_and_hook_in_order_and_never_twice() {
-        let xagent = h("xagent");
+    fn codex_keeps_every_other_key_and_hook_in_order_and_never_twice() {
+        let codex = h(CODEX);
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("settings.json");
         let mine = r#"{
   "theme": "GitHub",
   "hooks": {
-    "BeforeTool": [{"matcher": "write_file", "hooks": [{"type": "command", "command": "check.sh", "timeout": 5000}]}],
-    "AfterAgent": [{"hooks": [{"type": "command", "command": "notify-me"}]}]
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "check.sh", "timeout": 5}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "notify-me"}]}]
   },
   "general": {"vimMode": true}
 }"#;
         std::fs::write(&path, mine).unwrap();
-        assert!(install(&path, &xagent, Path::new("/opt/my tools/rl")).unwrap());
+        assert!(install(&path, &codex, Path::new("/opt/my tools/rl")).unwrap());
         let v = doc(&path);
         let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(
-            keys,
-            ["theme", "hooks", "general", "ui"],
-            "nothing moved; its setting last"
-        );
+        assert_eq!(keys, ["theme", "hooks", "general"], "nothing moved");
         assert_eq!(v["general"], json!({"vimMode": true}));
-        assert_eq!(v["hooks"]["BeforeTool"][0]["hooks"][0]["command"], "check.sh");
-        let after = v["hooks"]["AfterAgent"].as_array().unwrap();
+        assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "check.sh");
+        let after = v["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(after.len(), 2, "the user's first, Relay's after");
         assert_eq!(after[0]["hooks"][0]["command"], "notify-me");
         assert_eq!(
             after[1],
-            json!({"hooks": [{"type": "command", "command": "'/opt/my tools/rl' hook xagent AfterAgent || true", "timeout": 2000}]})
+            json!({"hooks": [{"type": "command", "command": "'/opt/my tools/rl' hook codex Stop || true", "timeout": 3, "async": true}]})
         );
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!install(&path, &xagent, Path::new("/opt/my tools/rl")).unwrap());
+        assert!(!install(&path, &codex, Path::new("/opt/my tools/rl")).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "twice: no duplicate");
         // `rl` moved: its hooks follow, still once each.
-        assert!(install(&path, &xagent, Path::new(RL)).unwrap());
+        assert!(install(&path, &codex, Path::new(RL)).unwrap());
         let v = doc(&path);
-        let after = v["hooks"]["AfterAgent"].as_array().unwrap();
+        let after = v["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(after.len(), 2);
         assert_eq!(
             after[1]["hooks"][0]["command"],
-            "'/opt/relay/bin/rl' hook xagent AfterAgent || true"
+            "'/opt/relay/bin/rl' hook codex Stop || true"
         );
         // One with no `|| true` is not Relay's: left alone, ours added.
         let mut v = doc(&path);
-        v["hooks"]["AfterAgent"][1]["hooks"][0]["command"] = json!("/opt/relay/bin/rl hook xagent AfterAgent");
+        v["hooks"]["Stop"][1]["hooks"][0]["command"] = json!("/opt/relay/bin/rl hook codex Stop");
         std::fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
-        assert!(!is_relays("/opt/relay/bin/rl hook xagent AfterAgent", &xagent));
-        assert!(install(&path, &xagent, Path::new(RL)).unwrap());
-        let after = doc(&path)["hooks"]["AfterAgent"].as_array().unwrap().clone();
+        assert!(!is_relays("/opt/relay/bin/rl hook codex Stop", &codex));
+        assert!(install(&path, &codex, Path::new(RL)).unwrap());
+        let after = doc(&path)["hooks"]["Stop"].as_array().unwrap().clone();
         assert_eq!(after.len(), 3);
-        assert_eq!(
-            after[1]["hooks"][0]["command"],
-            "/opt/relay/bin/rl hook xagent AfterAgent"
-        );
+        assert_eq!(after[1]["hooks"][0]["command"], "/opt/relay/bin/rl hook codex Stop");
         assert_eq!(
             after[2]["hooks"][0]["command"],
-            "'/opt/relay/bin/rl' hook xagent AfterAgent || true"
+            "'/opt/relay/bin/rl' hook codex Stop || true"
         );
     }
 
     #[test]
     fn a_hook_command_never_fails_whatever_rl_does() {
-        let xagent = h("xagent");
+        let codex = h(CODEX);
         let tmp = tempfile::tempdir().unwrap();
         let run = |cmd: &str| {
             std::process::Command::new("/bin/sh")
@@ -715,7 +656,7 @@ mod tests {
                 .code()
         };
         // Gone: the shell's 127, made 0.
-        let gone = command(&tmp.path().join("no such/rl"), &xagent, "AfterTool");
+        let gone = command(&tmp.path().join("no such/rl"), &codex, "PostToolUse");
         assert_eq!(run(&gone), Some(0), "{gone}");
         // An older `rl` that refuses these words with clap's 2: still 0.
         std::fs::create_dir_all(tmp.path().join("it's")).unwrap();
@@ -725,9 +666,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let cmd = command(&old, &xagent, "AfterTool");
+        let cmd = command(&old, &codex, "PostToolUse");
         assert_eq!(run(&cmd), Some(0), "{cmd}");
-        assert!(is_relays(&cmd, &xagent), "a quote in the path is still Relay's: {cmd}");
+        assert!(is_relays(&cmd, &codex), "a quote in the path is still Relay's: {cmd}");
     }
 
     #[test]
@@ -766,24 +707,24 @@ mod tests {
 
     #[test]
     fn a_file_that_does_not_read_is_never_rewritten() {
-        let xagent = h("xagent");
+        let codex = h(CODEX);
         let tmp = tempfile::tempdir().unwrap();
         for text in [
             "{ \"hooks\": { // mine\n } }",
             "[1, 2]",
             r#"{"hooks": []}"#,
-            r#"{"hooks": {"AfterAgent": {"not": "a list"}}}"#,
+            r#"{"hooks": {"Stop": {"not": "a list"}}}"#,
         ] {
             let path = tmp.path().join("settings.json");
             std::fs::write(&path, text).unwrap();
-            let e = install(&path, &xagent, Path::new(RL)).unwrap_err();
+            let e = install(&path, &codex, Path::new(RL)).unwrap_err();
             assert!(format!("{e:#}").contains("left as it was"), "{text}: {e:#}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
         let path = tmp.path().join("settings.json");
         std::fs::write(&path, "{ nope").unwrap();
-        assert!(installed(&path, &xagent).is_err());
-        assert!(uninstall(&path, &xagent).is_err());
+        assert!(installed(&path, &codex).is_err());
+        assert!(uninstall(&path, &codex).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ nope");
     }
 
@@ -855,14 +796,14 @@ mod tests {
 
     #[test]
     fn relays_commands_are_known_by_their_words() {
-        let (codex, xagent) = (h(CODEX), h("xagent"));
+        let (codex, agy) = (h(CODEX), h("antigravity"));
         assert!(!is_relays("/usr/local/bin/rl hook codex Stop", &codex), "no `|| true`");
         assert!(is_relays("/usr/local/bin/rl hook codex Stop || true", &codex));
-        assert!(is_relays("'/opt/my tools/rl' hook xagent AfterAgent || true", &xagent));
+        assert!(is_relays("'/opt/my tools/rl' hook antigravity Stop || true", &agy));
         assert!(is_relays("'/usr/local/bin/rl' hook codex Stop ||   true  ", &codex));
         assert!(!is_relays("'/usr/local/bin/rl' hook codex || true", &codex));
         assert!(is_relays("rl hook codex Whatever || true", &codex));
-        assert!(!is_relays("/usr/local/bin/rl hook xagent Stop", &codex));
+        assert!(!is_relays("/usr/local/bin/rl hook antigravity Stop || true", &codex));
         assert!(!is_relays("/bin/curl hook codex Stop", &codex));
         assert!(!is_relays("rl hook codex", &codex));
         assert!(!is_relays("say done", &codex));
@@ -870,11 +811,11 @@ mod tests {
 
     #[test]
     fn taking_the_hooks_key_out_keeps_the_order_of_the_rest() {
-        let xagent = h("xagent");
+        let codex = h(CODEX);
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("settings.json");
         std::fs::write(&path, r#"{"theme": "x", "general": {}, "ui": 1}"#).unwrap();
-        install(&path, &xagent, Path::new(RL)).unwrap();
+        install(&path, &codex, Path::new(RL)).unwrap();
         // `hooks` went in last; move it between others, as a user might.
         std::fs::write(
             &path,
@@ -896,7 +837,7 @@ mod tests {
             }
         }
         std::fs::write(&path, serde_json::to_string(&reordered).unwrap()).unwrap();
-        uninstall(&path, &xagent).unwrap();
+        uninstall(&path, &codex).unwrap();
         let keys: Vec<String> = doc(&path).as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["theme", "keep", "general", "ui"]);
     }
@@ -912,7 +853,7 @@ mod tests {
         let shared = tmp.path().join("settings.json");
         std::fs::write(&shared, "{}").unwrap();
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640)).unwrap();
-        install(&shared, &h("xagent"), Path::new(RL)).unwrap();
+        install(&shared, &h(CLAUDE), Path::new(RL)).unwrap();
         assert_eq!(mode(&shared), 0o640);
         let left: Vec<_> = std::fs::read_dir(tmp.path())
             .unwrap()
@@ -1076,44 +1017,6 @@ mod tests {
             command(Path::new("/x/rl"), &codex, "Stop"),
             "'/x/rl' hook codex Stop || true"
         );
-    }
-
-    #[test]
-    fn an_install_sets_the_agents_own_settings_where_the_user_has_none() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join(".xagent/settings.json");
-        let xagent = h("xagent");
-        assert_eq!(unset(&file, &xagent).unwrap(), ["ui.useAlternateBuffer"]);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, r#"{"ui": {"theme": "Default"}}"#).unwrap();
-        assert!(install(&file, &xagent, Path::new(RL)).unwrap());
-        assert_eq!(
-            doc(&file)["ui"],
-            json!({"theme": "Default", "useAlternateBuffer": true})
-        );
-        assert!(unset(&file, &xagent).unwrap().is_empty());
-        assert!(!install(&file, &xagent, Path::new(RL)).unwrap(), "nothing more to do");
-        // Taking the hooks out leaves the setting: it is xagent's.
-        assert!(uninstall(&file, &xagent).unwrap());
-        assert_eq!(doc(&file)["ui"]["useAlternateBuffer"], json!(true));
-        assert!(doc(&file).get("hooks").is_none());
-    }
-
-    #[test]
-    fn a_setting_the_user_has_is_left_as_it_is() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("settings.json");
-        let xagent = h("xagent");
-        std::fs::write(&file, r#"{"ui": {"useAlternateBuffer": false}}"#).unwrap();
-        assert!(unset(&file, &xagent).unwrap().is_empty());
-        install(&file, &xagent, Path::new(RL)).unwrap();
-        assert_eq!(doc(&file)["ui"]["useAlternateBuffer"], json!(false));
-        // A path that runs into something else is not forced through.
-        std::fs::write(&file, r#"{"ui": "plain"}"#).unwrap();
-        assert_eq!(unset(&file, &xagent).unwrap(), ["ui.useAlternateBuffer"]);
-        install(&file, &xagent, Path::new(RL)).unwrap();
-        assert_eq!(doc(&file)["ui"], json!("plain"));
-        assert!(installed(&file, &xagent).unwrap(), "the hooks went in all the same");
     }
 
     #[test]

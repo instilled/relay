@@ -190,7 +190,7 @@ a mail nudge into an idle session it holds whose harness has no documented way i
 | `sessions.list` | the listing and its `reader` (`claude-agents`, `codex-threads`) |
 | `sessions.attach` `start` `stop` `remove` `ping` `logs` `rename` | argv or RPC for each, with `{id}`, `{name}`, `{text}` |
 | `sessions.nudge` | what submits a typed line (`"\r"`): an idle held session with no `ping` is nudged with the mail's line |
-| `mcp`, `settings` | where the `relay` MCP server is registered; global keys setup sets |
+| `mcp`, `settings` | where the `relay` MCP server is registered and `mcp.cli`, the harness's own words that add and remove it (`agy mcp`; needed unless a `sessions.list` reader's harness registers it its own way, as Claude's and Codex's do); global keys setup sets |
 
 A profile alone adds a harness that uses integration Relay already has (held sessions, a hook
 dialect, an MCP style, a listing a reader parses). A session protocol of its own, like Codex's,
