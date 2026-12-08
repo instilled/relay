@@ -107,9 +107,11 @@ pub struct Harn {
     /// What is left for you once its hooks are in (its profile's
     /// `after_install`).
     pub note: Option<String>,
-    /// Setup puts Relay's editor in its user settings for ctrl+g
-    /// (`What::Editor`): its `<name>/annotate` is the annotate step's.
-    pub editor: bool,
+    /// It has a ctrl+g annotate (its profile's `annotate`): its
+    /// `<name>/annotate` is the annotate step's, whether Relay's editor
+    /// goes in its user settings (`What::Editor`) or in the terminals Relay
+    /// runs it in.
+    pub annotates: bool,
 }
 
 impl Harn {
@@ -210,8 +212,8 @@ pub struct Wizard {
     /// quick way leaves it so.
     pub annotate_declined: bool,
     /// Your own editor as Relay found it, which the annotate step names:
-    /// the one Claude's settings had before Relay's, else `$VISUAL`, else
-    /// `$EDITOR`, else `vi`.
+    /// the one Claude's settings had before Relay's, else the one in them
+    /// now (not Relay's), else `$VISUAL`, else `$EDITOR`, else `vi`.
     pub own_editor: String,
 }
 
@@ -301,11 +303,7 @@ pub fn gather(home: &Home, host: &Host) -> anyhow::Result<Vec<Harn>> {
                     .as_ref()
                     .and_then(|s| s.hooks.as_ref())
                     .and_then(|h| h.after_install.clone()),
-                editor: p
-                    .annotate
-                    .as_ref()
-                    .is_some_and(|a| a.via == rl_detect::registry::Via::UserSettings)
-                    && p.sessions.as_ref().is_some_and(|s| s.hooks.is_some()),
+                annotates: p.annotate.is_some(),
             }
         })
         .collect())
@@ -323,8 +321,26 @@ pub fn open(came: Came, home: &Home, host: &Host) -> anyhow::Result<Wizard> {
             .flatten()
             .and_then(|v| v.into_string().ok())
     };
-    wz.own_editor = crate::annotate::own_editor_cmd(&env, setup.editor_was.as_deref());
+    let in_settings = editor_in_settings(home, host);
+    let was = setup.editor_was.as_deref().or(in_settings.as_deref());
+    wz.own_editor = crate::annotate::own_editor_cmd(&env, was);
     Ok(wz)
+}
+
+/// The editor a harness's user settings name now (`env.VISUAL` in Claude's
+/// `settings.json`), where it is not Relay's own: what ctrl+g falls back to
+/// when Relay has none of its own kept.
+fn editor_in_settings(home: &Home, host: &Host) -> Option<String> {
+    let registry = Registry::load(home).ok()?;
+    let env = |k: &str| (host.env)(k);
+    registry.agents().find_map(|p| {
+        let a = p.annotate.as_ref()?;
+        let parts = rl_detect::harness::of(p, None).setup(&env).ok()?;
+        let part = parts.iter().find(|x| x.what() == What::Editor)?;
+        let doc = rl_detect::user_hooks::read(part.file()).ok()??;
+        let now = doc.get("env")?.get(a.editor.as_str())?.as_str()?;
+        (!now.trim().is_empty() && !rl_detect::setup::is_relays_editor(now)).then(|| now.to_string())
+    })
 }
 
 impl Wizard {
@@ -524,6 +540,16 @@ impl Wizard {
         let mut apply = Vec::new();
         let (mut decline, mut accept) = (Vec::new(), Vec::new());
         for (i, h) in self.harns.iter().enumerate() {
+            // Yes or no is yours to say for every harness that has a ctrl+g
+            // annotate, where Relay has an editor of its to change or not.
+            if h.annotates && h.editor_change().is_none() {
+                let id = What::Editor.id(&h.name);
+                match annotate {
+                    Some(true) => accept.push(id),
+                    Some(false) => decline.push(id),
+                    None => {}
+                }
+            }
             if !h.found {
                 continue;
             }
@@ -544,15 +570,6 @@ impl Wizard {
                     run: Run::Waiting,
                 });
                 apply.push((h.name.clone(), change.part.what.clone()));
-            }
-            // An editor already in: yes or no is still yours to say.
-            if h.editor && h.editor_change().is_none() {
-                let id = What::Editor.id(&h.name);
-                match annotate {
-                    Some(true) => accept.push(id),
-                    Some(false) => decline.push(id),
-                    None => {}
-                }
             }
         }
         if !jobs.is_empty() {

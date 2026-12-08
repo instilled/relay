@@ -283,11 +283,14 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     assert_eq!(
         setup::declined(&f.home).unwrap(),
         [
+            "antigravity/annotate",
             "claude/hooks",
             "claude/mcp",
             "claude/settings/leftArrowOpensAgents",
-            "claude/annotate"
-        ]
+            "claude/annotate",
+            "codex/annotate"
+        ],
+        "the no to annotate is every harness's that has one"
     );
     assert!(f.check().is_empty(), "declined, so not named: {:?}", f.check());
 
@@ -596,6 +599,62 @@ fn wizard_annotate_step_after_changes() {
     assert_eq!(wz.step, Step::Keys, "nothing to run");
     assert!(settings().get("env").is_none(), "{}", settings());
     assert!(!crate::config::Config::load(&f.home).unwrap().setup.annotate);
+}
+
+/// Claude's `settings.json` with `body` in it, in the fixture's HOME.
+fn claude_settings(f: &Fixture, body: &str) {
+    let dir = f.dir.join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), body).unwrap();
+}
+
+#[test]
+fn the_step_names_the_editor_claudes_settings_hold_before_visual() {
+    let f = Fixture::new();
+    // Nothing anywhere: vi.
+    assert_eq!(f.wizard(Command).own_editor, "vi");
+    // Claude's settings name one, not Relay's: that is what the fallback
+    // will be, so that is what the step says.
+    claude_settings(&f, r#"{"env": {"VISUAL": "hx"}}"#);
+    assert_eq!(f.wizard(Command).own_editor, "hx");
+    // What Relay kept as the one it replaced comes first.
+    let mut c = crate::config::Config::load(&f.home).unwrap();
+    c.setup.editor_was = Some("nvim".into());
+    c.save(&f.home).unwrap();
+    assert_eq!(f.wizard(Command).own_editor, "nvim");
+    // Relay's own there is passed over.
+    c.setup.editor_was = None;
+    c.save(&f.home).unwrap();
+    claude_settings(&f, r#"{"env": {"VISUAL": "'/opt/relay/bin/rl' edit"}}"#);
+    assert_eq!(f.wizard(Command).own_editor, "vi");
+}
+
+#[test]
+fn a_no_is_kept_where_no_harness_has_an_editor_part() {
+    let f = Fixture::new();
+    // Only codex is found: no user-settings editor to change anywhere.
+    let mut host = f.host();
+    host.bin_of = Arc::new(|p| (p.name == "codex").then(|| PathBuf::from("/nowhere/codex")));
+    let mut wz = open(Command, &f.home, &host).unwrap();
+    let press = |wz: &mut Wizard, k: KeyEvent| {
+        if let Some(e) = wz.key(k)
+            && let Some(jobs) = super::keep(e, &f.home, &host)
+        {
+            engine::work(&f.home, &host, &jobs, |p| wz.progress(p));
+        }
+    };
+    press(&mut wz, key(KeyCode::Enter));
+    press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Annotate);
+    press(&mut wz, key(KeyCode::Char(' ')));
+    press(&mut wz, key(KeyCode::Enter));
+    let declined = setup::declined(&f.home).unwrap();
+    assert!(declined.contains(&"codex/annotate".to_string()), "{declined:?}");
+    assert!(setup::annotate_declined(&declined));
+    assert!(!crate::config::Config::load(&f.home).unwrap().setup.annotate);
+    // The quick way, the next time, leaves it so.
+    let wz = open(Command, &f.home, &host).unwrap();
+    assert!(wz.annotate_declined);
 }
 
 #[test]
