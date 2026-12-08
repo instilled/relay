@@ -86,8 +86,9 @@ setup does:
 - registers `rl mcp --harness <name>` as an MCP server named `relay` (Claude's through `claude mcp
   add --scope user`, Antigravity's through `agy mcp add`, so those CLIs must be on `PATH`).
 - on a step of its own (off until you accept it), turns on `ctrl+g` annotate (below): Claude's `env.VISUAL` in
-  `~/.claude/settings.json` (a `VISUAL` you had is kept and put back), and Codex's and agy's editor variable in the
-  terminals Relay starts or attaches. Undo it by unticking the step in `rl setup`, or with `rl setup --remove`.
+  `~/.claude/settings.json` (a `VISUAL` you had is kept and put back; without one, your shell's `$VISUAL`, else
+  `$EDITOR`, is kept as `setup.editor_found` for `rl edit` to open other files in, and never written back), and
+  Codex's and agy's editor variable in the terminals Relay starts or attaches. Undo it by unticking the step in `rl setup`, or with `rl setup --remove`.
 - for Claude, sets `leftArrowOpensAgents: false` in `~/.claude.json`, so `←` doesn't open Claude's
   agents view: Relay's list is that view.
 - writes `config.schema.json` and `config.md` beside `config.json` (the list rewrites them when
@@ -95,7 +96,7 @@ setup does:
   it; `config.md` is the guide an agent reads to change your config for you (`/config` below).
   Relay writes nothing into your agents' own skills or instructions for this.
 
-`rl setup --harness H` also writes `config.json`, so the list's first-run wizard doesn't come up after a partial run. `rl setup --remove` keeps `<harness>/annotate` in `declined`, as it does hooks and the MCP entry, so a later `rl setup --yes` doesn't turn annotate back on; say Yes to it in the wizard to opt in again.
+`rl setup --harness H` writes `config.json` only when something in it changed (annotate turned on, the editor it replaced). `rl setup --remove` declines nothing by itself: it only keeps a `<harness>/annotate` already in `declined`, as it does hooks and the MCP entry, so a later `rl setup --yes` leaves annotate off only if you had declined it; say Yes to it in the wizard to opt in again.
 
 While a harness on `PATH` needs setting up (installed later, or `rl` moved), the list's footer says
 `setup needed: codex · /setup`. Without a terminal, or for scripts:
@@ -116,7 +117,8 @@ rl setup --remove   # take the hooks, the server and the annotate editor out aga
    rl setup --remove
    ```
 
-   This removes Relay's hooks and its `relay` MCP server. It leaves Claude's
+   This removes Relay's hooks and its `relay` MCP server, takes Relay's `rl edit` out of Claude's
+   `env.VISUAL` (putting back the `VISUAL` you had there, if any) and deletes `~/.relay/replies/`. It leaves Claude's
    `leftArrowOpensAgents: false`; delete that key from `~/.claude.json` if you want `←` back.
 3. Remove `rl` and `rl-session`:
 
@@ -147,7 +149,7 @@ cursor as you move; nothing is sent to it. `space` or `esc` shuts it.
 `/open docs/plan.md` reads a markdown file full screen; `c` notes a block, `s` mails the notes to a session (`t` picks which).
 Markdown a session wrote shows on its row as `▤ plan.md · read me` until you read it (`reader.ignore` leaves out what you never want to read: by default hidden top folders and changelogs; `reader.groups` sorts the rest into named groups, `[{"name": "plans", "match": ["^docs/plans/"]}]`, shown as tabs in the `ctrl+p` picker (`tab` switches) and before the file's name on the row, and a `"quiet": true` group's files never count as waiting on you); `ctrl+]` reads it, from the list or attached.
 
-With annotate on (`rl setup`, step 3), `ctrl+g` in a Claude, Codex or agy session opens the session's last reply in the reader: `v` or drag picks a passage, `c` writes a note, `s` puts `> quote` and your notes in the prompt (not sent), `q` leaves the prompt as it was.
+With annotate on (`rl setup`, step 3), `ctrl+g` in a Claude, Codex or agy session opens the session's last reply in the reader: `v` or drag picks a passage, `c` writes a note, `s` puts `> quote` and your notes in the prompt (not sent), `q` leaves the prompt as it was. ctrl+g opens your own editor until a turn has ended in that session, or when Relay's hooks aren't from this `rl`; run `rl setup` again after moving or updating `rl`. `rl doctor` says whether annotate is on and, if so, which harness's hooks or editor still need `rl setup`. Replies are kept only while annotate is on; the copy the reader opens goes when its session ends, or a week after you last opened it or its notes.
 
 Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return, the `ctrl+p` picker's files) to
 `~/.relay/trace.log`.
@@ -275,7 +277,8 @@ rl rm <name>                         # remove one that is not running
 rl color <session> <name|#rrggbb|none>   # a held name, or a row key (n:claude:<id>, o:claude:<id>)
 rl setup [--yes | --check | --remove] [--harness H]
 rl report [--dry-run | --dismiss]    # report a harness change, only on your yes
-rl doctor                            # harnesses found, their versions, every drift noticed
+rl doctor                            # harnesses found, their versions, annotate on or off, every drift noticed
+rl edit FILE...                      # what ctrl+g runs: a harness's prompt opens its last reply; anything else your editor
 rl mcp --harness H                   # the MCP server agents run
 ```
 
