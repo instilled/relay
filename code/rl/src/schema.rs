@@ -191,6 +191,13 @@ const SETUP: &[Key] = &[
         "The `env.VISUAL` Claude's settings had before Relay's: the editor for files that are not a prompt, put back by `rl setup --remove`. Kept by `rl setup`.",
         r#""hx""#,
     ),
+    key(
+        "editor_found",
+        Ty::Str,
+        "null",
+        "Your shell's `$VISUAL` (else `$EDITOR`) as `rl setup` found it, where Claude's settings had no editor of yours: what `rl edit` opens a file that is not a prompt in, inside Claude. Never put back into Claude's settings; `rl setup --remove` clears it. Kept by `rl setup`.",
+        r#""code -w""#,
+    ),
 ];
 
 const KEYS: &[Key] = &[

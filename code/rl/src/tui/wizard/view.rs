@@ -527,6 +527,12 @@ fn annotate(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize) {
         Span::styled("Annotate with ctrl+g", style.add_modifier(Modifier::BOLD)),
     ]));
     let focus = out.len() - 1;
+    // Yes, with a harness's hooks unticked on step 2: what that leaves.
+    if wz.annotate {
+        for line in wz.harns.iter().filter_map(|h| h.hooks_off_line()) {
+            out.extend(wrap_styled(&line, "", width));
+        }
+    }
     (out, focus)
 }
 

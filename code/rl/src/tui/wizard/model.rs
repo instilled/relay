@@ -112,9 +112,32 @@ pub struct Harn {
     /// goes in its user settings (`What::Editor`) or in the terminals Relay
     /// runs it in.
     pub annotates: bool,
+    /// Its ctrl+g reaches Relay's editor in every session, through its own
+    /// user settings (`Via::UserSettings`): its user hooks are what keep
+    /// the replies of the sessions Relay does not start.
+    pub annotates_everywhere: bool,
 }
 
 impl Harn {
+    /// Its user hooks are to be put in, and you unticked them.
+    pub fn hooks_off(&self) -> bool {
+        self.changes().iter().any(|c| c.part.what == What::Hooks && !c.on)
+    }
+
+    /// The line the annotate step adds where ctrl+g annotate is on and its
+    /// hooks are off: then no hook keeps a reply of a session Relay did not
+    /// start.
+    pub fn hooks_off_line(&self) -> Option<String> {
+        (self.found && self.annotates_everywhere && self.hooks_off()).then(|| {
+            let mut name = self.name.chars();
+            let name: String = name
+                .next()
+                .map(|c| c.to_uppercase().chain(name).collect())
+                .unwrap_or_default();
+            format!("{name}'s hooks are off, so ctrl+g only finds replies in sessions Relay starts.")
+        })
+    }
+
     /// Found, and something to change on step 2.
     pub fn needs(&self) -> bool {
         self.found && !self.changes().is_empty()
@@ -304,6 +327,10 @@ pub fn gather(home: &Home, host: &Host) -> anyhow::Result<Vec<Harn>> {
                     .and_then(|s| s.hooks.as_ref())
                     .and_then(|h| h.after_install.clone()),
                 annotates: p.annotate.is_some(),
+                annotates_everywhere: p
+                    .annotate
+                    .as_ref()
+                    .is_some_and(|a| a.via == rl_detect::registry::Via::UserSettings),
             }
         })
         .collect())
@@ -315,31 +342,44 @@ pub fn open(came: Came, home: &Home, host: &Host) -> anyhow::Result<Wizard> {
     let mut wz = Wizard::new(came, gather(home, host)?);
     let setup = crate::config::Config::load(home)?.setup;
     wz.annotate_declined = crate::setup::annotate_declined(&setup.declined);
-    let env = |k: &str| {
-        (k != "RL_EDITOR")
-            .then(|| (host.env)(k))
-            .flatten()
-            .and_then(|v| v.into_string().ok())
-    };
-    let in_settings = editor_in_settings(home, host);
-    let was = setup.editor_was.as_deref().or(in_settings.as_deref());
-    wz.own_editor = crate::annotate::own_editor_cmd(&env, was);
+    wz.own_editor = own_editor_after(home, host, setup);
     Ok(wz)
 }
 
-/// The editor a harness's user settings name now (`env.VISUAL` in Claude's
-/// `settings.json`), where it is not Relay's own: what ctrl+g falls back to
-/// when Relay has none of its own kept.
-fn editor_in_settings(home: &Home, host: &Host) -> Option<String> {
+/// What `rl edit` will run on a file that is not a prompt, inside the
+/// harness whose settings carry Relay's editor, once setup has run: the
+/// same `own_editor_cmd`, on what setup will keep (`editor_was`: the one
+/// in its settings now, where it is yours; `editor_found`, `keep_found`)
+/// and on the environment the harness gives it (your shell's, without
+/// `RL_EDITOR`, and its editor variable Relay's).
+pub fn own_editor_after(home: &Home, host: &Host, mut setup: crate::config::SetupPrefs) -> String {
+    let shell = crate::setup::host_env(host);
+    let (var, in_settings) = editor_in_settings(home, host).unwrap_or_default();
+    if setup.editor_was.is_none() {
+        setup.editor_was = in_settings;
+    }
+    crate::setup::keep_found(&mut setup, &shell);
+    let inside = |k: &str| (k != "RL_EDITOR" && k != var).then(|| shell(k)).flatten();
+    crate::annotate::own_editor_cmd(&inside, setup.editor_was.as_deref(), setup.editor_found.as_deref())
+}
+
+/// The editor variable of the harness whose user settings carry Relay's
+/// editor (`env.VISUAL` in Claude's `settings.json`), and what it names
+/// there now where that is not Relay's own: what setup keeps to put back.
+fn editor_in_settings(home: &Home, host: &Host) -> Option<(String, Option<String>)> {
     let registry = Registry::load(home).ok()?;
     let env = |k: &str| (host.env)(k);
     registry.agents().find_map(|p| {
         let a = p.annotate.as_ref()?;
         let parts = rl_detect::harness::of(p, None).setup(&env).ok()?;
         let part = parts.iter().find(|x| x.what() == What::Editor)?;
-        let doc = rl_detect::user_hooks::read(part.file()).ok()??;
-        let now = doc.get("env")?.get(a.editor.as_str())?.as_str()?;
-        (!now.trim().is_empty() && !rl_detect::setup::is_relays_editor(now)).then(|| now.to_string())
+        let doc = rl_detect::user_hooks::read(part.file()).ok().flatten();
+        let now = doc
+            .as_ref()
+            .and_then(|d| d.get("env")?.get(a.editor.as_str())?.as_str())
+            .filter(|now| !now.trim().is_empty() && !rl_detect::setup::is_relays_editor(now))
+            .map(str::to_string);
+        Some((a.editor.clone(), now))
     })
 }
 

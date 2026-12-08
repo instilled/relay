@@ -181,6 +181,12 @@ impl App {
 
     fn key_note(&mut self, k: KeyEvent) {
         let home = self.home.clone();
+        // What `s` does with the drafts: `rl edit`'s puts them in the prompt.
+        let s_does = if self.edit_into.is_some() {
+            "s puts the notes in the prompt"
+        } else {
+            "s sends the drafts"
+        };
         let Some(r) = self.reader.as_mut() else { return };
         let Some(input) = r.input.as_mut() else { return };
         if is_newline(&k) {
@@ -193,7 +199,7 @@ impl App {
         }
         match input.line.key(&k) {
             line::Act::Submit => {
-                let said = r.save_input(&home);
+                let said = r.save_input(&home, s_does);
                 match said {
                     Ok(s) | Err(s) => self.say(s),
                 }

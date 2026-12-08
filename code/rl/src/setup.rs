@@ -10,11 +10,14 @@
 //! `rl_detect::settings`: Claude has no command that sets them.
 //! Then ctrl+g annotate: Relay's editor as `env.VISUAL` in Claude's user
 //! settings (`What::Editor`), `setup.annotate` turned on, and the editor it
-//! replaced kept as `setup.editor_was` (unless you declined
-//! `claude/annotate`). Edits keep everything else in them; a file that does
-//! not read is left as it was. `--remove` takes out only Relay's hooks,
-//! server and editor (`editor_was` put back where it is not Relay's own),
-//! and turns annotate off; the settings stay.
+//! replaced kept as `setup.editor_was` — where there was none of yours,
+//! your shell's `$VISUAL` (else `$EDITOR`) as `setup.editor_found`, a
+//! fallback for `rl edit` only, never put back (`keep_found`) — unless you
+//! declined `claude/annotate`. Edits keep everything else in them; a file
+//! that does not read is left as it was. `--remove` takes out only Relay's
+//! hooks, server and editor (`editor_was` put back where it is not Relay's
+//! own), clears both, deletes `replies/`, and turns annotate off; the
+//! settings stay.
 //!
 //! Each part answers "would a run change this?" from its files alone
 //! (`Place::need`); a run writes only what that names, and `--check`
@@ -79,18 +82,22 @@ pub fn run(
             .iter()
             .any(|h| h.setup(env).is_ok_and(|ps| ps.iter().any(|p| p.what() == What::Editor)));
     if remove && editor_out {
-        // Your editor is back where it was: neither is kept any longer.
+        // Your editor is back where it was: neither is kept any longer,
+        // nor any reply.
         config.setup.annotate = false;
         config.setup.editor_was = None;
+        config.setup.editor_found = None;
+        crate::store::replies::remove_all(home).context("removing replies/")?;
     } else if !remove {
         if only.is_empty() {
             config.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
         }
-        if !annotate_declined(&declined) {
-            config.setup.annotate = true;
-        }
         if was.is_some() {
             config.setup.editor_was = was;
+        }
+        if !annotate_declined(&declined) {
+            config.setup.annotate = true;
+            keep_found(&mut config.setup, &|k| env(k).and_then(|v| v.into_string().ok()));
         }
     }
     if config != before || (!remove && only.is_empty()) {
@@ -152,7 +159,9 @@ pub fn set_annotate(home: &Home, host: &Host, on: bool) -> Result<()> {
     let mut config = Config::load(home)?;
     let before = config.clone();
     config.setup.annotate = on;
-    if !on {
+    if on {
+        keep_found(&mut config.setup, &host_env(host));
+    } else {
         let env = |k: &str| (host.env)(k);
         let registry = Registry::load(home)?;
         for h in select(&registry, &[], true, &|p| (host.bin_of)(p))? {
@@ -164,11 +173,25 @@ pub fn set_annotate(home: &Home, host: &Host, on: bool) -> Result<()> {
             }
         }
         config.setup.editor_was = None;
+        config.setup.editor_found = None;
     }
     if config != before || !home.config_json().exists() {
         config.save(home)?;
     }
     Ok(())
+}
+
+/// Your own editor as setup finds it in its shell kept as
+/// `setup.editor_found` (`annotate::editor_found`), where the settings had
+/// none of yours (`setup.editor_was`): Claude's settings hide your shell's
+/// `VISUAL` from `rl edit`. Only ever a fallback: never put back.
+pub fn keep_found(setup: &mut crate::config::SetupPrefs, env: &dyn Fn(&str) -> Option<String>) {
+    setup.editor_found = crate::annotate::editor_found(setup.editor_was.as_deref(), setup.editor_found.as_deref(), env);
+}
+
+/// How `host` reads a variable, as text.
+pub fn host_env(host: &Host) -> impl Fn(&str) -> Option<String> + '_ {
+    |k| (host.env)(k).and_then(|v| v.into_string().ok())
 }
 
 /// The changes you declined (`config.json`'s `setup.declined`), by id
@@ -405,7 +428,7 @@ pub fn apply(home: &Home, name: &str, what: &What, host: &Host) -> Result<String
     };
     let (changed, was) = p.apply_was(&want).with_context(|| name.to_string())?;
     if p.what() == What::Editor {
-        keep_editor(home, was)?;
+        keep_editor(home, was, &host_env(host))?;
     }
     Ok(match p.what() {
         What::Hooks => "hooks installed".into(),
@@ -417,14 +440,15 @@ pub fn apply(home: &Home, name: &str, what: &What, host: &Host) -> Result<String
 }
 
 /// ctrl+g annotate on, and the editor it replaced (`was`, where there was
-/// one of yours) kept to put back.
-fn keep_editor(home: &Home, was: Option<String>) -> Result<()> {
+/// one of yours) kept to put back; else your shell's (`keep_found`).
+fn keep_editor(home: &Home, was: Option<String>, env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
     let mut config = Config::load(home)?;
     let before = config.clone();
     config.setup.annotate = true;
     if was.is_some() {
         config.setup.editor_was = was;
     }
+    keep_found(&mut config.setup, env);
     if config != before {
         config.save(home)?;
     }
@@ -1320,7 +1344,27 @@ mod tests {
         // Run again: already Relay's, and what was yours is kept.
         f.run(&["claude"], false);
         assert_eq!(Config::load(&f.home).unwrap().setup.editor_was.as_deref(), Some("hx"));
+        // Replies kept, and a copy read with notes on it.
+        let replies = f.home.path().join("replies");
+        std::fs::create_dir_all(replies.join("claude")).unwrap();
+        std::fs::write(replies.join("claude/7.md"), "x").unwrap();
+        let copy = crate::annotate::reply_copy(&f.home, "claude", 7, "x").unwrap();
+        let q = crate::md::anchor::Quote {
+            quote: "x".into(),
+            phrase: false,
+            before: String::new(),
+            after: String::new(),
+            lines: (1, 1),
+        };
+        let draft = crate::store::notes::Note::draft("n".into(), q, "y".into());
+        crate::store::notes::save(&f.home, &copy, &[draft]).unwrap();
+        let notes = crate::store::notes::file_of(&f.home, &copy);
+        assert!(notes.is_file());
         let lines = f.run(&["claude"], true);
+        assert!(
+            !replies.exists() && !notes.exists(),
+            "replies/ gone, and the notes on them"
+        );
         assert!(lines[0].contains("ctrl+g annotate removed"), "{lines:?}");
         assert_eq!(
             f.json(".claude/settings.json")["env"],

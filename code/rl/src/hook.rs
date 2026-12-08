@@ -54,7 +54,7 @@ use crate::store::wrote;
 use jiff::Timestamp;
 use rl_core::Home;
 use rl_detect::Registry;
-use rl_detect::registry::Profile;
+use rl_detect::registry::{Annotate, Profile};
 use rl_detect::sessions::{MailHooks, Status, Told, UserHooks};
 use rl_detect::user_hooks;
 use serde_json::Value;
@@ -210,8 +210,10 @@ async fn hook_event(home: &Home, words: &Words) {
             .flatten()
             .filter(|k| !matches!(target, Target::Held(_)) || k.session_id == word.session_id);
         // The turn's end of an agent whose last reply ctrl+g opens (its
-        // profile's `annotate`) keeps that reply for the agent's pid.
-        let annotate = registry
+        // profile's `annotate`) keeps that reply for the agent's pid, where
+        // ctrl+g annotate is on; what is kept of gone sessions is swept
+        // either way.
+        let turn_end = registry
             .profile(&words.agent)
             .and_then(|p| p.annotate.as_ref())
             .filter(|_| {
@@ -223,21 +225,25 @@ async fn hook_event(home: &Home, words: &Words) {
                     }
                 )
             });
-        let pid =
-            if known.as_ref().is_none_or(|k| k.pid.is_none()) && (hooks.asks_pid(&words.event) || annotate.is_some()) {
-                agent_pid(&registry, &words.agent).await
-            } else {
-                None
-            };
+        let keep = recording(home, turn_end);
+        let pid = if known.as_ref().is_none_or(|k| k.pid.is_none()) && (hooks.asks_pid(&words.event) || keep.is_some())
+        {
+            agent_pid(&registry, &words.agent).await
+        } else {
+            None
+        };
         // Ended forgets only with a known pid; sweep covers the rest.
         let kept_pid = known.as_ref().and_then(|k| k.pid).or(pid);
-        if let Some(kept_pid) = kept_pid {
-            if let Some(a) = annotate {
+        if turn_end.is_some() {
+            if let (Some(a), Some(kept_pid)) = (keep, kept_pid) {
                 let _ = replies::record(home, &words.agent, kept_pid, a, &payload);
-                replies::sweep(home, &words.agent, alive);
-            } else if hooks.told(&words.event, word.detail.as_deref()) == Told::Ended {
-                replies::forget(home, &words.agent, kept_pid);
             }
+            replies::sweep(home, &words.agent, alive);
+            replies::sweep_read(home, alive, std::time::SystemTime::now());
+        } else if let Some(kept_pid) = kept_pid
+            && hooks.told(&words.event, word.detail.as_deref()) == Told::Ended
+        {
+            replies::forget(home, &words.agent, kept_pid);
         }
         let heard = hear(hooks, &words.event, word, known, pid, Timestamp::now());
         match heard {
@@ -625,8 +631,15 @@ fn names(args: &str, agent: &str) -> bool {
         .any(|w| w.split('/').any(part))
 }
 
-/// Whether process `pid` is there.
-fn alive(pid: u32) -> bool {
+/// The turn's end's `annotate` (`turn_end`), where its reply is to be kept:
+/// ctrl+g annotate is on (`setup.annotate`). A config that does not read
+/// keeps nothing, and fails nothing.
+fn recording<'a>(home: &Home, turn_end: Option<&'a Annotate>) -> Option<&'a Annotate> {
+    turn_end.filter(|_| crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate))
+}
+
+/// Whether process `pid` is there (one of another user's counts).
+pub(crate) fn alive(pid: u32) -> bool {
     use nix::errno::Errno;
     use nix::sys::signal::kill;
     use nix::unistd::Pid;

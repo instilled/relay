@@ -671,3 +671,126 @@ fn the_summary_makes_the_guide_a_link() {
     assert!(a.starts_with("\x1b]8;;https://"), "{a:?}");
     assert!(a.contains(crate::guide::MESSAGING_GUIDE));
 }
+
+const HOOKS_OFF: &str = "Claude's hooks are off, so ctrl+g only finds replies in sessions Relay starts.";
+
+#[test]
+fn annotate_step_says_when_claudes_hooks_are_off() {
+    let f = Fixture::new();
+    let mut wz = f.wizard(Command);
+    f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Annotate);
+    assert!(
+        !words(&screen(&wz, 100, 30).0).contains(HOOKS_OFF),
+        "hooks on: not said"
+    );
+    f.press(&mut wz, key(KeyCode::Esc));
+    // Claude's hooks unticked on step 2.
+    let hooks = wz
+        .rows()
+        .iter()
+        .position(|(h, c)| {
+            let h = &wz.harns[*h];
+            h.name == "claude" && c.is_some_and(|c| h.changes()[c].part.what == setup::What::Hooks)
+        })
+        .unwrap();
+    wz.cursor = hooks;
+    f.press(&mut wz, key(KeyCode::Char(' ')));
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Annotate);
+    for w in [100, 60] {
+        let (s, _) = screen(&wz, w, 30);
+        fits(&s, w as usize);
+        let all = words(&s);
+        assert!(all.contains(HOOKS_OFF), "{s}");
+        let below = all.find("Annotate with ctrl+g").unwrap();
+        assert!(all.find(HOOKS_OFF).unwrap() > below, "below the spec's words: {s}");
+        assert_eq!(all.matches("hooks are off").count(), 1, "only Claude's: {s}");
+    }
+    // No to annotate: nothing to say.
+    f.press(&mut wz, key(KeyCode::Char(' ')));
+    assert!(!words(&screen(&wz, 100, 30).0).contains(HOOKS_OFF));
+}
+
+/// The fixture's host with your shell's editors as `pairs` say.
+fn host_with(f: &Fixture, pairs: &[(&str, &str)]) -> Host {
+    let base = f.host();
+    let env = base.env.clone();
+    let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    Host {
+        env: Arc::new(move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.into())
+                .or_else(|| env(k))
+        }),
+        ..base
+    }
+}
+
+/// What `rl edit` runs on a file that is not a prompt inside Claude, as
+/// setup left things: Claude's settings' `VISUAL` (Relay's) over your
+/// shell's, your shell's `EDITOR`, no `RL_EDITOR`.
+fn runtime_editor(f: &Fixture, editor: Option<&str>) -> String {
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(f.dir.join(".claude/settings.json")).unwrap()).unwrap();
+    let visual = settings["env"]["VISUAL"].as_str().map(str::to_string);
+    assert!(visual.as_deref().is_some_and(|v| v.ends_with("rl' edit")), "{settings}");
+    let inside = |k: &str| match k {
+        "VISUAL" => visual.clone(),
+        "EDITOR" => editor.map(str::to_string),
+        _ => None,
+    };
+    let setup = crate::config::Config::load(&f.home).unwrap().setup;
+    crate::annotate::own_editor_cmd(&inside, setup.editor_was.as_deref(), setup.editor_found.as_deref())
+}
+
+#[test]
+fn shell_visual_is_named_kept_as_found_and_never_put_back() {
+    let f = Fixture::new();
+    let host = host_with(&f, &[("VISUAL", "code -w"), ("EDITOR", "nano")]);
+    let wz = open(Command, &f.home, &host).unwrap();
+    assert_eq!(wz.own_editor, "code -w", "your shell's VISUAL, named");
+    host.run(&f.home).unwrap();
+    let setup = crate::config::Config::load(&f.home).unwrap().setup;
+    assert_eq!(setup.editor_found.as_deref(), Some("code -w"), "kept as found");
+    assert_eq!(setup.editor_was, None, "not as was: Claude's settings had none");
+    assert_eq!(
+        runtime_editor(&f, Some("nano")),
+        wz.own_editor,
+        "what the step named is what runs"
+    );
+    // Taken out: Claude's settings lose Relay's VISUAL and get none back.
+    let rl = std::path::Path::new(RL);
+    setup::run(&f.home, &[], true, rl, &|k| (host.env)(k), &|p| (host.bin_of)(p)).unwrap();
+    let text = std::fs::read_to_string(f.dir.join(".claude/settings.json")).unwrap();
+    assert!(!text.contains("VISUAL"), "{text}");
+    let setup = crate::config::Config::load(&f.home).unwrap().setup;
+    assert_eq!((setup.editor_was, setup.editor_found), (None, None), "cleared");
+}
+
+#[test]
+fn the_step_names_what_runs_whatever_the_editors_are() {
+    let both: &[(&str, &str)] = &[("VISUAL", "code -w"), ("EDITOR", "nano")];
+    for (settings, shell, runs) in [
+        // One of yours in Claude's settings comes first.
+        (Some(r#"{"env": {"VISUAL": "hx"}}"#), both, "hx"),
+        (None, both, "code -w"),
+        (None, &[("EDITOR", "nano")][..], "nano"),
+        (None, &[][..], "vi"),
+    ] {
+        let f = Fixture::new();
+        if let Some(s) = settings {
+            std::fs::create_dir_all(f.dir.join(".claude")).unwrap();
+            std::fs::write(f.dir.join(".claude/settings.json"), s).unwrap();
+        }
+        let host = host_with(&f, shell);
+        let named = open(Command, &f.home, &host).unwrap().own_editor;
+        assert_eq!(named, runs, "{settings:?} {shell:?}");
+        host.run(&f.home).unwrap();
+        let editor = shell.iter().find(|(k, _)| *k == "EDITOR").map(|(_, v)| *v);
+        assert_eq!(runtime_editor(&f, editor), named, "{settings:?} {shell:?}");
+    }
+}

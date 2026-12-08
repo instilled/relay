@@ -746,7 +746,7 @@ async fn a_project_without_markdown_says_so() {
 /// doc) kept as a file to read, the prompt's file holding `typed`, the
 /// agent working in the fixture's repo.
 fn editing(f: &Fixture) -> (App, PathBuf) {
-    let reply = crate::annotate::reply_copy(&f.home, "claude", &doc()).unwrap();
+    let reply = crate::annotate::reply_copy(&f.home, "claude", std::process::id(), &doc()).unwrap();
     let into = f.repo.parent().unwrap().join("claude-prompt-1.md");
     if !into.exists() {
         std::fs::write(&into, "typed").unwrap();
@@ -800,6 +800,7 @@ async fn edit_s_writes_prompt_and_quits() {
         "{s}"
     );
     draft(&mut app, "why early?");
+    assert_eq!(app.flashing(), Some("note kept · s puts the notes in the prompt"));
     let drafts = reply_notes(&f, &app);
     assert_eq!(drafts.len(), 1);
     press(&mut app, KeyCode::Char('s'));
@@ -874,6 +875,6 @@ async fn edit_drafts_kept_for_same_reply_path() {
     assert_eq!(n.len(), 1);
     assert_eq!((n[0].text.as_str(), n[0].state), ("keep me", notes::State::Draft));
     // Another reply is another file.
-    let other = crate::annotate::reply_copy(&f.home, "claude", "a new reply").unwrap();
+    let other = crate::annotate::reply_copy(&f.home, "claude", std::process::id(), "a new reply").unwrap();
     assert_ne!(std::fs::canonicalize(other).unwrap(), path);
 }

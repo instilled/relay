@@ -467,8 +467,9 @@ impl Reader {
     }
 
     /// The note written in the box saved: a new draft on what it is on, or
-    /// the note it changes. An empty one saves nothing.
-    pub fn save_input(&mut self, home: &Home) -> Result<String, String> {
+    /// the note it changes. An empty one saves nothing. A new one says
+    /// what `s` does with it (`s_does`).
+    pub fn save_input(&mut self, home: &Home, s_does: &str) -> Result<String, String> {
         let Some(input) = self.input.take() else {
             return Ok(String::new());
         };
@@ -497,7 +498,7 @@ impl Reader {
                     anchor::capture(&self.src, &s.doc, input.at)
                 };
                 let n = Note::draft(notes::new_id(home), q, text);
-                notes::change(home, &self.path, |ns| ns.push(n)).map(|()| "note kept · s sends the drafts".to_string())
+                notes::change(home, &self.path, |ns| ns.push(n)).map(|()| format!("note kept · {s_does}"))
             }
         };
         self.sel = None;
