@@ -268,7 +268,22 @@ fn indented(text: &str, indent: &str) -> String {
 /// it is on and what it says, then how to say it is done — whole, so an
 /// agent without Relay's tools can act on it.
 pub fn mail_text(shown: &str, notes: &[Note]) -> String {
-    let mut out = format!("Notes on {shown} ({}), from the reader in Relay:\n", notes.len());
+    let head = format!("Notes on {shown} ({}), from the reader in Relay:\n", notes.len());
+    mail_with(head, "Change the file as you see fit.", notes)
+}
+
+/// The mail the notes on a session's own last reply (`ctrl+g` on its row)
+/// go to it in.
+pub fn reply_mail_text(notes: &[Note]) -> String {
+    let head = format!(
+        "Notes on your last reply ({}), from the reader in Relay:\n",
+        notes.len()
+    );
+    mail_with(head, "Take them up as you see fit.", notes)
+}
+
+fn mail_with(head: String, then: &str, notes: &[Note]) -> String {
+    let mut out = head;
     for (i, n) in notes.iter().enumerate() {
         out.push_str(&format!(
             "\n{}. {}\n{}\n{}\n",
@@ -280,7 +295,7 @@ pub fn mail_text(shown: &str, notes: &[Note]) -> String {
     }
     let ids: Vec<&str> = notes.iter().map(|n| n.id.as_str()).collect();
     out.push_str(&format!(
-        "\nChange the file as you see fit. If you have Relay's tools, call `resolve(id, reply?)` for each note (ids: {}).",
+        "\n{then} If you have Relay's tools, call `resolve(id, reply?)` for each note (ids: {}).",
         ids.join(", ")
     ));
     out

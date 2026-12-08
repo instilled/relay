@@ -244,7 +244,7 @@ pub struct App {
     pub hit: RefCell<ListHit>,
     /// How tall the list was, for paging.
     pub list_h: Cell<u16>,
-    /// `ctrl+p` or `/open` alone: the markdown files of a project to pick
+    /// `ctrl+]` or `/open` alone: the markdown files of a project to pick
     /// from, while it is open (`reader::pick`).
     pub picker: Option<super::reader::pick::Picker>,
     /// Its files being found, off the UI thread.
@@ -276,8 +276,12 @@ pub struct App {
     /// `rl edit`: the harness's prompt file, which the reader's `s` writes
     /// the notes into (quoted), then quits; the reader is all there is.
     pub edit_into: Option<std::path::PathBuf>,
-    /// `rl edit`: the harness whose last reply the reader is on.
+    /// `rl edit`, or `ctrl+g` on a row: the harness whose last reply the
+    /// reader is on.
     pub edit_harness: String,
+    /// `ctrl+g` on a row: the reader is on its session's last reply, and
+    /// the notes on it go to that session as mail.
+    pub on_reply: bool,
     /// The list as last built (`lines`); none once what it is built from
     /// changed (`rebuild`).
     built: RefCell<Option<Built>>,
@@ -343,6 +347,7 @@ impl App {
             arm: None,
             quit: false,
             edit_into: None,
+            on_reply: false,
             edit_harness: String::new(),
             built: RefCell::new(None),
         };
@@ -704,11 +709,22 @@ impl App {
     /// its session works in, where that is a worktree of its project, else
     /// the project (`line_folder`).
     pub fn reading_folder(&self) -> PathBuf {
-        let cwd = match self.selected() {
-            Some(Line::Session(r)) => Some(r.cwd.clone()),
-            _ => None,
-        };
-        own_checkout(cwd.as_deref()).unwrap_or_else(|| self.line_folder())
+        match self.selected() {
+            Some(Line::Session(r)) => self.reading_folder_of(r),
+            _ => self.line_folder(),
+        }
+    }
+
+    /// Where the reader looks for the session of `r`, from the list or
+    /// attached alike: the checkout it works in, where that is a worktree
+    /// of its project, else its project (where that is a folder), else
+    /// where `rl` was started.
+    pub fn reading_folder_of(&self, r: &crate::sources::Row) -> PathBuf {
+        own_checkout(Some(&r.cwd)).unwrap_or_else(|| {
+            Some(rows::project_of(r, &rows::Names::new(&self.config.list.names)))
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| self.started_in.clone())
+        })
     }
 
     /// What the line typed would start, if anything is typed.

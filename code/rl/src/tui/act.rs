@@ -716,11 +716,11 @@ impl App {
         self.select(Some(key));
     }
 
-    /// `^g`: the row's own colour on to the next of the palette, and after
-    /// the last none. A harness's colour for the row still wins on screen,
-    /// and the footer says so.
-    pub(super) fn cycle_colour(&mut self) {
-        let (key, harness) = match self.colour_target("ctrl+g") {
+    /// `/colour` alone: the row's own colour on to the next of the palette,
+    /// and after the last none. A harness's colour for the row still wins
+    /// on screen, and the footer says so.
+    pub(super) fn cycle_colour(&mut self, by: &str) {
+        let (key, harness) = match self.colour_target(by) {
             Ok(t) => t,
             Err(why) => return self.say(why),
         };

@@ -87,6 +87,9 @@ fn wrote_these(f: &Fixture, files: &[&str]) {
 
 fn list(f: &Fixture) -> App {
     let mut app = App::new(f.home.clone()).unwrap();
+    // Started in the project, not wherever the tests run: the picker for no
+    // session is over the folder `rl` was started in.
+    app.started_in = f.repo.clone();
     app.set_native(vec![idle(&f.repo)]);
     app.select(Some(KEY.into()));
     app
@@ -152,7 +155,7 @@ async fn an_unread_file_wants_you_until_it_is_read_and_its_notes_say_how_they_st
     assert!(needs < login, "{s}");
     ctrl(&mut app, 's');
     // `read` opens it: it has been read.
-    ctrl(&mut app, ']');
+    read(&mut app).await;
     let plan = f.repo.join("PLAN.md");
     assert_eq!(app.reader.as_ref().expect("the reader").path, plan);
     let s = screen(&app, 120, 30);
@@ -185,7 +188,7 @@ async fn an_unread_file_wants_you_until_it_is_read_and_its_notes_say_how_they_st
     assert!(row(&app).contains("▤ PLAN.md · updated"), "{}", row(&app));
     assert!(app.title().contains("1 needs you"), "wants you again: {}", app.title());
     // Read, the header says it changed since the notes went.
-    ctrl(&mut app, ']');
+    read(&mut app).await;
     let s = screen(&app, 120, 30);
     assert!(
         s[1].starts_with(" by fix the login (claude · idle) · to read · updated · notes → fix the login"),
@@ -265,7 +268,7 @@ async fn what_is_ignored_is_never_to_read_unless_the_session_showed_it() {
     .unwrap();
     app.reload();
     assert!(row(&app).contains("▤ notes.md · read me"), "{}", row(&app));
-    ctrl(&mut app, ']');
+    read(&mut app).await;
     assert_eq!(
         app.reader.as_ref().expect("the reader").path,
         f.repo.join(".claude/notes.md")
@@ -273,7 +276,7 @@ async fn what_is_ignored_is_never_to_read_unless_the_session_showed_it() {
 }
 
 #[tokio::test]
-async fn a_click_on_the_tag_opens_it_and_ctrl_p_puts_what_it_wrote_first() {
+async fn a_click_on_the_tag_opens_it_and_read_puts_what_it_wrote_first() {
     let f = fixture();
     wrote_these(&f, &["docs/notes.md", "PLAN.md"]);
     // Written as the hooks say: the notes first, the plan after.
@@ -300,7 +303,7 @@ async fn a_click_on_the_tag_opens_it_and_ctrl_p_puts_what_it_wrote_first() {
     assert_eq!(app.reader.as_ref().expect("the reader").path, f.repo.join("PLAN.md"));
     assert_eq!(app.reader.as_ref().unwrap().target.as_deref(), Some(KEY));
     press(&mut app, KeyCode::Esc);
-    ctrl(&mut app, 'p');
+    ctrl(&mut app, ']');
     app.pick_wait().await;
     let s = shown(&app);
     let (plan, notes) = (
@@ -387,16 +390,18 @@ async fn back_is_the_key_you_set() {
     let mut app = list(&f);
     assert_eq!(app.config, Config::load(&f.home).unwrap());
     ctrl(&mut app, ']');
-    assert!(app.reader.is_none(), "ctrl+] is not read here");
+    assert!(app.picker.is_none() && app.reader.is_none(), "ctrl+] is not read here");
     ctrl(&mut app, '_');
-    assert!(app.reader.is_some(), "ctrl+_ is");
+    assert!(app.picker.is_some(), "ctrl+_ is");
+    app.pick_wait().await;
+    assert!(shown(&app).contains("ctrl+g back"), "{}", shown(&app));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.reader.is_some());
     press(&mut app, KeyCode::Esc);
     assert!(app.reader.is_some(), "esc is not back here");
     ctrl(&mut app, 'g');
     assert!(app.reader.is_none());
-    ctrl(&mut app, 'p');
-    app.pick_wait().await;
-    assert!(shown(&app).contains("ctrl+g back"), "{}", shown(&app));
+    ctrl(&mut app, '_');
     ctrl(&mut app, 'g');
     assert!(app.picker.is_none());
 }
@@ -426,4 +431,135 @@ async fn an_ignore_list_you_set_replaces_the_defaults_and_one_that_is_no_regex_i
         "{}",
         shown(&app)
     );
+}
+
+/// The file under the picker's cursor.
+fn under_cursor(app: &App) -> PathBuf {
+    let p = app.picker.as_ref().expect("the picker");
+    let s = p.shown()[p.at];
+    p.cand(s).unwrap().full.clone()
+}
+
+/// `read` on the list: the picker, its files in; `enter` reads what is
+/// under the cursor.
+async fn read(app: &mut App) {
+    ctrl(app, ']');
+    app.pick_wait().await;
+    press(app, KeyCode::Enter);
+}
+
+/// `files` written, in this order, each a second newer than the one before.
+fn written_in_order(f: &Fixture, files: &[&str]) {
+    wrote_these(f, files);
+    for (i, file) in files.iter().enumerate() {
+        touch(
+            &f.repo.join(file),
+            Timestamp::now() - SignedDuration::from_secs(60 - i as i64),
+        );
+    }
+}
+
+/// What the picker shows: its folder, its first file, the file under its
+/// cursor, and the tab shown.
+fn opened(app: &App) -> (PathBuf, PathBuf, PathBuf, Option<usize>) {
+    let p = app.picker.as_ref().expect("the picker");
+    let first = p
+        .cands
+        .as_ref()
+        .expect("its files")
+        .first()
+        .expect("a file")
+        .full
+        .clone();
+    (p.folder.clone(), first, under_cursor(app), p.tab())
+}
+
+#[tokio::test]
+async fn read_on_the_list_and_attached_open_the_same_picker_on_the_default_plan() {
+    let f = fixture();
+    written_in_order(&f, &["PLAN.md", "docs/notes.md"]);
+    let mut app = list(&f);
+    ctrl(&mut app, ']');
+    assert!(app.reader.is_none(), "no straight-to-reader jump");
+    app.pick_wait().await;
+    let on_list = opened(&app);
+    assert_eq!(on_list.0, f.repo);
+    assert_eq!(on_list.1, f.repo.join("docs/notes.md"), "the newest unread first");
+    assert_eq!(on_list.2, on_list.1, "the cursor on it");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.picker.is_none());
+    // Attached, the list's cursor on no row: the same.
+    app.select(None);
+    app.read_over(hand(), None, None);
+    app.pick_wait().await;
+    assert_eq!(opened(&app), on_list);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.reader.as_ref().unwrap().path, f.repo.join("docs/notes.md"));
+}
+
+#[tokio::test]
+async fn the_default_plan_is_the_newest_unread_else_the_newest_written() {
+    let f = fixture();
+    written_in_order(&f, &["docs/notes.md", "PLAN.md"]);
+    // Newer than either, never written: git says it is new.
+    std::fs::write(f.repo.join("LATER.md"), "# Later\n").unwrap();
+    touch(&f.repo.join("LATER.md"), Timestamp::now());
+    wrote::mark_read(&f.home, &f.repo.join("PLAN.md")).unwrap();
+    let mut app = list(&f);
+    ctrl(&mut app, ']');
+    app.pick_wait().await;
+    assert_eq!(under_cursor(&app), f.repo.join("docs/notes.md"), "unread before newer");
+    press(&mut app, KeyCode::Esc);
+    // Every file read: the newest it wrote, before what is newer.
+    wrote::mark_read(&f.home, &f.repo.join("docs/notes.md")).unwrap();
+    app.reload();
+    ctrl(&mut app, ']');
+    app.pick_wait().await;
+    let (_, first, at, _) = opened(&app);
+    assert_eq!((first, at), (f.repo.join("PLAN.md"), f.repo.join("PLAN.md")));
+}
+
+#[tokio::test]
+async fn a_remembered_tab_that_would_hide_the_default_plan_gives_way_to_its_own() {
+    let f = fixture();
+    std::fs::write(
+        f.home.config_json(),
+        r#"{"badges": [], "reader": {"groups": [
+            {"name": "plans", "match": ["(^|/)PLAN\\.md$"]},
+            {"name": "docs", "match": ["^docs/"]}
+        ]}}"#,
+    )
+    .unwrap();
+    written_in_order(&f, &["docs/notes.md", "PLAN.md"]);
+    let mut app = list(&f);
+    app.pick_tab = Some("docs".into());
+    ctrl(&mut app, ']');
+    app.pick_wait().await;
+    let (_, _, at, tab) = opened(&app);
+    assert_eq!((at, tab), (f.repo.join("PLAN.md"), Some(0)), "on plans");
+    assert_eq!(app.pick_tab.as_deref(), Some("docs"), "still remembered");
+    press(&mut app, KeyCode::Esc);
+    // A remembered tab that holds it is kept.
+    app.pick_tab = Some("plans".into());
+    ctrl(&mut app, ']');
+    app.pick_wait().await;
+    assert_eq!(opened(&app).3, Some(0));
+    press(&mut app, KeyCode::Esc);
+    // For no session: nothing to put first, the remembered tab kept.
+    app.select(None);
+    app.pick_tab = Some("docs".into());
+    ctrl(&mut app, ']');
+    app.pick_wait().await;
+    let p = app.picker.as_ref().unwrap();
+    assert_eq!((p.target.as_deref(), p.folder.as_path()), (None, f.repo.as_path()));
+    assert_eq!(opened(&app).3, Some(1));
+}
+
+#[tokio::test]
+async fn ctrl_p_no_longer_opens_the_picker() {
+    let f = fixture();
+    written_in_order(&f, &["PLAN.md"]);
+    let mut app = list(&f);
+    ctrl(&mut app, 'p');
+    assert!(app.picker.is_none() && app.reader.is_none());
 }

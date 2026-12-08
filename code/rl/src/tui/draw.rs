@@ -423,6 +423,8 @@ impl App {
         }
         if self.picker.is_some() {
             self.draw_picker(f, a.list);
+        } else if !self.help {
+            self.draw_command_menu(f, a.list, self.selected_y());
         }
         f.render_widget(Paragraph::new(self.bottom_lines(a.line.width)), a.line);
         let footer = Rect {
@@ -672,6 +674,9 @@ impl App {
                     enter keeps · esc puts back"
                 .into();
         }
+        if self.command_menu().is_some_and(|(cmds, _)| cmds.is_empty()) {
+            return "no such command · esc clears".into();
+        }
         if super::slash::is_command(self.cmd.line.text()) {
             return "enter runs it on the row · tab completes · ↑↓ picks the row · esc clears".into();
         }
@@ -762,6 +767,16 @@ impl App {
             },
             None => "to hide".into(),
         }
+    }
+
+    /// The screen row the row under the cursor was last drawn on, where it
+    /// shows.
+    fn selected_y(&self) -> Option<u16> {
+        let hit = self.hit.borrow();
+        let sel = self.sel.as_deref()?;
+        let at = hit.keys.iter().position(|k| k.as_deref() == Some(sel))?;
+        let y = at.checked_sub(hit.scroll)?;
+        Some(hit.area.y + y as u16).filter(|y| *y < hit.area.bottom())
     }
 
     fn draw_list(&self, f: &mut Frame, area: Rect, lines: &[ListLine]) {

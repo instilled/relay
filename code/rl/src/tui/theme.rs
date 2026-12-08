@@ -128,6 +128,14 @@ pub fn selected() -> Style {
         .fg(Color::Rgb(0xE8, 0xF0, 0xED))
 }
 
+/// The menu `/` shows: a band of its own over the list, stated outright as
+/// the selected row's is.
+pub fn menu() -> Style {
+    Style::default()
+        .bg(Color::Rgb(0x26, 0x2A, 0x30))
+        .fg(Color::Rgb(0xE8, 0xF0, 0xED))
+}
+
 /// Selected text in a line being typed (a name being renamed): the accent
 /// behind it, near-white on it, stated outright like the selected row's band.
 pub fn selection() -> Style {

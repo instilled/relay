@@ -269,6 +269,7 @@ mod tests {
             kind: RunKind::Agent,
             repo: None,
             docs: None,
+            pid: None,
             session: Session {
                 harness: "claude".into(),
                 owner,

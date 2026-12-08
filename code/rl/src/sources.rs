@@ -408,6 +408,9 @@ pub struct Row {
     /// The markdown files it wrote and what its tag says (`docs::read`);
     /// none until the list's read looks, and where it wrote none.
     pub docs: Option<crate::docs::Docs>,
+    /// Its agent's process, as its hooks last said (`HookState::pid`):
+    /// what its last reply is kept by (`store::replies`).
+    pub pid: Option<u32>,
 }
 
 /// Every row, held first, then those open in other terminals, then the
@@ -420,6 +423,12 @@ pub struct Row {
 /// sessions at least once — until then, a hooked row of one may be among
 /// them, and is not carried on. Each folder's repository is looked for once.
 pub fn rows(held: &[Held], hooked: &[HookState], native: &[NativeRow], answered: &BTreeSet<String>) -> Vec<Row> {
+    // A harness's own session's hooks tell its agent's pid, though the row
+    // is the harness's.
+    let pids: HashMap<(&str, &str), u32> = hooked
+        .iter()
+        .filter_map(|h| Some(((h.agent.as_str(), h.session_id.as_str()), h.pid?)))
+        .collect();
     let held_ids: HashSet<&str> = held
         .iter()
         .filter_map(|h| h.hook.as_ref().map(|k| k.session_id.as_str()))
@@ -466,6 +475,9 @@ pub fn rows(held: &[Held], hooked: &[HookState], native: &[NativeRow], answered:
         .collect();
     let mut repos: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     for r in &mut rows {
+        if r.pid.is_none() {
+            r.pid = pids.get(&(r.harness.as_str(), r.session.session_id.as_str())).copied();
+        }
         r.repo = repos
             .entry(r.cwd.clone())
             .or_insert_with(|| crate::git::project(&r.cwd))
@@ -557,6 +569,7 @@ fn held_row(h: &Held) -> Row {
         kind: m.kind,
         repo: None,
         docs: None,
+        pid: h.hook.as_ref().and_then(|k| k.pid),
         session,
     }
 }
@@ -642,6 +655,7 @@ fn elsewhere_row(hook: Option<&HookState>, listed: Option<&NativeRow>, answered:
         kind: RunKind::Agent,
         repo: None,
         docs: None,
+        pid: None,
         session,
     }
 }
@@ -692,6 +706,7 @@ fn native_row(n: &NativeRow) -> Row {
         kind: RunKind::Agent,
         repo: None,
         docs: None,
+        pid: None,
         session,
     }
 }

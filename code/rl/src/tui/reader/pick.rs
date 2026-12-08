@@ -1,4 +1,4 @@
-//! `ctrl+p` on a row (or `/open` with nothing after it): the markdown files
+//! `ctrl+]` on a row or attached (or `/open` alone): the markdown files
 //! of the checkout its session works in (its own worktree, where it has
 //! one) first, then what changed or is on the branch only in the project's
 //! other worktrees; on a row that is no session, every checkout's together,
@@ -753,6 +753,12 @@ pub struct Picker {
     pub target: Option<String>,
     /// What that session wrote, to put first (`put_first`).
     pub first: Vec<(PathBuf, bool)>,
+    /// Its default plan (`default_plan`), canonical: at the top, before
+    /// the rest of what it wrote.
+    pub plan: Option<PathBuf>,
+    /// The tab is still to be settled on the plan's, once the files come:
+    /// a remembered tab that would hide it gives way (`settle_tab`).
+    pub settle: bool,
     pub top: Cell<usize>,
     /// Where its rows were drawn, for the mouse: their area, and which of
     /// the shown files each row is (none for a group's heading).
@@ -864,6 +870,26 @@ impl Picker {
         self.at = 0;
         self.moved = false;
         self.top.set(0);
+    }
+
+    /// Once the files first come: where the tab shown would hide the
+    /// default plan, the tab that holds it (else `all`), the cursor on it
+    /// at the top. The tab remembered stays as it was.
+    fn settle_tab(&mut self) {
+        if !std::mem::take(&mut self.settle) {
+            return;
+        }
+        let Some(c) = self.cands.as_deref().and_then(|c| c.first()) else {
+            return;
+        };
+        if self.plan.as_ref() != Some(&c.full) {
+            return;
+        }
+        let its = c.tab;
+        if self.tab().is_some_and(|t| t != its) {
+            let tabs = self.tabs();
+            self.choose(tabs.contains(&Some(its)).then_some(its));
+        }
     }
 
     /// The name of the tab chosen, to remember.
@@ -990,29 +1016,51 @@ pub fn written(r: &crate::sources::Row) -> Vec<(PathBuf, bool)> {
         .collect()
 }
 
+/// The file a row's session wrote to read first, its default plan: the
+/// newest that wants you, else the newest it wrote (`Docs::files`' order).
+pub fn default_plan(r: &crate::sources::Row) -> Option<PathBuf> {
+    r.docs.as_ref()?.files.first().map(|f| f.path.clone())
+}
+
 impl App {
-    /// `ctrl+p`, or `/open` alone: the picker over the project of the row
-    /// under the cursor, its files asked for off the list's thread.
+    /// `read` (`ctrl+]`) on the list, or `/open` alone: the picker for the
+    /// row under the cursor (`open_picker_for`); on no session's row, over
+    /// the project the cursor is on.
     pub(in crate::tui) fn open_picker(&mut self) {
         if self.edit_refuses() {
             return;
         }
-        let folder = self.reading_folder();
-        let (target, first) = match self.selected() {
-            Some(crate::rows::Line::Session(r)) => (Some(r.key.clone()), written(r)),
-            _ => (None, Vec::new()),
+        let key = match self.selected() {
+            Some(crate::rows::Line::Session(r)) => Some(r.key.clone()),
+            _ => None,
         };
-        self.open_picker_in(folder, target, first);
+        let elsewhere = self.line_folder();
+        self.open_picker_for(key, elsewhere);
+    }
+
+    /// The picker for the session `key`, on the list or attached alike:
+    /// over the folder it reads in (`reading_folder_of`), what it wrote
+    /// first, its default plan at the top under the cursor. Where it has
+    /// no row (or for no session), over `elsewhere`, nothing first.
+    pub(in crate::tui) fn open_picker_for(&mut self, key: Option<String>, elsewhere: PathBuf) {
+        let row = key.as_ref().and_then(|k| self.rows.iter().find(|r| &r.key == k));
+        let (folder, first, plan) = match row {
+            Some(r) => (self.reading_folder_of(r), written(r), default_plan(r)),
+            None => (elsewhere, Vec::new(), None),
+        };
+        self.open_picker_in(folder, key, first, plan);
     }
 
     /// The picker over `folder`, its notes going to the row `target`, the
-    /// files `first` before the rest.
+    /// files `first` before the rest, and `plan` before them all.
     pub(in crate::tui) fn open_picker_in(
         &mut self,
         folder: PathBuf,
         target: Option<String>,
         first: Vec<(PathBuf, bool)>,
+        plan: Option<PathBuf>,
     ) {
+        let plan = plan.map(|p| std::fs::canonicalize(&p).unwrap_or(p));
         let name = Names::new(&self.config.list.names)
             .workspace(&crate::git::project(&folder).unwrap_or_else(|| folder.clone()));
         let branch = crate::git::checkout(&folder)
@@ -1037,6 +1085,8 @@ impl App {
             open: Default::default(),
             target,
             first,
+            settle: plan.is_some(),
+            plan,
             top: Cell::new(0),
             hit: RefCell::default(),
             groups,
@@ -1137,7 +1187,14 @@ impl App {
         if !p.mixed {
             rank_order(&mut cands);
         }
+        if let Some(plan) = &p.plan
+            && let Some(i) = cands.iter().position(|c| &c.full == plan)
+        {
+            let c = cands.remove(i);
+            cands.insert(0, c);
+        }
         p.replace(cands);
+        p.settle_tab();
     }
 
     /// Waits for the files asked for, and takes them.
@@ -1768,6 +1825,8 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             open: Default::default(),
             target: None,
             first: Vec::new(),
+            plan: None,
+            settle: false,
             top: Cell::new(0),
             hit: RefCell::default(),
             groups: Groups::default(),
@@ -1831,6 +1890,8 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             open: Default::default(),
             target: None,
             first: Vec::new(),
+            plan: None,
+            settle: false,
             top: Cell::new(0),
             hit: RefCell::default(),
             groups: Groups::default(),

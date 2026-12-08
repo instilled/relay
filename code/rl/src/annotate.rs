@@ -55,7 +55,7 @@ pub async fn edit(home: &Home, args: &[OsString]) -> Result<()> {
 
 /// When process `pid` started, as `ps -o etime=` tells (a second early, as
 /// it counts whole seconds); none where that cannot be read.
-fn started(pid: u32) -> Option<SystemTime> {
+pub(crate) fn started(pid: u32) -> Option<SystemTime> {
     let out = std::process::Command::new("ps")
         .args(["-o", "etime=", "-p", &pid.to_string()])
         .stdin(std::process::Stdio::null())

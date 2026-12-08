@@ -395,6 +395,14 @@ impl CmdLine {
         }
     }
 
+    /// A `tab` cycle through commands' names under way: what it goes
+    /// through (`/colour`, `/config`), and which the line holds now.
+    pub fn name_cycle(&self) -> Option<(&[String], usize)> {
+        let c = self.cycle.as_ref()?;
+        let on = c.shown == self.line.text() && c.head.is_empty() && slash::is_command(&c.shown);
+        on.then_some((c.cands.as_slice(), c.at))
+    }
+
     /// Any key but `tab` ends a cycle.
     pub fn typed(&mut self, ctx: &Ctx) {
         self.cycle = None;
