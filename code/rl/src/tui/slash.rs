@@ -251,12 +251,14 @@ const CONFIG: &str =
 const CONFIG_WHO: &str = "/config asks an agent session · put the cursor on one";
 
 /// The mail `/config <request>` sends: what you asked, and how to go about
-/// it.
-pub fn config_mail(request: &str, config: &Path) -> String {
+/// it: the guide (`config_guide`) and the config in Relay's home `relay`.
+pub fn config_mail(request: &str, relay: &Path) -> String {
     format!(
-        "Configure Relay: {}. Use the relay-config skill (Relay's config is {}); validate against config.schema.json, then tell me to restart rl.",
+        "Configure Relay: {}. Read {} first; edit {}, validate it against {}, then tell me to restart rl.",
         request.trim().trim_end_matches('.'),
-        config.display()
+        relay.join(crate::config_guide::FILE).display(),
+        relay.join("config.json").display(),
+        crate::schema::FILE,
     )
 }
 
@@ -347,7 +349,7 @@ impl App {
         };
         let address = Names::new(&self.config.list.names).title(&row).to_string();
         let to = crate::mcp::Recipient::of_row(&self.home, &self.rows, &row, &address);
-        let text = config_mail(request, &self.home.config_json());
+        let text = config_mail(request, self.home.path());
         let (home, harnesses) = (self.home.clone(), self.harnesses);
         self.say(format!("asking {address} to configure relay…"));
         self.work.spawn_blocking(move || {

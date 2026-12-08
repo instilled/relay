@@ -27,7 +27,7 @@ use rl_detect::Registry;
 use rl_detect::harness::{self, Harness};
 use rl_detect::mcp_entry::{SERVER, Want};
 use rl_detect::registry::{Profile, find_bin};
-use rl_detect::setup::{Part as Piece, SKILL};
+use rl_detect::setup::Part as Piece;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -342,7 +342,6 @@ pub fn apply(home: &Home, name: &str, what: &What, host: &Host) -> Result<String
     Ok(match p.what() {
         What::Hooks => "hooks installed".into(),
         What::Mcp => format!("mcp {SERVER} registered"),
-        What::Skill => format!("skill {SKILL} written"),
         What::Setting { key, .. } if changed => format!("{key} set to {}", p.value().unwrap_or_default()),
         What::Setting { .. } => "already set".into(),
     })
@@ -374,7 +373,6 @@ fn want(home: &Home, rl_bin: &Path, env: &impl Fn(&str) -> Option<OsString>) -> 
     Want {
         rl: rl_bin.to_string_lossy().into_owned(),
         relay_home: relay_home(home, env),
-        skill: Some(crate::skill::text()),
     }
 }
 
@@ -411,7 +409,6 @@ fn one(
                 match p.what() {
                     What::Hooks => parts.push("hooks removed".to_string()),
                     What::Mcp => parts.push(mcp_line(p, "removed")),
-                    What::Skill => parts.push(format!("skill {SKILL} removed ({})", tilde(p.file(), env))),
                     What::Setting { .. } => {}
                 }
             }
@@ -432,10 +429,6 @@ fn one(
                 What::Mcp => {
                     p.apply(want).with_context(|| name.to_string())?;
                     parts.push(mcp_line(p, "registered"));
-                }
-                What::Skill => {
-                    p.apply(want).with_context(|| name.to_string())?;
-                    parts.push(format!("skill {SKILL} written ({})", tilde(p.file(), env)));
                 }
                 What::Setting { .. } => {}
             }
@@ -641,11 +634,7 @@ mod tests {
         // One line per harness, and the profile's note after codex's.
         assert_eq!(changes(&lines), 4, "{lines:?}");
         assert!(
-            lines.contains(
-                &"antigravity: mcp relay registered (~/.gemini/config/mcp_config.json) · \
-                  skill relay-config written (~/.gemini/config/skills/relay-config/SKILL.md)"
-                    .to_string()
-            ),
+            lines.contains(&"antigravity: mcp relay registered (~/.gemini/config/mcp_config.json)".to_string()),
             "no hooks of its own yet, only the server: {lines:?}"
         );
         assert_eq!(f.agy_calls(), [AGY_ADD], "through agy mcp");
@@ -657,30 +646,26 @@ mod tests {
         assert!(
             lines.contains(
                 &"claude: hooks installed · mcp relay registered (~/.claude.json) · \
-                  skill relay-config written (~/.claude/skills/relay-config/SKILL.md) · \
                   leftArrowOpensAgents set to false (~/.claude.json)"
                     .to_string()
             ),
             "{lines:?}"
         );
         assert_eq!(f.json(".claude.json")["leftArrowOpensAgents"], json!(false));
-        assert!(lines.iter().any(|l| l.starts_with("codex: hooks installed")
-            && l.ends_with("skill relay-config written (~/.agents/skills/relay-config/SKILL.md)")));
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.ends_with("skill relay-config written (~/.gemini/skills/relay-config/SKILL.md)"))
-        );
-        let skill = std::fs::read_to_string(f.dir.join(".claude/skills/relay-config/SKILL.md")).unwrap();
-        assert_eq!(skill, crate::skill::text());
-        for dir in [".agents/skills", ".gemini/skills", ".gemini/config/skills"] {
-            let s = std::fs::read_to_string(f.dir.join(dir).join("relay-config/SKILL.md")).unwrap();
-            assert_eq!(s, skill, "{dir}");
+        assert!(lines.iter().any(|l| l.starts_with("codex: hooks installed")));
+        assert!(lines.iter().all(|l| !l.contains("skill")), "{lines:?}");
+        for dir in [".claude", ".codex", ".agents", ".gemini", ".gemini/config"] {
+            assert!(!f.dir.join(dir).join("skills").exists(), "no skill in {dir}");
         }
         assert_eq!(
             std::fs::read_to_string(crate::schema::path(&f.home)).unwrap(),
             crate::schema::text(),
             "the schema beside the config"
+        );
+        assert_eq!(
+            std::fs::read_to_string(crate::config_guide::path(&f.home)).unwrap(),
+            crate::config_guide::text(),
+            "and the guide"
         );
         assert!(lines.iter().any(|l| l.contains(
             "gemini: hooks installed · mcp relay registered (~/.gemini/settings.json) (gemini mcp format unverified)"
@@ -761,30 +746,28 @@ mod tests {
         assert_eq!(
             f.check(RL),
             [
-                "antigravity: mcp relay missing · skill relay-config missing",
-                "claude: hooks missing · mcp relay missing · skill relay-config missing · ← opens agents on",
-                "codex: hooks missing · mcp relay missing · skill relay-config missing",
-                "gemini: hooks missing · mcp relay missing · skill relay-config missing",
+                "antigravity: mcp relay missing",
+                "claude: hooks missing · mcp relay missing · ← opens agents on",
+                "codex: hooks missing · mcp relay missing",
+                "gemini: hooks missing · mcp relay missing",
             ]
         );
         assert_eq!(f.files(), before, "nothing written");
         let claude = &f.try_check(&["claude"], RL).unwrap()[0];
         assert_eq!(
             claude.touches(),
-            "claude: ~/.claude/settings.json (hooks) · ~/.claude.json (mcp relay, ← opens agents on) · \
-             ~/.claude/skills/relay-config/SKILL.md (skill relay-config)"
+            "claude: ~/.claude/settings.json (hooks) · ~/.claude.json (mcp relay, ← opens agents on)"
         );
         assert!(f.claude_calls().is_empty() && f.agy_calls().is_empty(), "no CLI run");
         let codex = &f.try_check(&["codex"], RL).unwrap()[0];
         assert_eq!(
             codex.touches(),
-            "codex: ~/.codex/hooks.json (hooks) · ~/.codex/config.toml (mcp relay) · \
-             ~/.agents/skills/relay-config/SKILL.md (skill relay-config)"
+            "codex: ~/.codex/hooks.json (hooks) · ~/.codex/config.toml (mcp relay)"
         );
         let gemini = &f.try_check(&["gemini"], RL).unwrap()[0];
         assert_eq!(
             gemini.touches(),
-            "gemini: ~/.gemini/settings.json (hooks, mcp relay) · ~/.gemini/skills/relay-config/SKILL.md (skill relay-config)",
+            "gemini: ~/.gemini/settings.json (hooks, mcp relay)",
             "one file named once"
         );
 
@@ -847,20 +830,16 @@ mod tests {
         let f = Fixture::new();
         let host = f.host();
         let codex = host.need_of(&f.home, "codex").unwrap().unwrap();
-        assert_eq!(codex.items.len(), 3);
+        assert_eq!(codex.items.len(), 2);
         assert_eq!(apply(&f.home, "codex", &What::Hooks, &host).unwrap(), "hooks installed");
         let left = host.need_of(&f.home, "codex").unwrap().unwrap();
         assert_eq!(
             left.items.iter().map(|p| p.what.clone()).collect::<Vec<_>>(),
-            [What::Mcp, What::Skill]
+            [What::Mcp]
         );
         assert_eq!(
             apply(&f.home, "codex", &What::Mcp, &host).unwrap(),
             "mcp relay registered"
-        );
-        assert_eq!(
-            apply(&f.home, "codex", &What::Skill, &host).unwrap(),
-            "skill relay-config written"
         );
         assert_eq!(host.need_of(&f.home, "codex").unwrap(), None);
 
@@ -888,6 +867,7 @@ mod tests {
         remember(&f.home, &host).unwrap();
         assert!(f.home.config_json().exists());
         assert!(crate::schema::path(&f.home).exists(), "and the schema");
+        assert!(crate::config_guide::path(&f.home).exists(), "and the guide");
     }
 
     #[test]
@@ -898,7 +878,7 @@ mod tests {
         assert_eq!(declined(&f.home).unwrap(), std::slice::from_ref(&left));
         assert!(
             f.check(RL)
-                .contains(&"claude: hooks missing · mcp relay missing · skill relay-config missing".to_string()),
+                .contains(&"claude: hooks missing · mcp relay missing".to_string()),
             "{:?}",
             f.check(RL)
         );
@@ -998,22 +978,7 @@ mod tests {
         f.run(&[], false);
         let lines = f.run(&[], true);
         assert_eq!(lines.len(), 4, "{lines:?}");
-        assert!(
-            lines.contains(
-                &"antigravity: mcp relay removed (~/.gemini/config/mcp_config.json) · \
-              skill relay-config removed (~/.gemini/config/skills/relay-config/SKILL.md)"
-                    .to_string()
-            )
-        );
-        for dir in [
-            ".claude/skills",
-            ".agents/skills",
-            ".gemini/skills",
-            ".gemini/config/skills",
-        ] {
-            assert!(!f.dir.join(dir).join("relay-config").exists(), "{dir}");
-            assert!(f.dir.join(dir).exists(), "the skills folder stays: {dir}");
-        }
+        assert!(lines.contains(&"antigravity: mcp relay removed (~/.gemini/config/mcp_config.json)".to_string()));
         assert_eq!(f.agy_calls().last().map(String::as_str), Some("mcp remove relay"));
         assert_eq!(f.json(AGY_FILE), json!({"mcpServers": {}}));
         assert!(
@@ -1177,11 +1142,7 @@ mod tests {
         // Taking Relay out leaves it: it is yours by then. (The stand-in
         // `claude mcp remove` keeps no other key; the real one does.)
         let removed = f.run(&["claude"], true);
-        assert_eq!(
-            removed,
-            ["claude: hooks removed · mcp relay removed (~/.claude.json) · \
-              skill relay-config removed (~/.claude/skills/relay-config/SKILL.md)"]
-        );
+        assert_eq!(removed, ["claude: hooks removed · mcp relay removed (~/.claude.json)"]);
     }
 
     #[test]
@@ -1212,45 +1173,6 @@ mod tests {
         );
         assert!(other.join("x/config.toml").exists() && other.join("x/hooks.json").exists());
         assert!(!f.dir.join(".claude.json").exists() && !f.dir.join(".codex").exists());
-        assert!(
-            other.join("c/skills/relay-config/SKILL.md").exists(),
-            "Claude's skills there too"
-        );
-        assert!(!f.dir.join(".claude").exists());
-        // Codex's user skills are $HOME's, wherever its config is.
-        assert!(f.dir.join(".agents/skills/relay-config/SKILL.md").exists());
-    }
-
-    #[test]
-    fn a_stale_skill_is_named_and_rewritten_and_one_not_relays_is_never_removed() {
-        let f = Fixture::new();
-        f.run(&["codex"], false);
-        let skill = ".agents/skills/relay-config/SKILL.md";
-        f.put(skill, "---\nname: relay-config\ndescription: old\n---\n");
-        let codex = |f: &Fixture| -> Vec<String> {
-            f.try_check(&["codex"], RL)
-                .unwrap()
-                .iter()
-                .map(Need::to_string)
-                .collect()
-        };
-        assert_eq!(codex(&f), ["codex: skill relay-config stale"]);
-        assert_eq!(
-            f.run(&["codex"], false),
-            ["codex: skill relay-config written (~/.agents/skills/relay-config/SKILL.md)"]
-        );
-        assert!(codex(&f).is_empty());
-        f.put(skill, "---\nname: mine\n---\nmy own\n");
-        let removed = f.run(&["codex"], true);
-        assert!(removed.iter().all(|l| !l.contains("skill")), "{removed:?}");
-        assert_eq!(
-            std::fs::read_to_string(f.dir.join(skill)).unwrap(),
-            "---\nname: mine\n---\nmy own\n"
-        );
-        // Declined: never written.
-        set_declined(&f.home, &["gemini/skill".to_string()], &[]).unwrap();
-        f.run(&["gemini"], false);
-        assert!(!f.dir.join(".gemini/skills").exists());
     }
 
     #[test]

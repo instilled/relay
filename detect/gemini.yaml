@@ -48,9 +48,3 @@ sessions:
 mcp:
   file: ["$GEMINI_CLI_HOME/.gemini/settings.json", "~/.gemini/settings.json"]
   note: gemini mcp format unverified
-# Where `rl setup` puts Relay's skill (`relay-config/SKILL.md`): Gemini's
-# user skills, ~/.gemini/skills (geminicli.com/docs/cli/skills on
-# 2026-12-08), under $GEMINI_CLI_HOME as its settings are. It reads Codex's
-# ~/.agents/skills too: the same skill there is the same text.
-skills:
-  dir: ["$GEMINI_CLI_HOME/.gemini/skills", "~/.gemini/skills"]

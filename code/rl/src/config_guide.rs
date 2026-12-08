@@ -1,14 +1,25 @@
-//! The `relay-config` skill `rl setup` puts where a harness loads skills
-//! (a profile's `skills`): how an agent changes Relay's `config.json` for
-//! you. Its key reference is `schema::reference`, made from the same table
-//! as `config.schema.json`.
+//! `config.md`, the guide `rl` writes beside `config.json` with
+//! `config.schema.json` (`schema::ensure`): how an agent changes Relay's
+//! config for you; `/config` points it here. Its key reference is
+//! `schema::reference`, made from the same table as the schema. Relay puts
+//! nothing in a harness's own folders for this.
 
-use rl_detect::setup::SKILL;
+use anyhow::{Context as _, Result};
+use rl_core::Home;
+use std::path::PathBuf;
 
-/// What the skill says before its key reference.
+/// The guide's file name, beside `config.json`.
+pub const FILE: &str = "config.md";
+
+/// Where the guide is.
+pub fn path(home: &Home) -> PathBuf {
+    home.path().join(FILE)
+}
+
+/// What the guide says before its key reference.
 const BODY: &str = r#"# Relay config
 
-Relay (`rl`) keeps its settings in `$RELAY_HOME/config.json` (default `~/.relay/config.json`). Beside it, `rl` writes `config.schema.json`, the JSON Schema of every key. Edit the file directly: there is no command or tool for it.
+Relay (`rl`) keeps its settings in `$RELAY_HOME/config.json` (default `~/.relay/config.json`). Beside it, `rl` writes `config.schema.json`, the JSON Schema of every key, and this guide (`config.md`). Edit the file directly: there is no command or tool for it.
 
 ## Rules
 
@@ -58,12 +69,22 @@ Other keys to leave a session, group by state, a typed line a Claude prompt:
 
 "#;
 
-/// The skill's `SKILL.md`.
+/// The guide as written.
 pub fn text() -> String {
-    format!(
-        "---\nname: {SKILL}\ndescription: Configure Relay (the rl agent list) by editing its config.json. Use when asked to change Relay settings: reader groups or tabs, which markdown to ignore or read, plans, keys (detach, read, back), list options (grouping, shown rows, default harness, projects), colours, names, badges or harnesses.\n---\n\n{BODY}{}",
-        crate::schema::reference()
-    )
+    format!("{BODY}{}", crate::schema::reference())
+}
+
+/// Writes the guide beside `config.json` where it is missing or not this
+/// `rl`'s. Whether it wrote.
+pub fn ensure(home: &Home) -> Result<bool> {
+    let p = path(home);
+    let want = text();
+    if std::fs::read(&p).is_ok_and(|b| b == want.as_bytes()) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(home.path())?;
+    rl_core::atomic::write(&p, want.as_bytes()).with_context(|| p.display().to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -71,12 +92,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_has_frontmatter_rules_recipes_and_every_key() {
+    fn ensure_writes_it_once_and_again_when_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path().join("relay"));
+        assert!(ensure(&home).unwrap(), "missing: written");
+        assert!(!ensure(&home).unwrap(), "the same: left");
+        std::fs::write(path(&home), "old").unwrap();
+        assert!(ensure(&home).unwrap(), "stale: written");
+        assert_eq!(std::fs::read_to_string(path(&home)).unwrap(), text());
+    }
+
+    #[test]
+    fn it_has_rules_recipes_and_every_key() {
         let t = text();
-        assert!(
-            t.starts_with("---\nname: relay-config\ndescription: Configure Relay"),
-            "{t}"
-        );
+        assert!(t.starts_with("# Relay config\n\n"), "no frontmatter: {t}");
         assert!(t.contains("config.schema.json") && t.contains("rl doctor") && t.contains("restart"));
         for k in crate::schema::paths() {
             let last = k.rsplit('.').next().unwrap();

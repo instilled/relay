@@ -84,8 +84,3 @@ sessions:
 # session's variables reach the server.
 mcp:
   file: ["$CODEX_HOME/config.toml", "~/.codex/config.toml"]
-# Where `rl setup` puts Relay's skill (`relay-config/SKILL.md`): Codex's
-# USER skills are $HOME/.agents/skills (learn.chatgpt.com/docs/build-skills
-# on 2026-12-08); nothing says $CODEX_HOME moves them.
-skills:
-  dir: ["~/.agents/skills"]

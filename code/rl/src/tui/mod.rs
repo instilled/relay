@@ -68,9 +68,9 @@ pub async fn run(home: &Home) -> Result<()> {
     if let Err(e) = badges::seed(home) {
         tracing::debug!("badges not seeded: {e:#}");
     }
-    // `config.schema.json`, where it is missing or another rl's.
+    // `config.schema.json` and `config.md`, where missing or another rl's.
     if let Err(e) = crate::schema::ensure(home) {
-        tracing::debug!("config schema not written: {e:#}");
+        tracing::debug!("config schema or guide not written: {e:#}");
     }
     drop(store);
     let made = trace::span("start.app");

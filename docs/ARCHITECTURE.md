@@ -43,6 +43,7 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | `read.json` | each file you have read in the reader, as it stood (its last change) then |
 | `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them), `reader.groups` (an ordered list of `{"name", "match": [regex], "quiet"}` over the same path: a file is the first group's whose regex matches, after `ignore`, else the implicit `rest`'s; names unique, not empty, not `all`; a `rest` entry takes `quiet` only, a `match` on it is an error; a bad regex is skipped and said as `ignore`'s are; none, or `rest` alone: one list, no tabs, no group named). Strict: an unknown field (`reader.plans`, or one in a group, too) is an error; `$schema` alone is allowed, kept, never added |
 | `config.schema.json` | the JSON Schema of `config.json` (`schema::json`, `additionalProperties: false`), written by `rl setup` and by the list's start where missing or stale |
+| `config.md` | the guide an agent reads to change `config.json` (`config_guide::text`: rules, recipes, the key reference from `schema::TOP`); `/config` points it here. Written with the schema, at the same moments (byte compare) |
 | `detect/*.yaml`, `plugins/` | your profile overrides; badge scripts (`gh-pr`) |
 | `drift/` | what Relay noticed a harness change in |
 | `trace.log` | phase timings, only under `RL_TRACE=1` |
@@ -210,20 +211,17 @@ through its hooks (`UserPromptSubmit`, `Stop`), the only output `rl hook` writes
 
 ## Setup and drift
 
-`rl setup` applies each harness's parts (`setup::Part`: hooks, MCP entry, the `relay-config` skill
-where its profile names a `skills` folder, settings key), each
+`rl setup` applies each harness's parts (`setup::Part`: hooks, MCP entry, settings key), each
 answering "would a run change this?" from the files alone, so `--check` runs no harness. Files are
 edited in place, keeping key order and comments; declined changes are remembered. On a terminal it
 is the wizard (`tui::wizard`, a pure state machine); otherwise plain lines.
 
 Every `config.json` key is described once, in `schema::TOP` (type, default, what it does, an
-example): `config.schema.json` and the skill's key reference (`skill::text`) are both made from it,
-and a test fails where a field of `config::File` is missing there. The skill goes to
-`$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills` (Claude), `~/.agents/skills` (Codex's user skills;
-`CODEX_HOME` does not move them), `$GEMINI_CLI_HOME/.gemini/skills` or `~/.gemini/skills` (Gemini) and
-`~/.gemini/config/skills` (Antigravity), as each harness's docs said on 2026-12-08. A `SKILL.md`
-there that is not Relay's is never removed. `/config <request>` mails the agent row under the cursor
-(`mcp::deliver`, as the reader's notes go) asking it to use the skill; MCP stays for messaging only.
+example): `config.schema.json` and the key reference in `config.md` (`config_guide::text`) are both
+made from it, and a test fails where a field of `config::File` is missing there. Both files sit in
+`$RELAY_HOME` only: Relay writes nothing into a harness's skills or instructions. `/config <request>`
+mails the agent row under the cursor (`mcp::deliver`, as the reader's notes go) to read `config.md`,
+edit `config.json` and validate it against the schema; MCP stays for messaging only.
 `rl doctor` names a config that does not load and each regex that is none.
 
 An expectation of a harness that fails where it is used is noticed (`rl_detect::drift::notice`) with

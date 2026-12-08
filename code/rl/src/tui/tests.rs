@@ -2245,7 +2245,7 @@ async fn what_you_declined_is_not_in_the_notice() {
     let f = fixture();
     std::fs::write(
         f.home.config_json(),
-        r#"{"badges": [], "setup": {"declined": ["antigravity/mcp", "antigravity/skill"]}}"#,
+        r#"{"badges": [], "setup": {"declined": ["antigravity/mcp"]}}"#,
     )
     .unwrap();
     let mut app = list(&f).await;
@@ -3035,9 +3035,11 @@ async fn slash_config_mails_the_agent_under_the_cursor_and_refuses_a_shell_or_no
     assert_eq!(
         got[0].text,
         format!(
-            "Configure Relay: put plans in their own tab. Use the relay-config skill (Relay's config is {}); validate against config.schema.json, then tell me to restart rl.",
-            f.home.config_json().display()
+            "Configure Relay: put plans in their own tab. Read {}/config.md first; edit {}/config.json, validate it against config.schema.json, then tell me to restart rl.",
+            f.home.path().display(),
+            f.home.path().display()
         )
     );
+    assert_eq!(f.home.path().join("config.json"), f.home.config_json());
     assert_eq!(app.flashing(), Some("sent to fix the login"));
 }

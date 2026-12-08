@@ -1,6 +1,6 @@
 //! Every key `config.json` takes, described once (`TOP`): the JSON Schema
 //! `rl` writes beside it (`config.schema.json`, `json`) and the key
-//! reference in the `relay-config` skill (`reference`) are both made from
+//! reference in the guide beside it (`config.md`, `config_guide`) are both made from
 //! it, and a test fails where a field of `config::File` is missing here.
 
 use anyhow::{Context as _, Result};
@@ -173,7 +173,7 @@ const SETUP: &[Key] = &[key(
     "declined",
     Ty::Strs,
     "[]",
-    "Setup changes you unticked, never made until removed from here: `<harness>/hooks`, `<harness>/mcp`, `<harness>/skill`, `<harness>/settings/<key>`.",
+    "Setup changes you unticked, never made until removed from here: `<harness>/hooks`, `<harness>/mcp`,`<harness>/settings/<key>`.",
     r#"["claude/settings/leftArrowOpensAgents"]"#,
 )];
 
@@ -383,17 +383,18 @@ pub fn text() -> String {
     s
 }
 
-/// Writes the schema beside `config.json` where it is missing or not this
-/// `rl`'s. Whether it wrote.
+/// Writes the schema and the guide (`config_guide`) beside `config.json`,
+/// each where it is missing or not this `rl`'s. Whether it wrote either.
 pub fn ensure(home: &Home) -> Result<bool> {
     let p = path(home);
     let want = text();
-    if std::fs::read(&p).is_ok_and(|b| b == want.as_bytes()) {
-        return Ok(false);
+    let mut wrote = false;
+    if !std::fs::read(&p).is_ok_and(|b| b == want.as_bytes()) {
+        std::fs::create_dir_all(home.path())?;
+        rl_core::atomic::write(&p, want.as_bytes()).with_context(|| p.display().to_string())?;
+        wrote = true;
     }
-    std::fs::create_dir_all(home.path())?;
-    rl_core::atomic::write(&p, want.as_bytes()).with_context(|| p.display().to_string())?;
-    Ok(true)
+    Ok(crate::config_guide::ensure(home)? || wrote)
 }
 
 /// The key reference, as markdown: a table per object, every key with its
@@ -633,6 +634,14 @@ mod tests {
         assert!(ensure(&home).unwrap(), "stale: written");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(path(&home)).unwrap()).unwrap();
         assert_eq!(v, json());
+        assert_eq!(
+            std::fs::read_to_string(crate::config_guide::path(&home)).unwrap(),
+            crate::config_guide::text(),
+            "and the guide beside it"
+        );
+        std::fs::write(crate::config_guide::path(&home), "old").unwrap();
+        assert!(ensure(&home).unwrap(), "the guide stale: written");
+        assert!(!ensure(&home).unwrap(), "both the same: left");
     }
 
     #[test]

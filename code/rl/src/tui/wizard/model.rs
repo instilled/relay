@@ -200,7 +200,6 @@ pub fn does_of(p: &Profile) -> Vec<String> {
 /// Why each part is wanted.
 const WHY_HOOKS: &str = "so the list knows when it needs you";
 const WHY_MCP: &str = "so agents can message each other";
-const WHY_SKILL: &str = "so an agent can change Relay's config for you";
 
 /// What `check` said of a harness, as the wizard says it; what is in
 /// `declined` unticked.
@@ -212,7 +211,6 @@ pub fn changes_of(p: &Profile, need: Option<Need>, declined: &[String]) -> Vec<C
             let (label, why) = match &part.what {
                 What::Hooks => ("hook".to_string(), WHY_HOOKS.to_string()),
                 What::Mcp => (format!("mcp {}", rl_detect::mcp_entry::SERVER), WHY_MCP.to_string()),
-                What::Skill => (format!("skill {}", rl_detect::setup::SKILL), WHY_SKILL.to_string()),
                 What::Setting { key, says } => p
                     .settings
                     .as_ref()
@@ -222,7 +220,6 @@ pub fn changes_of(p: &Profile, need: Option<Need>, declined: &[String]) -> Vec<C
             };
             let (sign, why) = match (&part.what, &part.state) {
                 (What::Setting { .. }, _) => ('~', why),
-                (What::Skill, State::Stale { .. }) => ('~', "it is out of date".to_string()),
                 (_, State::Missing) => ('+', why),
                 (_, State::Stale { was: Some(was) }) => ('~', format!("it points at {was}")),
                 (_, State::Stale { was: None }) => ('~', "it is turned off".to_string()),

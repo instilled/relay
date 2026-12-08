@@ -95,11 +95,6 @@ sessions:
 # `claude mcp add|remove --scope user`; Relay reads it to compare.
 mcp:
   file: ["$CLAUDE_CONFIG_DIR/.claude.json", "~/.claude.json"]
-# Where `rl setup` puts Relay's skill (`relay-config/SKILL.md`): Claude's
-# personal skills, ~/.claude/skills (code.claude.com/docs/en/skills on
-# 2026-12-08), under $CLAUDE_CONFIG_DIR with that set.
-skills:
-  dir: ["$CLAUDE_CONFIG_DIR/skills", "~/.claude/skills"]
 # What `rl setup` sets in Claude's global config, the same file: `←` on an
 # empty prompt opens Claude's agents view, and Relay's list is that view, so
 # it is turned off: a plain key, as Relay reads no screen. Claude has no

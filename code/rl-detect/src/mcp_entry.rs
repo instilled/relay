@@ -38,9 +38,6 @@ const MCP_CLI_WAIT: Duration = Duration::from_secs(30);
 pub struct Want {
     pub rl: String,
     pub relay_home: Option<String>,
-    /// Relay's skill, its `SKILL.md` as setup writes it; none, and setup
-    /// leaves skills as they are.
-    pub skill: Option<String>,
 }
 
 impl Want {
