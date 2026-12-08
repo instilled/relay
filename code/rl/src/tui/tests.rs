@@ -1485,22 +1485,47 @@ async fn the_filters_are_on_ctrl_keys_and_every_letter_types() {
     assert_eq!(app.cmd.line.text(), "ash");
     let p = Config::load(&f.home).unwrap().list;
     assert!(p.show_agents && p.show_shells && !p.show_hidden, "nothing flipped");
-    // ^a ^l ^o flip them, with text on the line or none.
-    for (c, what) in [('a', "agents"), ('l', "shells"), ('o', "hidden")] {
+    // ^l ^o flip them, with text on the line or none.
+    for (c, what) in [('l', "shells"), ('o', "hidden")] {
         ctrl(&mut app, c);
         assert_eq!(app.cmd.line.text(), "ash", "{c} leaves the line be");
         let p = Config::load(&f.home).unwrap().list;
         let now = match c {
-            'a' => !p.show_agents,
             'l' => !p.show_shells,
             _ => p.show_hidden,
         };
         assert!(now, "{what} flipped");
     }
-    press(&mut app, KeyCode::Esc);
+    // ^a, with text on the line, goes to its start, as a shell's does.
+    press(&mut app, KeyCode::End);
     ctrl(&mut app, 'a');
-    assert!(Config::load(&f.home).unwrap().list.show_agents, "on an empty line too");
-    // Home and end go to the line's ends; ^a is no longer one of them.
+    typed(&mut app, ">");
+    assert_eq!(app.cmd.line.text(), ">ash", "ctrl+a to the start");
+    assert!(
+        Config::load(&f.home).unwrap().list.show_agents,
+        "not the agents' filter"
+    );
+    // The same in a search with text.
+    press(&mut app, KeyCode::Esc);
+    ctrl(&mut app, 'f');
+    typed(&mut app, "ash");
+    ctrl(&mut app, 'a');
+    typed(&mut app, "s");
+    assert_eq!(app.search.as_ref().unwrap().line.text(), "sash");
+    assert!(
+        Config::load(&f.home).unwrap().list.show_agents,
+        "not in a search either"
+    );
+    press(&mut app, KeyCode::Esc);
+    // On an empty line it flips the agents.
+    ctrl(&mut app, 'a');
+    assert!(
+        !Config::load(&f.home).unwrap().list.show_agents,
+        "on an empty line it flips"
+    );
+    ctrl(&mut app, 'a');
+    assert!(Config::load(&f.home).unwrap().list.show_agents, "and back");
+    // Home and end go to the line's ends too.
     typed(&mut app, "make test");
     press(&mut app, KeyCode::Home);
     typed(&mut app, "x");
