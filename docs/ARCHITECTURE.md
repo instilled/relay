@@ -44,6 +44,7 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | `sessions/<name>/nudged` | when Relay last typed a mail nudge into a held session |
 | `notes/<project>-<hash>/<path>.json` | your notes on a file in the reader, by its path inside its checkout (every worktree of a repo shares them; outside git, `notes/<sha256 of path>.json`): draft, sent or resolved, each with the text it is on |
 | `wrote/<agent>/<id>.json`, `sessions/<name>/wrote.json` | the markdown a session wrote (its hooks) or asked you to read (`show`), newest first |
+| `replies/<agent>/<pid>.md` | the agent's last reply, written by its end-of-turn hook for `rl edit` (agy: `<pid>.path`, where its transcript is, the one place Relay reads a harness's own file); removed when the session ends or its pid is gone |
 | `read.json` | each file you have read in the reader, as it stood (its last change) then |
 | `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them), `reader.groups` (an ordered list of `{"name", "match": [regex], "quiet"}` over the same path: a file is the first group's whose regex matches, after `ignore`, else the implicit `rest`'s; names unique, not empty, not `all`; a `rest` entry takes `quiet` only, a `match` on it is an error; a bad regex is skipped and said as `ignore`'s are; none, or `rest` alone: one list, no tabs, no group named). Strict: an unknown field (`reader.plans`, or one in a group, too) is an error; `$schema` alone is allowed, kept, never added |
 | `config.schema.json` | the JSON Schema of `config.json` (`schema::json`, `additionalProperties: false`), written by `rl setup` and by the list's start where missing or stale |
@@ -86,6 +87,12 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   blocking thread once the cursor has rested on a row (150 ms), again every 1.5 s while it stays;
   an answer for a row the cursor has left is dropped, so a slow harness never holds up a key.
   Read only: nothing is sent to the session. `space` or `esc` shuts it.
+- **Annotate** (`annotate.rs`, `rl edit <file>`). `ctrl+g` in Claude, Codex or agy runs the harness's
+  editor, set to `rl edit`: Claude's `env.VISUAL` (user settings and Relay's held `--settings`), the
+  others' variable in the terminals Relay starts or attaches (`annotate_env`). A file that matches a
+  profile's `annotate.prompt` and whose agent has a recorded reply opens that reply in the reader alone
+  (`tui::edit`); `s` writes `> quote` and the notes into the file, `q` leaves it. Anything else goes to
+  your own editor (`$RL_EDITOR`, the `VISUAL` setup replaced, `$EDITOR`, `vi`).
 - **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+p`, a picker of markdown files from
   `git ls-files`: on a session, its own checkout's first (its worktree where it has one; what it
   wrote unread, then changed, new and `▤ on branch` before the rest, newest first: on branch is
@@ -234,7 +241,7 @@ from `Stop`/`SessionStart`, disarmed by any event that says it works, waits on y
 
 ## Setup and drift
 
-`rl setup` applies each harness's parts (`setup::Part`: hooks, MCP entry, settings key), each
+`rl setup` applies each harness's parts (`setup::Part`: hooks, MCP entry, settings key, the annotate editor, opt-in as `setup.annotate`), each
 answering "would a run change this?" from the files alone, so `--check` runs no harness. Files are
 edited in place, keeping key order and comments; declined changes are remembered. On a terminal it
 is the wizard (`tui::wizard`, a pure state machine); otherwise plain lines.
