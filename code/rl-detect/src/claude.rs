@@ -45,8 +45,9 @@ pub fn settings_path(home: &Home) -> PathBuf {
 }
 
 /// The settings document: one `command` hook per event, and the mail
-/// waiter beside them on `WAIT_EVENTS`.
-pub fn settings_json(rl_bin: &Path) -> Value {
+/// waiter beside them on `WAIT_EVENTS`; with `annotate`, the variable
+/// ctrl+g runs (`VISUAL`) set to Relay's editor in its `env`.
+pub fn settings_json(rl_bin: &Path, annotate: Option<&str>) -> Value {
     let rl = shell_quote(&rl_bin.to_string_lossy());
     let hooks: serde_json::Map<String, Value> = EVENTS
         .iter()
@@ -75,13 +76,18 @@ pub fn settings_json(rl_bin: &Path) -> Value {
             groups.push(waiter);
         }
     }
-    json!({ "hooks": hooks })
+    let mut doc = json!({ "hooks": hooks });
+    if let Some(var) = annotate {
+        let editor = crate::setup::editor_value(&rl_bin.to_string_lossy());
+        doc["env"] = json!({ var: editor });
+    }
+    doc
 }
 
 /// Writes (or refreshes) the settings file. Returns its path.
-pub fn write_settings(home: &Home, rl_bin: &Path) -> Result<PathBuf> {
+pub fn write_settings(home: &Home, rl_bin: &Path, annotate: Option<&str>) -> Result<PathBuf> {
     let path = settings_path(home);
-    let text = serde_json::to_string_pretty(&settings_json(rl_bin))? + "\n";
+    let text = serde_json::to_string_pretty(&settings_json(rl_bin, annotate))? + "\n";
     if std::fs::read_to_string(&path).ok().as_deref() != Some(&text) {
         std::fs::create_dir_all(path.parent().unwrap())?;
         rl_core::atomic::write(&path, text.as_bytes()).with_context(|| format!("writing {}", path.display()))?;
@@ -113,7 +119,7 @@ mod tests {
 
     #[test]
     fn settings_have_one_hook_per_event() {
-        let v = settings_json(Path::new("/opt/my tools/rl"));
+        let v = settings_json(Path::new("/opt/my tools/rl"), None);
         let hooks = v["hooks"].as_object().unwrap();
         assert_eq!(hooks.len(), EVENTS.len());
         assert_eq!(
@@ -128,7 +134,7 @@ mod tests {
             assert_eq!(waiter["timeout"], WAIT_TIMEOUT_SECS);
         }
         assert_eq!(
-            settings_json(Path::new("/usr/local/bin/rl"))["hooks"]["Stop"][0]["hooks"][0]["command"],
+            settings_json(Path::new("/usr/local/bin/rl"), None)["hooks"]["Stop"][0]["hooks"][0]["command"],
             "/usr/local/bin/rl hook claude Stop"
         );
     }
@@ -137,12 +143,12 @@ mod tests {
     fn write_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let home = Home::at(tmp.path());
-        let p = write_settings(&home, Path::new("/x/rl")).unwrap();
+        let p = write_settings(&home, Path::new("/x/rl"), None).unwrap();
         let m1 = std::fs::metadata(&p).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        write_settings(&home, Path::new("/x/rl")).unwrap();
+        write_settings(&home, Path::new("/x/rl"), None).unwrap();
         assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), m1);
-        write_settings(&home, Path::new("/y/rl")).unwrap();
+        write_settings(&home, Path::new("/y/rl"), None).unwrap();
         assert!(std::fs::read_to_string(&p).unwrap().contains("/y/rl hook"));
     }
 }

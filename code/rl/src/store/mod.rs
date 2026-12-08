@@ -3,6 +3,7 @@
 pub mod attached;
 pub mod mail;
 pub mod notes;
+pub mod replies;
 pub mod sessions;
 pub mod state;
 pub mod wrote;

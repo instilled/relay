@@ -95,6 +95,45 @@ pub async fn run(home: &Home) -> Result<()> {
     result
 }
 
+/// `rl edit`'s reader, made ready off screen: on `harness`'s last reply
+/// (`reply`), its `s` writing the notes into `into` (the harness's prompt
+/// file) and done. The agent's folder is this one's: the harness starts its
+/// editor where it works. An error, and nothing was shown.
+pub fn editing(home: &Home, reply: &std::path::Path, into: &std::path::Path, harness: &str) -> Result<App> {
+    home.ensure_store()?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    App::editing(home.clone(), reply, into, harness, &cwd)
+}
+
+/// `rl edit`: the reader alone (`editing`) on this terminal until it is
+/// done. `q` leaves `into` as it was.
+pub async fn edit(mut app: App) -> Result<()> {
+    guard_panics();
+    let (mut terminal, settling) = take_screen();
+    let mut title = String::new();
+    // Inside, so a first frame that fails gives the screen back too.
+    let result: Result<()> = async {
+        app.frame(&mut terminal, &mut title)?;
+        settling.done();
+        let mut input = EventStream::new();
+        while !app.quit && app.reader.is_some() {
+            app.frame(&mut terminal, &mut title)?;
+            tokio::select! {
+                ev = input.next() => app.events(ev, &mut input).await?,
+                Some(done) = app.work.join_next(), if !app.work.is_empty() => {
+                    if let Ok(d) = done {
+                        app.done(d);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+    leave_screen();
+    result
+}
+
 impl App {
     /// Runs until `^c ^c` or a signal in `stop`; whether the screen is ours
     /// still (it is not where a stop came during an attach).
@@ -549,17 +588,27 @@ async fn hand_over(
             let here = here.or_else(|| mark(home, &hand.key));
             let ran = match paused {
                 Some(p) => attach::native::resume(*p, title, watch).await,
-                None => attach::native::hold(argv, None, title, watch).await,
+                None => attach::native::hold(argv, None, &annotate_env(home, &hand.harness), title, watch).await,
             };
             native_handed(title, ran, here)
         }
         To::Here { argv, cwd } => {
             let ran = match paused {
                 Some(p) => attach::native::resume(*p, title, watch).await,
-                None => attach::native::hold(argv, Some(cwd), title, watch).await,
+                None => attach::native::hold(argv, Some(cwd), &annotate_env(home, &hand.harness), title, watch).await,
             };
             native_handed(title, ran, None)
         }
+    }
+}
+
+/// What a harness's terminal started here is run with for ctrl+g annotate
+/// (`annotate::annotate_env`), by its profile in `home`'s registry.
+fn annotate_env(home: &Home, harness: &str) -> Vec<(String, String)> {
+    let registry = rl_detect::Registry::load(home).unwrap_or_else(|_| rl_detect::Registry::builtin());
+    match (registry.profile(harness), std::env::current_exe()) {
+        (Some(p), Ok(rl)) => crate::annotate::annotate_env(home, p, &rl),
+        _ => Vec::new(),
     }
 }
 

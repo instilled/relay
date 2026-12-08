@@ -8,9 +8,16 @@
 //! Last, the keys a harness's profile `settings` names in its own global
 //! config (Claude's `leftArrowOpensAgents: false`), written into the file by
 //! `rl_detect::settings`: Claude has no command that sets them.
-//! Edits keep everything else in them; a file that does not read is left as
-//! it was. `--remove` takes out only Relay's hooks and server; the settings
-//! stay.
+//! Then ctrl+g annotate: Relay's editor as `env.VISUAL` in Claude's user
+//! settings (`What::Editor`), `setup.annotate` turned on, and the editor it
+//! replaced kept as `setup.editor_was` — where there was none of yours,
+//! your shell's `$VISUAL` (else `$EDITOR`) as `setup.editor_found`, a
+//! fallback for `rl edit` only, never put back (`keep_found`) — unless you
+//! declined `claude/annotate`. Edits keep everything else in them; a file
+//! that does not read is left as it was. `--remove` takes out only Relay's
+//! hooks, server and editor (`editor_was` put back where it is not Relay's
+//! own), clears both, deletes `replies/`, and turns annotate off; the
+//! settings stay.
 //!
 //! Each part answers "would a run change this?" from its files alone
 //! (`Place::need`); a run writes only what that names, and `--check`
@@ -52,15 +59,48 @@ pub fn run(
     let registry = Registry::load(home)?;
     let harnesses = select(&registry, only, remove, bin_of)?;
     let want = want(home, rl_bin, env);
+    let mut config = Config::load(home)?;
     // What you declined is never made; taking Relay out takes out all of it.
-    let declined = if remove { Vec::new() } else { declined(home)? };
+    let declined = if remove {
+        Vec::new()
+    } else {
+        config.setup.declined.clone()
+    };
+    let editor_was = config.setup.editor_was.clone();
     let mut lines = Vec::new();
+    let mut was = None;
     for h in &harnesses {
-        lines.extend(one(h.as_ref(), remove, &want, env, &declined)?);
+        let (said, had) = one(h.as_ref(), remove, &want, env, &declined, editor_was.as_deref())?;
+        lines.extend(said);
+        was = was.or(had);
     }
-    if !remove && only.is_empty() {
-        let mut config = Config::load(home)?;
-        config.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
+    let before = config.clone();
+    // Taken out where it was: everywhere, or for a harness named that has
+    // an editor of Relay's in its settings.
+    let editor_out = only.is_empty()
+        || harnesses
+            .iter()
+            .any(|h| h.setup(env).is_ok_and(|ps| ps.iter().any(|p| p.what() == What::Editor)));
+    if remove && editor_out {
+        // Your editor is back where it was: neither is kept any longer,
+        // nor any reply.
+        config.setup.annotate = false;
+        config.setup.editor_was = None;
+        config.setup.editor_found = None;
+        crate::store::replies::remove_all(home).context("removing replies/")?;
+    } else if !remove {
+        if only.is_empty() {
+            config.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
+        }
+        if was.is_some() {
+            config.setup.editor_was = was;
+        }
+        if !annotate_declined(&declined) {
+            config.setup.annotate = true;
+            keep_found(&mut config.setup, &|k| env(k).and_then(|v| v.into_string().ok()));
+        }
+    }
+    if config != before || (!remove && only.is_empty()) {
         config.save(home)?;
     }
     if !remove {
@@ -104,6 +144,54 @@ fn check_with(
         needs.extend(place.need(&want, env)?);
     }
     Ok(needs)
+}
+
+/// Whether ctrl+g annotate is among what you declined (`<harness>/annotate`).
+pub fn annotate_declined(declined: &[String]) -> bool {
+    let id = What::Editor.id("");
+    declined.iter().any(|d| d.ends_with(&id))
+}
+
+/// Turns ctrl+g annotate on or off (`config.json`'s `setup.annotate`), as
+/// the wizard's step for it says. Off, Relay's editor is taken back out of
+/// each harness's user settings, the one you had put back.
+pub fn set_annotate(home: &Home, host: &Host, on: bool) -> Result<()> {
+    let mut config = Config::load(home)?;
+    let before = config.clone();
+    config.setup.annotate = on;
+    if on {
+        keep_found(&mut config.setup, &host_env(host));
+    } else {
+        let env = |k: &str| (host.env)(k);
+        let registry = Registry::load(home)?;
+        for h in select(&registry, &[], true, &|p| (host.bin_of)(p))? {
+            for p in Place::of(h.as_ref(), &env)?.parts {
+                if p.what() == What::Editor {
+                    p.remove_restoring(config.setup.editor_was.as_deref())
+                        .with_context(|| h.info().name.clone())?;
+                }
+            }
+        }
+        config.setup.editor_was = None;
+        config.setup.editor_found = None;
+    }
+    if config != before || !home.config_json().exists() {
+        config.save(home)?;
+    }
+    Ok(())
+}
+
+/// Your own editor as setup finds it in its shell kept as
+/// `setup.editor_found` (`annotate::editor_found`), where the settings had
+/// none of yours (`setup.editor_was`): Claude's settings hide your shell's
+/// `VISUAL` from `rl edit`. Only ever a fallback: never put back.
+pub fn keep_found(setup: &mut crate::config::SetupPrefs, env: &dyn Fn(&str) -> Option<String>) {
+    setup.editor_found = crate::annotate::editor_found(setup.editor_was.as_deref(), setup.editor_found.as_deref(), env);
+}
+
+/// How `host` reads a variable, as text.
+pub fn host_env(host: &Host) -> impl Fn(&str) -> Option<String> + '_ {
+    |k| (host.env)(k).and_then(|v| v.into_string().ok())
 }
 
 /// The changes you declined (`config.json`'s `setup.declined`), by id
@@ -338,13 +426,33 @@ pub fn apply(home: &Home, name: &str, what: &What, host: &Host) -> Result<String
     let Some(p) = place.parts.iter().find(same) else {
         bail!("{name}: has no {what} to set up");
     };
-    let changed = p.apply(&want).with_context(|| name.to_string())?;
+    let (changed, was) = p.apply_was(&want).with_context(|| name.to_string())?;
+    if p.what() == What::Editor {
+        keep_editor(home, was, &host_env(host))?;
+    }
     Ok(match p.what() {
         What::Hooks => "hooks installed".into(),
         What::Mcp => format!("mcp {SERVER} registered"),
         What::Setting { key, .. } if changed => format!("{key} set to {}", p.value().unwrap_or_default()),
-        What::Setting { .. } => "already set".into(),
+        What::Editor if changed => "ctrl+g annotate set".into(),
+        What::Setting { .. } | What::Editor => "already set".into(),
     })
+}
+
+/// ctrl+g annotate on, and the editor it replaced (`was`, where there was
+/// one of yours) kept to put back; else your shell's (`keep_found`).
+fn keep_editor(home: &Home, was: Option<String>, env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
+    let mut config = Config::load(home)?;
+    let before = config.clone();
+    config.setup.annotate = true;
+    if was.is_some() {
+        config.setup.editor_was = was;
+    }
+    keep_found(&mut config.setup, env);
+    if config != before {
+        config.save(home)?;
+    }
+    Ok(())
 }
 
 /// Keeps which harnesses are set up in `config.json`, as `run` does: every
@@ -386,15 +494,18 @@ fn relay_home(home: &Home, env: &impl Fn(&str) -> Option<OsString>) -> Option<St
 }
 
 /// One harness: what it needs, part by part, as `Place::need` names it —
-/// what `check` asks — its hooks and MCP entry written, then its settings.
-/// A line naming what changed.
+/// what `check` asks — its hooks and MCP entry written, then its settings,
+/// then its editor. A line naming what changed, and the editor its settings
+/// had before Relay's, where it was yours. Taken out, its editor goes back
+/// to `editor_was`.
 fn one(
     h: &dyn Harness,
     remove: bool,
     want: &Want,
     env: &impl Fn(&str) -> Option<OsString>,
     declined: &[String],
-) -> Result<Vec<String>> {
+    editor_was: Option<&str>,
+) -> Result<(Vec<String>, Option<String>)> {
     let place = Place::of(h, env)?.without(declined);
     let name = place.name;
     let mut parts = Vec::new();
@@ -403,12 +514,14 @@ fn one(
         let note = p.note().map(|n| format!(" ({n})")).unwrap_or_default();
         format!("mcp {SERVER} {word} ({}){note}", tilde(p.file(), env))
     };
+    let mut was = None;
     if remove {
         for p in &place.parts {
-            if p.remove().with_context(|| name.to_string())? {
+            if p.remove_restoring(editor_was).with_context(|| name.to_string())? {
                 match p.what() {
                     What::Hooks => parts.push("hooks removed".to_string()),
                     What::Mcp => parts.push(mcp_line(p, "removed")),
+                    What::Editor => parts.push(format!("ctrl+g annotate removed ({})", tilde(p.file(), env))),
                     What::Setting { .. } => {}
                 }
             }
@@ -430,12 +543,12 @@ fn one(
                     p.apply(want).with_context(|| name.to_string())?;
                     parts.push(mcp_line(p, "registered"));
                 }
-                What::Setting { .. } => {}
+                What::Setting { .. } | What::Editor => {}
             }
         }
     }
     // Last, and as the file is now: a harness's own CLI may have just
-    // written the same file.
+    // written the same file (its hooks, the editor's).
     if !remove {
         for p in place.parts.iter().filter(|p| matches!(p.what(), What::Setting { .. })) {
             if p.apply(want).with_context(|| name.to_string())?
@@ -445,13 +558,20 @@ fn one(
                 parts.push(format!("{key} set to {value} ({})", tilde(p.file(), env)));
             }
         }
+        for p in place.parts.iter().filter(|p| p.what() == What::Editor) {
+            let (changed, had) = p.apply_was(want).with_context(|| name.to_string())?;
+            if changed {
+                parts.push(format!("ctrl+g annotate set ({})", tilde(p.file(), env)));
+            }
+            was = was.or(had);
+        }
     }
     if parts.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), was));
     }
     let mut out = vec![format!("{name}: {}", parts.join(" · "))];
     out.extend(notes);
-    Ok(out)
+    Ok((out, was))
 }
 
 /// A harness's parts (`Harness::setup`), each in its file.
@@ -656,7 +776,8 @@ mod tests {
         assert!(
             lines.contains(
                 &"claude: hooks installed · mcp relay registered (~/.claude.json) · \
-                  leftArrowOpensAgents set to false (~/.claude.json)"
+                  leftArrowOpensAgents set to false (~/.claude.json) · \
+                  ctrl+g annotate set (~/.claude/settings.json)"
                     .to_string()
             ),
             "{lines:?}"
@@ -757,7 +878,7 @@ mod tests {
             f.check(RL),
             [
                 "antigravity: hooks missing · mcp relay missing",
-                "claude: hooks missing · mcp relay missing · ← opens agents on",
+                "claude: hooks missing · mcp relay missing · ← opens agents on · ctrl+g annotate missing",
                 "codex: hooks missing · mcp relay missing",
                 "gemini: hooks missing · mcp relay missing",
             ]
@@ -766,7 +887,7 @@ mod tests {
         let claude = &f.try_check(&["claude"], RL).unwrap()[0];
         assert_eq!(
             claude.touches(),
-            "claude: ~/.claude/settings.json (hooks) · ~/.claude.json (mcp relay, ← opens agents on)"
+            "claude: ~/.claude/settings.json (hooks, ctrl+g annotate) · ~/.claude.json (mcp relay, ← opens agents on)"
         );
         assert!(f.claude_calls().is_empty() && f.agy_calls().is_empty(), "no CLI run");
         let codex = &f.try_check(&["codex"], RL).unwrap()[0];
@@ -796,7 +917,7 @@ mod tests {
             f.check("/new/rl"),
             [
                 "antigravity: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
-                "claude: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
+                "claude: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl) · ctrl+g annotate missing",
                 "codex: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
                 "gemini: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
             ]
@@ -854,12 +975,19 @@ mod tests {
         assert_eq!(host.need_of(&f.home, "codex").unwrap(), None);
 
         let claude = host.need_of(&f.home, "claude").unwrap().unwrap();
-        let setting = claude.items.last().unwrap().what.clone();
+        let setting = claude.items[claude.items.len() - 2].what.clone();
         assert_eq!(
             apply(&f.home, "claude", &setting, &host).unwrap(),
             "leftArrowOpensAgents set to false"
         );
         assert!(f.claude_calls().is_empty(), "a setting runs no claude");
+        assert_eq!(
+            apply(&f.home, "claude", &What::Editor, &host).unwrap(),
+            "ctrl+g annotate set"
+        );
+        assert_eq!(apply(&f.home, "claude", &What::Editor, &host).unwrap(), "already set");
+        assert!(Config::load(&f.home).unwrap().setup.annotate, "and turned on");
+        std::fs::remove_file(f.home.config_json()).unwrap();
         assert!(
             apply(
                 &f.home,
@@ -888,7 +1016,7 @@ mod tests {
         assert_eq!(declined(&f.home).unwrap(), std::slice::from_ref(&left));
         assert!(
             f.check(RL)
-                .contains(&"claude: hooks missing · mcp relay missing".to_string()),
+                .contains(&"claude: hooks missing · mcp relay missing · ctrl+g annotate missing".to_string()),
             "{:?}",
             f.check(RL)
         );
@@ -1163,7 +1291,104 @@ mod tests {
         // Taking Relay out leaves it: it is yours by then. (The stand-in
         // `claude mcp remove` keeps no other key; the real one does.)
         let removed = f.run(&["claude"], true);
-        assert_eq!(removed, ["claude: hooks removed · mcp relay removed (~/.claude.json)"]);
+        assert_eq!(
+            removed,
+            ["claude: hooks removed · mcp relay removed (~/.claude.json) · \
+              ctrl+g annotate removed (~/.claude/settings.json)"]
+        );
+    }
+
+    #[test]
+    fn setup_yes_applies_annotate_unless_declined() {
+        let f = Fixture::new();
+        f.put(".claude/settings.json", r#"{"model": "opus"}"#);
+        let lines = f.run(&["claude"], false);
+        assert!(
+            lines[0].ends_with(" · ctrl+g annotate set (~/.claude/settings.json)"),
+            "{lines:?}"
+        );
+        let doc = f.json(".claude/settings.json");
+        assert_eq!(doc["env"], json!({"VISUAL": format!("'{RL}' edit")}));
+        assert_eq!(doc["model"], json!("opus"), "the rest kept");
+        assert!(doc["hooks"].is_object(), "its hooks beside it");
+        let setup = Config::load(&f.home).unwrap().setup;
+        assert!(setup.annotate, "on");
+        assert_eq!(setup.editor_was, None, "there was none");
+        assert!(f.try_check(&["claude"], RL).unwrap().is_empty());
+
+        // `--check` names it while it is not so.
+        let g = Fixture::new();
+        assert!(g.check(RL).contains(
+            &"claude: hooks missing · mcp relay missing · ← opens agents on · ctrl+g annotate missing".to_string()
+        ));
+
+        // Declined: neither made, nor named, nor turned on.
+        set_declined(&g.home, &["claude/annotate".to_string()], &[]).unwrap();
+        assert!(!g.check(RL).iter().any(|l| l.contains("annotate")), "{:?}", g.check(RL));
+        let lines = g.run(&[], false);
+        assert!(!lines.iter().any(|l| l.contains("annotate")), "{lines:?}");
+        assert!(g.json(".claude/settings.json").get("env").is_none());
+        assert!(!Config::load(&g.home).unwrap().setup.annotate);
+    }
+
+    #[test]
+    fn setup_remove_restores_visual() {
+        let f = Fixture::new();
+        f.put(".claude/settings.json", r#"{"env": {"VISUAL": "hx", "FOO": "1"}}"#);
+        f.run(&["claude"], false);
+        assert_eq!(
+            Config::load(&f.home).unwrap().setup.editor_was.as_deref(),
+            Some("hx"),
+            "yours, kept to put back"
+        );
+        // Run again: already Relay's, and what was yours is kept.
+        f.run(&["claude"], false);
+        assert_eq!(Config::load(&f.home).unwrap().setup.editor_was.as_deref(), Some("hx"));
+        // Replies kept, and a copy read with notes on it.
+        let replies = f.home.path().join("replies");
+        std::fs::create_dir_all(replies.join("claude")).unwrap();
+        std::fs::write(replies.join("claude/7.md"), "x").unwrap();
+        let copy = crate::annotate::reply_copy(&f.home, "claude", 7, "x").unwrap();
+        let q = crate::md::anchor::Quote {
+            quote: "x".into(),
+            phrase: false,
+            before: String::new(),
+            after: String::new(),
+            lines: (1, 1),
+        };
+        let draft = crate::store::notes::Note::draft("n".into(), q, "y".into());
+        crate::store::notes::save(&f.home, &copy, &[draft]).unwrap();
+        let notes = crate::store::notes::file_of(&f.home, &copy);
+        assert!(notes.is_file());
+        let lines = f.run(&["claude"], true);
+        assert!(
+            !replies.exists() && !notes.exists(),
+            "replies/ gone, and the notes on them"
+        );
+        assert!(lines[0].contains("ctrl+g annotate removed"), "{lines:?}");
+        assert_eq!(
+            f.json(".claude/settings.json")["env"],
+            json!({"VISUAL": "hx", "FOO": "1"})
+        );
+        let setup = Config::load(&f.home).unwrap().setup;
+        assert!(!setup.annotate && setup.editor_was.is_none(), "{setup:?}");
+
+        // A `was` that is Relay's own is not put back: the key goes.
+        let g = Fixture::new();
+        g.run(&["claude"], false);
+        let mut c = Config::load(&g.home).unwrap();
+        c.setup.editor_was = Some("'/old/rl' edit".into());
+        c.save(&g.home).unwrap();
+        // Taking out only codex leaves Claude's, and what was yours, be.
+        g.run(&["codex"], true);
+        assert_eq!(
+            Config::load(&g.home).unwrap().setup.editor_was.as_deref(),
+            Some("'/old/rl' edit")
+        );
+        assert!(Config::load(&g.home).unwrap().setup.annotate);
+        g.run(&["claude"], true);
+        assert!(g.json(".claude/settings.json").get("env").is_none());
+        assert!(Config::load(&g.home).unwrap().setup.editor_was.is_none());
     }
 
     #[test]

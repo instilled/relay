@@ -20,29 +20,33 @@ pub enum Came {
     List,
 }
 
-/// The six steps, in order.
+/// The seven steps, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Found,
     Changes,
+    /// ctrl+g annotate, yes or no: a step of its own, never a row of
+    /// `Changes`.
+    Annotate,
     Applying,
     YourTurn,
     Keys,
     Now,
 }
 
-pub const STEPS: usize = 6;
+pub const STEPS: usize = 7;
 
 impl Step {
-    /// Its place among the six: 1 to 6.
+    /// Its place among the seven: 1 to 7.
     pub fn number(self) -> usize {
         match self {
             Step::Found => 1,
             Step::Changes => 2,
-            Step::Applying => 3,
-            Step::YourTurn => 4,
-            Step::Keys => 5,
-            Step::Now => 6,
+            Step::Annotate => 3,
+            Step::Applying => 4,
+            Step::YourTurn => 5,
+            Step::Keys => 6,
+            Step::Now => 7,
         }
     }
 
@@ -50,6 +54,7 @@ impl Step {
         match self {
             Step::Found => "Your harnesses",
             Step::Changes => "What setup changes",
+            Step::Annotate => "Annotate with ctrl+g",
             Step::Applying => "Setting up",
             Step::YourTurn => "Your turn",
             Step::Keys => "Keys you'll use",
@@ -102,12 +107,40 @@ pub struct Harn {
     /// What is left for you once its hooks are in (its profile's
     /// `after_install`).
     pub note: Option<String>,
+    /// It has a ctrl+g annotate (its profile's `annotate`): its
+    /// `<name>/annotate` is the annotate step's, whether Relay's editor
+    /// goes in its user settings (`What::Editor`) or in the terminals Relay
+    /// runs it in.
+    pub annotates: bool,
+    /// Its ctrl+g reaches Relay's editor in every session, through its own
+    /// user settings (`Via::UserSettings`): its user hooks are what keep
+    /// the replies of the sessions Relay does not start.
+    pub annotates_everywhere: bool,
 }
 
 impl Harn {
-    /// Found, and something to change.
+    /// Its user hooks are to be put in, and you unticked them.
+    pub fn hooks_off(&self) -> bool {
+        self.changes().iter().any(|c| c.part.what == What::Hooks && !c.on)
+    }
+
+    /// The line the annotate step adds where ctrl+g annotate is on and its
+    /// hooks are off: then no hook keeps a reply of a session Relay did not
+    /// start.
+    pub fn hooks_off_line(&self) -> Option<String> {
+        (self.found && self.annotates_everywhere && self.hooks_off()).then(|| {
+            let mut name = self.name.chars();
+            let name: String = name
+                .next()
+                .map(|c| c.to_uppercase().chain(name).collect())
+                .unwrap_or_default();
+            format!("{name}'s hooks are off, so ctrl+g only finds replies in sessions Relay starts.")
+        })
+    }
+
+    /// Found, and something to change on step 2.
     pub fn needs(&self) -> bool {
-        self.found && self.need.as_ref().is_ok_and(|c| !c.is_empty())
+        self.found && !self.changes().is_empty()
     }
 
     /// On step 2: found, and setup has something for it.
@@ -115,9 +148,22 @@ impl Harn {
         self.found && !self.does.is_empty()
     }
 
-    /// Its changes; none where they could not be told.
+    /// Its changes on step 2; none where they could not be told. Its
+    /// editor, last of all where it needs it, is the annotate step's.
     pub fn changes(&self) -> &[Change] {
-        self.need.as_deref().unwrap_or(&[])
+        let all = self.need.as_deref().unwrap_or(&[]);
+        let end = all
+            .iter()
+            .position(|c| c.part.what == What::Editor)
+            .unwrap_or(all.len());
+        &all[..end]
+    }
+
+    /// Its editor's change, by its place among all of them, where a run
+    /// would make it.
+    pub fn editor_change(&self) -> Option<(usize, &Change)> {
+        let all = self.need.as_deref().unwrap_or(&[]);
+        all.iter().enumerate().find(|(_, c)| c.part.what == What::Editor)
     }
 
     /// Every change of it ticked.
@@ -156,10 +202,13 @@ pub enum Effect {
     /// Keep what was declined (`decline`) and what was ticked again
     /// (`accept`), by id; then apply `jobs`, in order: a harness and one of
     /// its parts each (none: nothing to run).
+    /// And ctrl+g annotate turned on or off (`setup::set_annotate`), where
+    /// it is said: off takes Relay's editor back out.
     Apply {
         jobs: Vec<(String, What)>,
         decline: Vec<String>,
         accept: Vec<String>,
+        annotate: Option<bool>,
     },
 }
 
@@ -180,6 +229,15 @@ pub struct Wizard {
     pub ended: Option<Ended>,
     /// Frames drawn, for the spinner.
     pub tick: usize,
+    /// The annotate step's answer: yes to start with.
+    pub annotate: bool,
+    /// You declined ctrl+g annotate before (`<harness>/annotate`): the
+    /// quick way leaves it so.
+    pub annotate_declined: bool,
+    /// Your own editor as Relay found it, which the annotate step names:
+    /// the one Claude's settings had before Relay's, else the one in them
+    /// now (not Relay's), else `$VISUAL`, else `$EDITOR`, else `vi`.
+    pub own_editor: String,
 }
 
 /// What setup does for a harness, in short, by its profile.
@@ -200,6 +258,7 @@ pub fn does_of(p: &Profile) -> Vec<String> {
 /// Why each part is wanted.
 const WHY_HOOKS: &str = "so the list knows when it needs you";
 const WHY_MCP: &str = "so agents can message each other";
+const WHY_EDITOR: &str = "so ctrl+g opens the last reply in Relay's reader";
 
 /// What `check` said of a harness, as the wizard says it; what is in
 /// `declined` unticked.
@@ -217,9 +276,10 @@ pub fn changes_of(p: &Profile, need: Option<Need>, declined: &[String]) -> Vec<C
                     .and_then(|s| s.set.iter().find(|s| &s.key == key))
                     .map(|s| (format!("{} {}", s.key, s.value), s.why.clone()))
                     .unwrap_or_else(|| (says.clone(), "as Relay needs it".into())),
+                What::Editor => (What::Editor.to_string(), WHY_EDITOR.to_string()),
             };
             let (sign, why) = match (&part.what, &part.state) {
-                (What::Setting { .. }, _) => ('~', why),
+                (What::Setting { .. } | What::Editor, _) => ('~', why),
                 (_, State::Missing) => ('+', why),
                 (_, State::Stale { was: Some(was) }) => ('~', format!("it points at {was}")),
                 (_, State::Stale { was: None }) => ('~', "it is turned off".to_string()),
@@ -266,9 +326,61 @@ pub fn gather(home: &Home, host: &Host) -> anyhow::Result<Vec<Harn>> {
                     .as_ref()
                     .and_then(|s| s.hooks.as_ref())
                     .and_then(|h| h.after_install.clone()),
+                annotates: p.annotate.is_some(),
+                annotates_everywhere: p
+                    .annotate
+                    .as_ref()
+                    .is_some_and(|a| a.via == rl_detect::registry::Via::UserSettings),
             }
         })
         .collect())
+}
+
+/// The wizard over `home` from `came`: what `gather` finds, what you
+/// declined of ctrl+g annotate, and your own editor as Relay finds it.
+pub fn open(came: Came, home: &Home, host: &Host) -> anyhow::Result<Wizard> {
+    let mut wz = Wizard::new(came, gather(home, host)?);
+    let setup = crate::config::Config::load(home)?.setup;
+    wz.annotate_declined = crate::setup::annotate_declined(&setup.declined);
+    wz.own_editor = own_editor_after(home, host, setup);
+    Ok(wz)
+}
+
+/// What `rl edit` will run on a file that is not a prompt, inside the
+/// harness whose settings carry Relay's editor, once setup has run: the
+/// same `own_editor_cmd`, on what setup will keep (`editor_was`: the one
+/// in its settings now, where it is yours; `editor_found`, `keep_found`)
+/// and on the environment the harness gives it (your shell's, without
+/// `RL_EDITOR`, and its editor variable Relay's).
+pub fn own_editor_after(home: &Home, host: &Host, mut setup: crate::config::SetupPrefs) -> String {
+    let shell = crate::setup::host_env(host);
+    let (var, in_settings) = editor_in_settings(home, host).unwrap_or_default();
+    if setup.editor_was.is_none() {
+        setup.editor_was = in_settings;
+    }
+    crate::setup::keep_found(&mut setup, &shell);
+    let inside = |k: &str| (k != "RL_EDITOR" && k != var).then(|| shell(k)).flatten();
+    crate::annotate::own_editor_cmd(&inside, setup.editor_was.as_deref(), setup.editor_found.as_deref())
+}
+
+/// The editor variable of the harness whose user settings carry Relay's
+/// editor (`env.VISUAL` in Claude's `settings.json`), and what it names
+/// there now where that is not Relay's own: what setup keeps to put back.
+fn editor_in_settings(home: &Home, host: &Host) -> Option<(String, Option<String>)> {
+    let registry = Registry::load(home).ok()?;
+    let env = |k: &str| (host.env)(k);
+    registry.agents().find_map(|p| {
+        let a = p.annotate.as_ref()?;
+        let parts = rl_detect::harness::of(p, None).setup(&env).ok()?;
+        let part = parts.iter().find(|x| x.what() == What::Editor)?;
+        let doc = rl_detect::user_hooks::read(part.file()).ok().flatten();
+        let now = doc
+            .as_ref()
+            .and_then(|d| d.get("env")?.get(a.editor.as_str())?.as_str())
+            .filter(|now| !now.trim().is_empty() && !rl_detect::setup::is_relays_editor(now))
+            .map(str::to_string);
+        Some((a.editor.clone(), now))
+    })
 }
 
 impl Wizard {
@@ -285,6 +397,9 @@ impl Wizard {
             already: false,
             ended: None,
             tick: 0,
+            annotate: true,
+            annotate_declined: false,
+            own_editor: "vi".into(),
         }
     }
 
@@ -341,7 +456,9 @@ impl Wizard {
             (Step::Changes, KeyCode::Down) => self.down(),
             (Step::Changes, KeyCode::Char('j')) if ctrl => self.down(),
             (Step::Changes, KeyCode::Char(' ')) => self.toggle(),
-            (Step::Changes, KeyCode::Enter | KeyCode::Right) => return self.apply_chosen(),
+            (Step::Changes, KeyCode::Enter | KeyCode::Right) => self.go(Step::Annotate),
+            (Step::Annotate, KeyCode::Char(' ')) => self.annotate = !self.annotate,
+            (Step::Annotate, KeyCode::Enter | KeyCode::Right) => return self.apply_chosen(),
             (Step::Keys, KeyCode::Char('j')) if ctrl => self.next(),
             (_, KeyCode::Esc | KeyCode::Left) => self.back(),
             (_, KeyCode::Enter | KeyCode::Right) => self.next(),
@@ -374,10 +491,11 @@ impl Wizard {
             return;
         };
         let all_on = self.harns[h].all_on();
+        let shown = self.harns[h].changes().len();
         let Ok(changes) = &mut self.harns[h].need else { return };
         match c {
             Some(c) => changes[c].on = !changes[c].on,
-            None => changes.iter_mut().for_each(|c| c.on = !all_on),
+            None => changes[..shown].iter_mut().for_each(|c| c.on = !all_on),
         }
     }
 
@@ -401,55 +519,87 @@ impl Wizard {
     }
 
     /// `enter` on step 1: the walkthrough, from step 2 — or, where nothing
-    /// needs doing, from step 5.
+    /// there needs doing, from the annotate step, which is also how it is
+    /// undone.
     fn walk(&mut self) {
         if self.needy().is_empty() {
-            self.already = true;
-            self.go(Step::Keys);
+            self.go(Step::Annotate);
         } else {
             self.cursor = 0;
             self.go(Step::Changes);
         }
     }
 
-    /// `tab` on step 1: every change not declined applied, then the
-    /// summary.
+    /// `tab` on step 1: every change not declined applied, ctrl+g annotate
+    /// with them unless you declined it; then the summary.
     fn go_fast(&mut self) -> Option<Effect> {
         self.fast = true;
-        let (jobs, _, _) = self.start();
+        let annotate = (!self.annotate_declined).then_some(true);
+        let (jobs, _, _) = self.start(None);
         if jobs.is_empty() {
             self.already = true;
             self.ended = Some(Ended::Finished);
-            return None;
+            return annotate.map(|a| Effect::Apply {
+                jobs,
+                decline: Vec::new(),
+                accept: Vec::new(),
+                annotate: Some(a),
+            });
         }
         Some(Effect::Apply {
             jobs,
             decline: Vec::new(),
             accept: Vec::new(),
+            annotate,
         })
     }
 
-    /// `enter` on step 2: what is ticked applied, what is not declined;
-    /// with nothing ticked, on to the next step with nothing changed.
+    /// `enter` on the annotate step: what is ticked on step 2 applied, what
+    /// is not declined, and Relay's editor put in or taken out as it says;
+    /// with nothing to run, on to the keys.
     fn apply_chosen(&mut self) -> Option<Effect> {
-        let (jobs, decline, accept) = self.start();
+        let (jobs, decline, accept) = self.start(Some(self.annotate));
         if jobs.is_empty() {
+            self.already = self.annotate && self.needy().is_empty();
             self.go(Step::Keys);
         }
-        Some(Effect::Apply { jobs, decline, accept })
+        Some(Effect::Apply {
+            jobs,
+            decline,
+            accept,
+            annotate: Some(self.annotate),
+        })
     }
 
     /// The jobs for every change ticked, and the step that shows them
     /// (none: nothing starts); the ids of the changes unticked, and of
-    /// those ticked.
-    fn start(&mut self) -> (Vec<(String, What)>, Vec<String>, Vec<String>) {
+    /// those ticked. Each editor's change goes as `annotate` says, else
+    /// as it is ticked (the quick way: unless declined).
+    fn start(&mut self, annotate: Option<bool>) -> (Vec<(String, What)>, Vec<String>, Vec<String>) {
         let mut jobs = Vec::new();
         let mut apply = Vec::new();
         let (mut decline, mut accept) = (Vec::new(), Vec::new());
-        for i in self.needy() {
-            let h = &self.harns[i];
-            for (c, change) in h.changes().iter().enumerate() {
-                if !change.on {
+        for (i, h) in self.harns.iter().enumerate() {
+            // Yes or no is yours to say for every harness that has a ctrl+g
+            // annotate, where Relay has an editor of its to change or not.
+            if h.annotates && h.editor_change().is_none() {
+                let id = What::Editor.id(&h.name);
+                match annotate {
+                    Some(true) => accept.push(id),
+                    Some(false) => decline.push(id),
+                    None => {}
+                }
+            }
+            if !h.found {
+                continue;
+            }
+            let shown = h.changes().iter().enumerate();
+            let editor = h
+                .editor_change()
+                .map(|(c, change)| (c, change, annotate.unwrap_or(change.on)));
+            let all = shown.map(|(c, change)| (c, change, change.on)).chain(editor);
+            for (c, change, on) in all {
+                if !on {
                     decline.push(change.id.clone());
                     continue;
                 }
@@ -474,7 +624,8 @@ impl Wizard {
     fn next(&mut self) {
         match self.step {
             Step::Found => self.walk(),
-            Step::Changes => {
+            Step::Changes => self.go(Step::Annotate),
+            Step::Annotate => {
                 self.apply_chosen();
             }
             Step::Applying if self.notes().is_empty() => self.go(Step::Keys),

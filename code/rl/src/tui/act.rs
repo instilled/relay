@@ -36,6 +36,7 @@ fn hand_new(a: &dyn Harness, id: &str, cwd: &std::path::Path, title: String) -> 
     match a.attach(&Session::started(name, id, cwd)) {
         rl_detect::harness::Attach::Argv(argv) => Some(Hand {
             to: To::Argv { argv },
+            harness: name.clone(),
             title,
             key: native_key(name, id),
         }),
@@ -102,7 +103,12 @@ impl App {
                 return self.say(format!("{harness}'s own sessions can't be attached from the list yet"));
             }
         };
-        self.hand = Some(Hand { to, title, key });
+        self.hand = Some(Hand {
+            to,
+            harness,
+            title,
+            key,
+        });
     }
 
     /// Carries a conversation open in another terminal on, as its harness
@@ -129,6 +135,7 @@ impl App {
                 Ok(Ok(Started::Here(argv))) => Done {
                     hand: Some(Hand {
                         to: To::Here { argv, cwd },
+                        harness: name.clone(),
                         title: title.clone(),
                         key: String::new(),
                     }),
@@ -151,6 +158,7 @@ impl App {
                                 said: format!("{title} carries on as {}", meta.name),
                                 select: Some(key.clone()),
                                 hand: Some(Hand {
+                                    harness: meta.harness.clone(),
                                     title: meta.name.clone(),
                                     to: To::Held(Box::new(meta)),
                                     key,
@@ -261,6 +269,7 @@ impl App {
                 Ok(Ok(Started::Here(argv))) => Done {
                     hand: Some(Hand {
                         to: To::Here { argv, cwd },
+                        harness: what.clone(),
                         title: what.clone(),
                         key: String::new(),
                     }),

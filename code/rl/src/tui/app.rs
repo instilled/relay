@@ -62,6 +62,9 @@ pub struct Renaming {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hand {
     pub to: To,
+    /// The harness it is, by name: its profile says what its terminal is
+    /// run with (`annotate::annotate_env`).
+    pub harness: String,
     /// What it is called on the list, for the words after.
     pub title: String,
     /// Its line, for the cursor after.
@@ -270,6 +273,11 @@ pub struct App {
     pub flash: Option<(String, Instant)>,
     pub arm: Option<Arm>,
     pub quit: bool,
+    /// `rl edit`: the harness's prompt file, which the reader's `s` writes
+    /// the notes into (quoted), then quits; the reader is all there is.
+    pub edit_into: Option<std::path::PathBuf>,
+    /// `rl edit`: the harness whose last reply the reader is on.
+    pub edit_harness: String,
     /// The list as last built (`lines`); none once what it is built from
     /// changed (`rebuild`).
     built: RefCell<Option<Built>>,
@@ -334,6 +342,8 @@ impl App {
             flash: None,
             arm: None,
             quit: false,
+            edit_into: None,
+            edit_harness: String::new(),
             built: RefCell::new(None),
         };
         app.reload();

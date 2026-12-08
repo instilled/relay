@@ -325,6 +325,7 @@ fn hand() -> Hand {
         to: To::Argv {
             argv: vec!["claude".into(), "attach".into(), "ab12".into()],
         },
+        harness: "claude".into(),
         title: "fix the login".into(),
         key: KEY.into(),
     }

@@ -335,6 +335,10 @@ impl Harness for Claude {
         env(SESSION_ID_VAR).filter(|v| !v.is_empty())
     }
 
+    fn annotate(&self) -> Option<&crate::registry::Annotate> {
+        self.profile.annotate.as_ref()
+    }
+
     /// `claude agents --json` read for its shape.
     fn check(&self) -> Compat {
         let mut c = Compat {

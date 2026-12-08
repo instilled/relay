@@ -48,11 +48,13 @@
 
 use crate::mcp::{self, Caller};
 use crate::store::mail;
+use crate::store::replies;
 use crate::store::state::{self, HookState, Said};
 use crate::store::wrote;
 use jiff::Timestamp;
 use rl_core::Home;
 use rl_detect::Registry;
+use rl_detect::registry::{Annotate, Profile};
 use rl_detect::sessions::{MailHooks, Status, Told, UserHooks};
 use rl_detect::user_hooks;
 use serde_json::Value;
@@ -207,11 +209,42 @@ async fn hook_event(home: &Home, words: &Words) {
             .ok()
             .flatten()
             .filter(|k| !matches!(target, Target::Held(_)) || k.session_id == word.session_id);
-        let pid = if known.as_ref().is_none_or(|k| k.pid.is_none()) && hooks.asks_pid(&words.event) {
-            agent_pid(&words.agent).await
+        // The turn's end of an agent whose last reply ctrl+g opens (its
+        // profile's `annotate`) keeps that reply for the agent's pid, where
+        // ctrl+g annotate is on; what is kept of gone sessions is swept
+        // either way.
+        let turn_end = registry
+            .profile(&words.agent)
+            .and_then(|p| p.annotate.as_ref())
+            .filter(|_| {
+                matches!(
+                    hooks.told(&words.event, word.detail.as_deref()),
+                    Told::Stands {
+                        status: Status::Idle,
+                        ..
+                    }
+                )
+            });
+        let keep = recording(home, turn_end);
+        let pid = if known.as_ref().is_none_or(|k| k.pid.is_none()) && (hooks.asks_pid(&words.event) || keep.is_some())
+        {
+            agent_pid(&registry, &words.agent).await
         } else {
             None
         };
+        // Ended forgets only with a known pid; sweep covers the rest.
+        let kept_pid = known.as_ref().and_then(|k| k.pid).or(pid);
+        if turn_end.is_some() {
+            if let (Some(a), Some(kept_pid)) = (keep, kept_pid) {
+                let _ = replies::record(home, &words.agent, kept_pid, a, &payload);
+            }
+            replies::sweep(home, &words.agent, alive);
+            replies::sweep_read(home, alive, std::time::SystemTime::now());
+        } else if let Some(kept_pid) = kept_pid
+            && hooks.told(&words.event, word.detail.as_deref()) == Told::Ended
+        {
+            replies::forget(home, &words.agent, kept_pid);
+        }
         let heard = hear(hooks, &words.event, word, known, pid, Timestamp::now());
         match heard {
             Heard::Ended => match std::fs::remove_file(&path) {
@@ -500,9 +533,10 @@ fn asking() -> bool {
 }
 
 /// The agent's process: the nearest of this one's ancestors whose command
-/// line names it (`agent_among`), as `ps` lists them. None where it is not
+/// line names it (`profile_among`: by its profile's bins or its name, so
+/// Antigravity's is its `agy`), as `ps` lists them. None where it is not
 /// found, or `ps` is not quick.
-async fn agent_pid(agent: &str) -> Option<u32> {
+async fn agent_pid(registry: &Registry, agent: &str) -> Option<u32> {
     let out = tokio::process::Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,args="])
         .stdin(std::process::Stdio::null())
@@ -512,7 +546,10 @@ async fn agent_pid(agent: &str) -> Option<u32> {
         .await
         .ok()?;
     let table = processes(&String::from_utf8_lossy(&out.stdout));
-    agent_among(&table, std::process::id(), agent)
+    match registry.profile(agent) {
+        Some(p) => profile_among(&table, std::process::id(), p),
+        None => agent_among(&table, std::process::id(), agent),
+    }
 }
 
 /// `ps -o pid=,ppid=,args=` as pid → (parent, command line).
@@ -541,10 +578,28 @@ pub fn processes(text: &str) -> HashMap<u32, (u32, String)> {
 /// `-` or `.` (`gemini-cli`, `codex.js`). A shell is never the agent, though
 /// its command names `rl hook <agent>`.
 pub fn agent_among(table: &HashMap<u32, (u32, String)>, me: u32, agent: &str) -> Option<u32> {
+    ancestor(table, me, |args| names(args, agent))
+}
+
+/// The nearest ancestor of `me` whose command line names profile `p`
+/// (`names_profile`).
+pub(crate) fn profile_among(table: &HashMap<u32, (u32, String)>, me: u32, p: &Profile) -> Option<u32> {
+    ancestor(table, me, |args| names_profile(args, p))
+}
+
+/// Whether the command line `args` names profile `p`: one of its bins, or
+/// its name (`names`).
+pub(crate) fn names_profile(args: &str, p: &Profile) -> bool {
+    p.bins.iter().chain(std::iter::once(&p.name)).any(|b| names(args, b))
+}
+
+/// The nearest ancestor of `me`, past `me` itself, whose command line
+/// `named` holds for.
+pub(crate) fn ancestor(table: &HashMap<u32, (u32, String)>, me: u32, named: impl Fn(&str) -> bool) -> Option<u32> {
     let mut at = table.get(&me)?.0;
     for _ in 0..64 {
         let (parent, args) = table.get(&at)?;
-        if names(args, agent) {
+        if named(args) {
             return Some(at);
         }
         if *parent == at || *parent == 0 {
@@ -574,6 +629,24 @@ fn names(args: &str, agent: &str) -> bool {
         .into_iter()
         .flatten()
         .any(|w| w.split('/').any(part))
+}
+
+/// The turn's end's `annotate` (`turn_end`), where its reply is to be kept:
+/// ctrl+g annotate is on (`setup.annotate`). A config that does not read
+/// keeps nothing, and fails nothing.
+fn recording<'a>(home: &Home, turn_end: Option<&'a Annotate>) -> Option<&'a Annotate> {
+    turn_end.filter(|_| crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate))
+}
+
+/// Whether process `pid` is there (one of another user's counts).
+pub(crate) fn alive(pid: u32) -> bool {
+    use nix::errno::Errno;
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    i32::try_from(pid).is_ok_and(|p| match kill(Pid::from_raw(p), None) {
+        Ok(()) => true,
+        Err(e) => e == Errno::EPERM,
+    })
 }
 
 #[cfg(test)]
@@ -821,5 +894,28 @@ mod tests {
         // A loop in a garbled table ends.
         let looped = processes("5 6 a\n6 5 b\n");
         assert_eq!(agent_among(&looped, 5, "codex"), None);
+    }
+
+    #[test]
+    fn agys_process_is_found_by_its_binary_for_profile_antigravity() {
+        let table = processes(
+            "    1     0 /sbin/launchd\n\
+               500     1 /bin/zsh -l\n\
+               600   500 /Users/me/.local/bin/agy\n\
+               700   600 /bin/sh -c '/x/rl' hook antigravity Stop\n\
+               701   700 /x/rl hook antigravity Stop\n",
+        );
+        let reg = Registry::builtin();
+        let p = reg.profile("antigravity").unwrap();
+        assert_eq!(
+            agent_among(&table, 701, "antigravity"),
+            None,
+            "its name is not its process"
+        );
+        assert_eq!(profile_among(&table, 701, p), Some(600));
+        // By name still, where a process is named for the profile.
+        let claude = reg.profile("claude").unwrap();
+        let t = processes("1 0 launchd\n5 1 /usr/local/bin/claude\n6 5 /x/rl hook claude Stop\n");
+        assert_eq!(profile_among(&t, 6, claude), Some(5));
     }
 }

@@ -145,7 +145,8 @@ impl App {
     /// says of it and how old it is.
     fn reader_path(&self, r: &Reader, w: usize) -> Line<'static> {
         let mut right = Vec::new();
-        match r.git {
+        // What git says of a kept reply is nothing to `rl edit`.
+        match r.git.filter(|_| self.edit_into.is_none()) {
             Some(Git::Changed) => right.push(Span::styled("● changed", theme::needs())),
             Some(Git::New) => right.push(Span::styled("● new", theme::accent())),
             Some(Git::Committed) => right.push(Span::styled("committed", theme::dim())),
@@ -156,6 +157,17 @@ impl App {
                 right.push(Span::raw(" "));
             }
             right.push(Span::styled(rl_core::time::fmt_age(t, Timestamp::now()), theme::dim()));
+        }
+        // `rl edit`: whose reply it is, and where the agent works.
+        if self.edit_into.is_some() {
+            let mut left = vec![
+                Span::styled(self.edit_harness.clone(), theme::name()),
+                Span::styled(" · last reply", theme::dim()),
+            ];
+            if let Some(p) = &r.project {
+                left.push(Span::styled(format!(" · {p}"), theme::dim()));
+            }
+            return ends(left, right, w);
         }
         let (folder, file) = match r.shown_path.rfind('/') {
             Some(i) => r.shown_path.split_at(i + 1),
@@ -191,6 +203,23 @@ impl App {
     /// row the reader was opened from), whether it is one to read, who the notes
     /// go to, and how many there are.
     fn reader_who(&self, r: &Reader, w: usize) -> Line<'static> {
+        let n = r.notes.len();
+        let right = match (n, r.drafts()) {
+            (0, _) => Vec::new(),
+            (n, 0) => vec![Span::styled(format!("{n} note{}", plural(n)), theme::dim())],
+            (n, d) => vec![Span::styled(
+                format!("{n} note{} · {d} draft{}", plural(n), plural(d)),
+                theme::dim(),
+            )],
+        };
+        // `rl edit`: the notes go to the prompt, nowhere else.
+        if self.edit_into.is_some() {
+            let to = vec![Span::styled(
+                "s puts notes in the prompt · q leaves it as it was",
+                theme::dim(),
+            )];
+            return ends(to, right, w);
+        }
         let mut from = Vec::new();
         let by = self.by_words();
         let who = match &by {
@@ -224,15 +253,6 @@ impl App {
             Some(t) => to.push(Span::styled(t, theme::accent())),
             None => to.push(Span::styled("none · t to choose", theme::dim())),
         }
-        let n = r.notes.len();
-        let right = match (n, r.drafts()) {
-            (0, _) => Vec::new(),
-            (n, 0) => vec![Span::styled(format!("{n} note{}", plural(n)), theme::dim())],
-            (n, d) => vec![Span::styled(
-                format!("{n} note{} · {d} draft{}", plural(n), plural(d)),
-                theme::dim(),
-            )],
-        };
         // Where it is narrow, who the notes go to is worth more than where
         // the reader came from.
         let room = w.saturating_sub(4 + spans_width(&right));
@@ -355,10 +375,12 @@ impl App {
         }
         let back = self.config.keys.back.label();
         let drafts = r.drafts();
-        let send = if drafts > 0 {
-            format!("s send ({drafts})")
-        } else {
-            "s send".into()
+        let editing = self.edit_into.is_some();
+        let send = match (editing, drafts) {
+            (true, 0) => "s to prompt".into(),
+            (true, d) => format!("s to prompt ({d})"),
+            (false, 0) => "s send".into(),
+            (false, d) => format!("s send ({d})"),
         };
         let hints: Vec<String> = if r.input.is_some() {
             vec![
@@ -404,6 +426,22 @@ impl App {
                 h.insert(h.len() - 1, "w copy".into());
             }
             h
+        };
+        // `rl edit`: no one to pick, no copy to switch to; back leaves.
+        let hints: Vec<String> = if editing {
+            hints
+                .into_iter()
+                .filter(|h| h != "t to" && h != "w copy")
+                .map(|h| {
+                    if h == format!("{back} back") {
+                        "q leaves".into()
+                    } else {
+                        h
+                    }
+                })
+                .collect()
+        } else {
+            hints
         };
         let mut out = String::new();
         for h in hints {

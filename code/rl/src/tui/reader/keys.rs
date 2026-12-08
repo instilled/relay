@@ -58,6 +58,10 @@ impl App {
         match k.code {
             KeyCode::Char('d') if ctrl => r.scroll(half),
             KeyCode::Char('u') if ctrl => r.scroll(-half),
+            // `rl edit` has the reply alone: no picker over it.
+            KeyCode::Char('p') if ctrl => {
+                self.edit_refuses();
+            }
             _ if ctrl => {}
             KeyCode::Char('j') | KeyCode::Down => step(r, 1),
             KeyCode::Char('k') | KeyCode::Up => step(r, -1),
@@ -104,6 +108,8 @@ impl App {
             KeyCode::Char('x') => self.delete_note(),
             KeyCode::Char('e') => self.edit_note(),
             KeyCode::Char('s') => self.send_notes(),
+            // `rl edit`'s notes go to its prompt, and the reply has no copies.
+            KeyCode::Char('t' | 'w') if self.edit_refuses() => {}
             KeyCode::Char('t') => self.open_targets(),
             KeyCode::Char('w') => self.next_copy(),
             _ => {}
@@ -175,6 +181,12 @@ impl App {
 
     fn key_note(&mut self, k: KeyEvent) {
         let home = self.home.clone();
+        // What `s` does with the drafts: `rl edit`'s puts them in the prompt.
+        let s_does = if self.edit_into.is_some() {
+            "s puts the notes in the prompt"
+        } else {
+            "s sends the drafts"
+        };
         let Some(r) = self.reader.as_mut() else { return };
         let Some(input) = r.input.as_mut() else { return };
         if is_newline(&k) {
@@ -187,7 +199,7 @@ impl App {
         }
         match input.line.key(&k) {
             line::Act::Submit => {
-                let said = r.save_input(&home);
+                let said = r.save_input(&home, s_does);
                 match said {
                     Ok(s) | Err(s) => self.say(s),
                 }

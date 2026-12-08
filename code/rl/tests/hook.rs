@@ -569,3 +569,47 @@ fn antigravity_is_told_at_a_turns_first_call_and_continued_once_at_its_stop() {
     );
     assert_eq!(read(&e.state("antigravity", "c1"))["state"], "idle");
 }
+
+/// A claude session already known, with this process as its agent (no
+/// harness gives a deterministic agent pid: `ps` finds an ancestor named
+/// for it), and `config.json` as `config` says (none: no file); its turn
+/// ends with a reply. What is under `replies/` after.
+fn a_turn_ends(e: &Env, config: Option<&str>) -> PathBuf {
+    let now = jiff::Timestamp::now();
+    let state = json!({
+        "agent": "claude", "session_id": "s1", "cwd": e.work(), "state": "busy",
+        "pid": std::process::id(), "started": now, "at": now,
+    });
+    let path = e.home().join("state/claude/s1.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, state.to_string()).unwrap();
+    if let Some(c) = config {
+        std::fs::write(e.home().join("config.json"), c).unwrap();
+    }
+    let mut payload = e.payload("s1");
+    payload["last_assistant_message"] = json!("the last reply");
+    e.hook(&["claude", "Stop", "--user"], payload, &[]);
+    e.home().join("replies")
+}
+
+#[test]
+fn stop_hook_keeps_the_last_reply() {
+    let e = Env::new();
+    let replies = a_turn_ends(&e, Some(r#"{"setup": {"annotate": true}}"#));
+    let kept = replies.join(format!("claude/{}.md", std::process::id()));
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "the last reply");
+}
+
+#[test]
+fn stop_hook_keeps_nothing_with_annotate_off() {
+    for config in [
+        None,
+        Some(r#"{"setup": {"annotate": false}}"#),
+        Some(r#"{"setup": {"annotate": "not a bool"}}"#),
+    ] {
+        let e = Env::new();
+        let replies = a_turn_ends(&e, config);
+        assert!(!replies.exists(), "{config:?}: nothing under replies/");
+        assert_eq!(read(&e.state("claude", "s1"))["state"], "idle", "the rest as ever");
+    }
+}

@@ -86,6 +86,13 @@ enum Command {
     },
     /// The harnesses found, their versions, and what drift Relay noticed.
     Doctor,
+    /// The editor a harness's `ctrl+g` starts on its prompt: its last reply
+    /// in the reader, the notes on it put in the prompt; any other file in
+    /// your own editor, with every argument as it came (`+12 file`, `-x`).
+    Edit {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
 }
 
 #[tokio::main]
@@ -177,6 +184,8 @@ async fn run(cli: Cli) -> Result<()> {
             )
         }
         Command::Doctor => rl::drift::doctor(&home, &mut std::io::stdout()),
+        // Exits as your own editor does, where it is that.
+        Command::Edit { args } => rl::annotate::edit(&home, &args).await,
         // Blocks on stdin; the harnesses it asks block too.
         Command::Mcp { harness } => tokio::task::spawn_blocking(move || rl::mcp::run(&home, &harness)).await?,
     }

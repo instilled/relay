@@ -344,6 +344,10 @@ impl Harness for Codex {
         None
     }
 
+    fn annotate(&self) -> Option<&crate::registry::Annotate> {
+        self.profile.annotate.as_ref()
+    }
+
     /// Its app-server's schema against what Relay uses (`compat`).
     fn check(&self) -> harness::Compat {
         let c = self.compat().unwrap_or_default();

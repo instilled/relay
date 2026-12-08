@@ -120,3 +120,12 @@ settings:
       check: "← opens agents on"
       short: "← back to list"
       why: "← goes back to Relay's list"
+# What ctrl+g does in a session (Claude Code 2.1.339, 2026-12-08): it runs
+# $VISUAL on /tmp/claude-host-<uid>/claude-prompt-<uuid>.md, and what the
+# editor leaves there is the prompt. The last reply is the Stop hook's
+# `last_assistant_message`. Relay's editor is named in Claude's user settings.
+annotate:
+  editor: VISUAL
+  prompt: ["claude-prompt-*"]
+  reply: last_assistant_message
+  via: user-settings

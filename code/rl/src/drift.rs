@@ -524,6 +524,10 @@ pub fn doctor(home: &Home, out: &mut dyn Write) -> Result<()> {
     for l in config_lines(home) {
         writeln!(out, "{l}")?;
     }
+    let needs = crate::setup::Host::real().and_then(|h| h.check(home));
+    for l in annotate_lines(home, needs) {
+        writeln!(out, "{l}")?;
+    }
     let events = load(&dir(home));
     if events.is_empty() {
         writeln!(out, "drift: none noticed")?;
@@ -548,6 +552,36 @@ pub fn doctor(home: &Home, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+/// What `rl doctor` says of ctrl+g annotate: `annotate: on` or `off`; on,
+/// a line for each harness with one whose hooks or editor `needs` (what
+/// `rl setup --check` says) names, for ctrl+g opens your own editor until
+/// they are set up.
+pub fn annotate_lines(home: &Home, needs: Result<Vec<crate::setup::Need>>) -> Vec<String> {
+    use crate::setup::What;
+    if !crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate) {
+        return vec!["annotate: off".into()];
+    }
+    let mut out = vec!["annotate: on".to_string()];
+    let needs = match needs {
+        Ok(n) => n,
+        Err(e) => {
+            out.push(format!("  setup could not be checked: {e:#}"));
+            return out;
+        }
+    };
+    let registry = rl_detect::Registry::load(home).unwrap_or_else(|_| rl_detect::Registry::builtin());
+    for mut n in needs {
+        if registry.profile(&n.harness).is_none_or(|p| p.annotate.is_none()) {
+            continue;
+        }
+        n.items.retain(|i| matches!(i.what, What::Hooks | What::Editor));
+        if !n.items.is_empty() {
+            out.push(format!("  {n} · rl setup"));
+        }
+    }
+    out
+}
+
 /// What `rl doctor` says of your config: that it does not load (and `rl`
 /// will not start on it), else each part of it passed over rather than
 /// refused (a regex that is none).
@@ -565,6 +599,48 @@ pub fn config_lines(home: &Home) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_says_annotate_and_what_it_needs() {
+        use crate::setup::{Need, Part, State, What};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path().join("relay"));
+        let part = |what| Part {
+            what,
+            state: State::Missing,
+            file: "~/x".into(),
+        };
+        let needs = || {
+            Ok(vec![
+                Need {
+                    harness: "claude".into(),
+                    items: vec![part(What::Hooks), part(What::Mcp), part(What::Editor)],
+                },
+                Need {
+                    harness: "codex".into(),
+                    items: vec![part(What::Mcp)],
+                },
+                Need {
+                    harness: "gemini".into(),
+                    items: vec![part(What::Hooks)],
+                },
+            ])
+        };
+        assert_eq!(annotate_lines(&home, needs()), ["annotate: off"]);
+        std::fs::create_dir_all(home.path()).unwrap();
+        std::fs::write(home.config_json(), r#"{"setup": {"annotate": true}}"#).unwrap();
+        assert_eq!(
+            annotate_lines(&home, needs()),
+            [
+                "annotate: on",
+                "  claude: hooks missing · ctrl+g annotate missing · rl setup"
+            ],
+            "only hooks and editor; gemini has no annotate"
+        );
+        assert_eq!(annotate_lines(&home, Ok(vec![])), ["annotate: on"]);
+        let l = annotate_lines(&home, Err(anyhow::anyhow!("no HOME")));
+        assert_eq!(l[1], "  setup could not be checked: no HOME");
+    }
 
     #[test]
     fn doctor_names_a_config_that_does_not_load_and_a_regex_that_is_none() {

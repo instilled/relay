@@ -99,7 +99,7 @@ async fn q_on_the_first_start_changes_nothing_but_the_config_and_opens_the_list(
         String::from_utf8_lossy(&out)
     );
     let said = String::from_utf8_lossy(&out).into_owned();
-    assert!(said.contains("relay setup") && said.contains("1/6"), "{said}");
+    assert!(said.contains("relay setup") && said.contains("1/7"), "{said}");
     assert!(said.contains("codex"), "{said}");
     sp.input.send(b"q".to_vec()).await.unwrap();
     assert!(until(&mut sp, &mut out, "\x1b[?1049h").await, "the list never opened");
@@ -131,6 +131,7 @@ async fn enter_through_the_first_start_sets_up_and_opens_the_list() {
         // is written by what changed, colour by colour, so a step's number
         // never comes whole.
         (&b"\r"[..], "~/.codex/hooks.json"),
+        (b"\r", "transcript"),
         (b"\r", "all set up"),
         (b"\r", "Relay can't do this part"),
         (b"\r", "press ctrl+j to go on"),

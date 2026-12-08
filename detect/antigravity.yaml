@@ -50,3 +50,14 @@ sessions:
   # by its hooks, nobody attached and nothing typed in it lately, is nudged
   # by typing the mail's line and this, which submits it.
   nudge: "\r"
+# What ctrl+g does in a session (agy 1.5.26, 2026-12-08): it runs $EDITOR
+# only, on $TMPDIR/jetski-prompt-<n>.txt, and what the editor leaves there is
+# the prompt. Its Stop hook carries `transcriptPath` (documented); the last
+# transcript line with `source: MODEL` and `type: PLANNER_RESPONSE` has the
+# reply in `content`. That line format is not documented: an approved
+# exception, and one to check when agy changes.
+annotate:
+  editor: EDITOR
+  prompt: ["jetski-prompt-*"]
+  reply: { transcript: transcriptPath, source: MODEL, type: PLANNER_RESPONSE, field: content }
+  via: attach-env

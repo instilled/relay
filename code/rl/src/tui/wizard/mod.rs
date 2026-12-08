@@ -1,8 +1,9 @@
-//! `rl setup` as a walk through six steps, on the terminal it was started
-//! on: what is found, what setup changes (each harness on or off), the
-//! changes being made, what is left for you, the keys you will use, and
-//! what you can do now. Or the quick way: `tab` on the first step applies
-//! everything and leaves a short summary.
+//! `rl setup` as a walk through seven steps, on the terminal it was started
+//! on: what is found, what setup changes (each harness on or off), ctrl+g
+//! annotate (yes or no, and how to undo it), the changes being made, what
+//! is left for you, the keys you will use, and what you can do now. Or the
+//! quick way: `tab` on the first step applies everything not declined and
+//! leaves a short summary.
 //!
 //! It draws in an inline viewport, under whatever the terminal showed, not
 //! on the alternate screen, and when it is over leaves its summary in the
@@ -47,8 +48,7 @@ pub struct Outcome {
 /// The wizard over `home`, from `came`, on this terminal; its summary
 /// printed once it is over.
 pub fn run(home: &Home, host: &Host, came: Came) -> Result<Outcome> {
-    let harns = model::gather(home, host)?;
-    let mut wz = Wizard::new(came, harns);
+    let mut wz = model::open(came, home, host)?;
     let shown = show(&mut wz, home, host);
     let ended = wz.ended.unwrap_or(Ended::Skipped);
     if came == Came::FirstRun {
@@ -158,11 +158,27 @@ fn drive(wz: &mut Wizard, home: &Home, host: &Host) -> Result<()> {
 /// What a key asked for: what was declined kept, the rest applied off this
 /// thread.
 fn effect(e: Effect, home: &Home, host: &Host, tx: &std::sync::mpsc::Sender<model::Progress>) {
-    let Effect::Apply { jobs, decline, accept } = e;
+    if let Some(jobs) = keep(e, home, host) {
+        engine::spawn(home.clone(), host.clone(), jobs, tx.clone());
+    }
+}
+
+/// What was declined and ticked again kept, and ctrl+g annotate turned on
+/// or off; the jobs left to run, if any.
+fn keep(e: Effect, home: &Home, host: &Host) -> Option<Vec<(String, setup::What)>> {
+    let Effect::Apply {
+        jobs,
+        decline,
+        accept,
+        annotate,
+    } = e;
     if let Err(e) = setup::set_declined(home, &decline, &accept) {
         tracing::debug!("declined not kept: {e:#}");
     }
-    if !jobs.is_empty() {
-        engine::spawn(home.clone(), host.clone(), jobs, tx.clone());
+    if let Some(on) = annotate
+        && let Err(e) = setup::set_annotate(home, host, on)
+    {
+        tracing::debug!("annotate not turned {}: {e:#}", if on { "on" } else { "off" });
     }
+    (!jobs.is_empty()).then_some(jobs)
 }

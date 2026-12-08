@@ -119,9 +119,10 @@ pub async fn start(home: &Home, start: Start) -> Result<Meta> {
     let mut plan = plan(&registry, &start)?;
 
     // A harness that reports through hooks of its own when held (Claude)
-    // is passed them.
+    // is passed them, and Relay's editor for ctrl+g where that is on.
     let rl = || std::env::current_exe().context("locating this executable for hooks");
-    plan.argv = rl_detect::harness::held_argv(plan.profile, home, std::mem::take(&mut plan.argv), &rl)?;
+    let annotate = crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate);
+    plan.argv = rl_detect::harness::held_argv(plan.profile, home, std::mem::take(&mut plan.argv), &rl, annotate)?;
 
     home.ensure_store()?;
     let folder = cwd
@@ -204,8 +205,12 @@ async fn launch(
     let log = dir.join("log");
     let log_file = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
     let bin = rl_core::locate_bin("rl-session", SESSION_BIN_ENV);
-    let mut child = tokio::process::Command::new(&bin)
-        .arg("--id")
+    // ctrl+g annotate for a harness whose editor comes by the environment.
+    let annotate = std::env::current_exe()
+        .map(|rl| crate::annotate::annotate_env(home, plan.profile, &rl))
+        .unwrap_or_default();
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.arg("--id")
         .arg(&name)
         .arg("--socket")
         .arg(&socket)
@@ -221,12 +226,8 @@ async fn launch(
         .arg(start.cols.to_string())
         .arg("--rows")
         .arg(start.rows.to_string())
-        .arg("--env")
-        .arg(format!("RL_SESSION={name}"))
-        .arg("--env")
-        .arg(format!("{AGENT_ENV}={}", plan.harness))
-        .arg("--env")
-        .arg(format!("{}={}", rl_core::HOME_ENV, home.path().display()))
+        .args(env_args(&name, &plan.harness, home.path(), &annotate));
+    let mut child = cmd
         .arg("--")
         .args(&plan.argv)
         .stdin(Stdio::null())
@@ -251,6 +252,18 @@ async fn launch(
     meta.holder_pid = *holder_pid;
     sessions::write_meta(dir, &meta)?;
     Ok(meta)
+}
+
+/// The `--env K=V` pairs the holder gives the agent: its session name, its
+/// harness, Relay's home, then any annotate editor variables.
+fn env_args(name: &str, harness: &str, home: &Path, annotate: &[(String, String)]) -> Vec<String> {
+    let mut pairs = vec![
+        format!("RL_SESSION={name}"),
+        format!("{AGENT_ENV}={harness}"),
+        format!("{}={}", rl_core::HOME_ENV, home.display()),
+    ];
+    pairs.extend(annotate.iter().map(|(k, v)| format!("{k}={v}")));
+    pairs.into_iter().flat_map(|p| ["--env".to_string(), p]).collect()
 }
 
 #[cfg(test)]
@@ -283,5 +296,27 @@ mod tests {
         stop_holder(&tmp.path().join("no-socket"), Some(child.id())).await;
         let status = child.wait().unwrap();
         assert!(!status.success(), "ended by the signal: {status}");
+    }
+
+    #[test]
+    fn env_args_pair_each_variable_with_its_flag() {
+        let more = [("VISUAL".to_string(), "'/x/rl' edit".to_string())];
+        let a = env_args("s1", "claude", Path::new("/h"), &more);
+        let home = format!("{}=/h", rl_core::HOME_ENV);
+        let agent = format!("{AGENT_ENV}=claude");
+        assert_eq!(
+            a,
+            [
+                "--env",
+                "RL_SESSION=s1",
+                "--env",
+                &agent,
+                "--env",
+                &home,
+                "--env",
+                "VISUAL='/x/rl' edit"
+            ]
+        );
+        assert_eq!(env_args("s1", "claude", Path::new("/h"), &[]).len(), 6);
     }
 }

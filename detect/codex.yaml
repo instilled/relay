@@ -84,3 +84,13 @@ sessions:
 # session's variables reach the server.
 mcp:
   file: ["$CODEX_HOME/config.toml", "~/.codex/config.toml"]
+# What ctrl+g does in a session (Codex 0.174.0, 2026-12-08): it runs $VISUAL,
+# then $EDITOR, on ~/.codex/editor/.tmpXXXX.md, and what the editor leaves
+# there is the prompt. The last reply is the Stop hook's
+# `last_assistant_message`. Relay's editor reaches it through the environment
+# of its attach.
+annotate:
+  editor: VISUAL
+  prompt: [".codex/editor/*"]
+  reply: last_assistant_message
+  via: attach-env

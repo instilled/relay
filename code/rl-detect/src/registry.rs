@@ -47,6 +47,33 @@ struct ProfileFile {
     sessions: Option<SessionsFile>,
     mcp: Option<McpFile>,
     settings: Option<SettingsFile>,
+    annotate: Option<AnnotateFile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnnotateFile {
+    editor: String,
+    prompt: Vec<String>,
+    reply: ReplyFile,
+    via: Via,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ReplyFile {
+    Field(String),
+    Transcript(TranscriptFile),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranscriptFile {
+    transcript: String,
+    source: String,
+    #[serde(rename = "type")]
+    kind: String,
+    field: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,6 +171,9 @@ impl ProfileFile {
         if over.settings.is_some() {
             self.settings = over.settings;
         }
+        if over.annotate.is_some() {
+            self.annotate = over.annotate;
+        }
         if let Some(t) = over.timing {
             let mine = self.timing.get_or_insert_with(Default::default);
             if t.idle_after.is_some() {
@@ -202,6 +232,78 @@ pub struct Profile {
     /// Keys `rl setup` sets in its own global config (`settings`); none,
     /// and it sets none.
     pub settings: Option<Settings>,
+    /// How ctrl+g in a session reaches its editor and its last reply; none,
+    /// and Relay does not annotate it.
+    pub annotate: Option<Annotate>,
+}
+
+/// How ctrl+g in a harness's session is caught (a profile's `annotate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Annotate {
+    /// The environment variable the harness runs for ctrl+g (`VISUAL`).
+    pub editor: String,
+    /// Which files it opens are the prompt: a pattern without `/` matches
+    /// the file's name, one with `/` the end of its path; `*` is the only
+    /// wildcard and stays within one name.
+    pub prompt: Vec<String>,
+    /// Where its last reply is read from.
+    pub reply: Reply,
+    /// How Relay's editor gets to be the one the harness runs.
+    pub via: Via,
+}
+
+/// Where a harness's last reply is read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// A field of its hook's payload (`last_assistant_message`).
+    Field(String),
+    /// The last line of its transcript (the file the hook's `path_field`
+    /// names) whose `source` and `type` are these; `field` is the reply.
+    Transcript {
+        path_field: String,
+        source: String,
+        kind: String,
+        field: String,
+    },
+}
+
+/// How Relay's editor is the one a harness runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Via {
+    /// Through its own user settings, which name the editor.
+    UserSettings,
+    /// Through the environment Relay's attach gives it.
+    AttachEnv,
+}
+
+impl Annotate {
+    /// Whether `file`, which the harness opened in its editor, is its
+    /// prompt (and not some other file it edits).
+    pub fn is_prompt(&self, file: &Path) -> bool {
+        let names: Vec<_> = file.components().filter_map(|c| c.as_os_str().to_str()).collect();
+        self.prompt.iter().any(|pat| {
+            let parts: Vec<&str> = pat.split('/').collect();
+            names.len() >= parts.len()
+                && parts
+                    .iter()
+                    .zip(&names[names.len() - parts.len()..])
+                    .all(|(p, n)| glob(p, n))
+        })
+    }
+}
+
+/// `*` matches any run of characters; anything else matches itself.
+fn glob(pat: &str, s: &str) -> bool {
+    match pat.split_once('*') {
+        None => pat == s,
+        Some((head, rest)) => {
+            let Some(tail) = s.strip_prefix(head) else {
+                return false;
+            };
+            (0..=tail.len()).any(|i| tail.is_char_boundary(i) && glob(rest, &tail[i..]))
+        }
+    }
 }
 
 /// Where a harness keeps its user-level MCP servers (a profile's `mcp`).
@@ -330,6 +432,22 @@ impl Registry {
                     bail!("{name}.yaml: settings: `set` names nothing to set");
                 }
             }
+            if let Some(a) = &file.annotate
+                && (a.editor.is_empty() || a.prompt.is_empty() || a.prompt.iter().any(|p| p.is_empty()))
+            {
+                bail!("{name}.yaml: annotate: `editor` and `prompt` must name something");
+            }
+            if let Some(a) = &file.annotate {
+                let empty = match &a.reply {
+                    ReplyFile::Field(f) => f.is_empty(),
+                    ReplyFile::Transcript(t) => {
+                        t.transcript.is_empty() || t.source.is_empty() || t.kind.is_empty() || t.field.is_empty()
+                    }
+                };
+                if empty {
+                    bail!("{name}.yaml: annotate: `reply` must name its fields");
+                }
+            }
             let (patterns, timing) = if name == GENERIC {
                 (base_patterns.clone(), base_timing)
             } else {
@@ -374,6 +492,20 @@ impl Registry {
                                 why: s.why,
                             })
                             .collect(),
+                    }),
+                    annotate: file.annotate.map(|a| Annotate {
+                        editor: a.editor,
+                        prompt: a.prompt,
+                        reply: match a.reply {
+                            ReplyFile::Field(f) => Reply::Field(f),
+                            ReplyFile::Transcript(t) => Reply::Transcript {
+                                path_field: t.transcript,
+                                source: t.source,
+                                kind: t.kind,
+                                field: t.field,
+                            },
+                        },
+                        via: a.via,
                     }),
                     name,
                 },
@@ -750,5 +882,81 @@ mod tests {
         };
         let err = format!("{err:#}");
         assert!(err.contains("broken.yaml") && err.contains("soon"), "{err}");
+    }
+
+    #[test]
+    fn annotate_parses_for_claude_codex_agy() {
+        let r = Registry::builtin();
+        let a = |n: &str| r.profile(n).unwrap().annotate.clone();
+        assert_eq!(
+            a("claude").unwrap(),
+            Annotate {
+                editor: "VISUAL".into(),
+                prompt: vec!["claude-prompt-*".into()],
+                reply: Reply::Field("last_assistant_message".into()),
+                via: Via::UserSettings,
+            }
+        );
+        assert_eq!(
+            a("codex").unwrap(),
+            Annotate {
+                editor: "VISUAL".into(),
+                prompt: vec![".codex/editor/*".into()],
+                reply: Reply::Field("last_assistant_message".into()),
+                via: Via::AttachEnv,
+            }
+        );
+        assert_eq!(
+            a("antigravity").unwrap(),
+            Annotate {
+                editor: "EDITOR".into(),
+                prompt: vec!["jetski-prompt-*".into()],
+                reply: Reply::Transcript {
+                    path_field: "transcriptPath".into(),
+                    source: "MODEL".into(),
+                    kind: "PLANNER_RESPONSE".into(),
+                    field: "content".into(),
+                },
+                via: Via::AttachEnv,
+            }
+        );
+        assert!(a("sh").is_none());
+    }
+
+    #[test]
+    fn is_prompt_matches() {
+        let r = Registry::builtin();
+        let is = |n: &str, f: &str| r.profile(n).unwrap().annotate.as_ref().unwrap().is_prompt(Path::new(f));
+        assert!(is("claude", "/tmp/claude-host-501/claude-prompt-ab.md"));
+        assert!(!is("claude", "/tmp/x.md"));
+        assert!(is("codex", "/Users/u/.codex/editor/.tmpab3iC9.md"));
+        assert!(!is("codex", "/Users/u/.codex/other/.tmp.md"));
+        assert!(is("antigravity", "/var/folders/T/jetski-prompt-123.txt"));
+        assert!(!is("antigravity", "/var/folders/T/other-123.txt"));
+    }
+
+    #[test]
+    fn bad_annotate_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |block: &str| {
+            std::fs::write(dir.path().join("cursor.yaml"), block).unwrap();
+            Registry::load_from(dir.path())
+        };
+        let ok = "annotate:\n  editor: VISUAL\n  prompt: [\"p-*\"]\n  reply: text\n  via: attach-env\n";
+        assert!(load(ok).is_ok());
+        assert!(load(&ok.replace("attach-env", "magic")).is_err(), "unknown via");
+        assert!(load(&format!("{ok}  extra: 1\n")).is_err(), "unknown key");
+        assert!(load(&ok.replace("[\"p-*\"]", "[]")).is_err(), "no prompt");
+        assert!(
+            load(&ok.replace("reply: text", "reply: \"\"")).is_err(),
+            "empty reply field"
+        );
+        let t = "reply: { transcript: tp, source: MODEL, type: T, field: content }";
+        assert!(load(&ok.replace("reply: text", t)).is_ok());
+        for k in ["transcript: tp", "source: MODEL", "type: T", "field: content"] {
+            let key = k.split(':').next().unwrap();
+            let bad = t.replace(k, &format!("{key}: \"\""));
+            assert!(load(&ok.replace("reply: text", &bad)).is_err(), "empty {key}");
+        }
     }
 }
