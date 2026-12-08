@@ -184,8 +184,8 @@ async fn run(cli: Cli) -> Result<()> {
             )
         }
         Command::Doctor => rl::drift::doctor(&home, &mut std::io::stdout()),
-        Command::Edit { record: true, .. } => {
-            rl::annotate::record(&home);
+        Command::Edit { record: true, file } => {
+            rl::annotate::record(&home, file.as_deref().and_then(|f| f.to_str()));
             Ok(())
         }
         Command::Edit { file: Some(file), .. } => rl::annotate::edit(&home, &file).await,

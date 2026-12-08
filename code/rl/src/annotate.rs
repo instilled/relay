@@ -19,8 +19,10 @@ fn replies(home: &Home) -> PathBuf {
     home.path().join("replies")
 }
 
-/// The `claude` this process runs under, by its pid.
-fn claude_pid() -> Option<u32> {
+const AGENTS: [&str; 3] = ["claude", "codex", "agy"];
+
+/// The nearest agent this process runs under, and its pid.
+fn agent_pid() -> Option<(&'static str, u32)> {
     let out = std::process::Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,args="])
         .stdin(std::process::Stdio::null())
@@ -28,41 +30,108 @@ fn claude_pid() -> Option<u32> {
         .output()
         .ok()?;
     let table = crate::hook::processes(&String::from_utf8_lossy(&out.stdout));
-    crate::hook::agent_among(&table, std::process::id(), "claude")
+    let me = std::process::id();
+    let found: Vec<(&'static str, u32)> = AGENTS
+        .iter()
+        .filter_map(|a| crate::hook::agent_among(&table, me, a).map(|p| (*a, p)))
+        .collect();
+    // The nearest of them, walking up from here.
+    let mut at = me;
+    for _ in 0..64 {
+        if let Some(f) = found.iter().find(|(_, p)| *p == at) {
+            return Some(*f);
+        }
+        at = table.get(&at)?.0;
+    }
+    None
 }
 
-fn reply_path(home: &Home, pid: u32) -> PathBuf {
-    replies(home).join(format!("claude-{pid}.md"))
+fn reply_path(home: &Home, agent: &str, pid: u32) -> PathBuf {
+    replies(home).join(format!("{agent}-{pid}.md"))
 }
 
-/// `rl edit --record`: the hook's payload on stdin; never fails the hook.
-pub fn record(home: &Home) {
-    let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+/// `rl edit --record [json]`: Claude's `Stop` hook (the payload on stdin,
+/// `last_assistant_message`) or Codex's `notify` (the payload as the last
+/// argument, `last-assistant-message`); never fails the caller.
+pub fn record(home: &Home, arg: Option<&str>) {
+    let raw = match arg {
+        Some(a) => a.to_string(),
+        None => std::io::read_to_string(std::io::stdin()).unwrap_or_default(),
+    };
     let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return;
     };
-    let Some(text) = payload.get("last_assistant_message").and_then(|v| v.as_str()) else {
+    let Some(text) = ["last_assistant_message", "last-assistant-message"]
+        .iter()
+        .find_map(|k| payload.get(*k).and_then(|v| v.as_str()))
+    else {
         return;
     };
     if text.trim().is_empty() {
         return;
     }
-    let Some(pid) = claude_pid() else { return };
+    let Some((agent, pid)) = agent_pid() else { return };
     let _ = std::fs::create_dir_all(replies(home));
-    let _ = std::fs::write(reply_path(home, pid), text);
+    let _ = std::fs::write(reply_path(home, agent, pid), text);
+}
+
+/// Which agent's prompt file this is, by how each names it.
+fn prompt_of(file: &Path) -> Option<&'static str> {
+    let name = file.file_name()?.to_str()?;
+    if name.starts_with("claude-prompt-") {
+        Some("claude")
+    } else if name.starts_with("jetski-prompt-") {
+        Some("agy")
+    } else if file.parent().is_some_and(|d| d.ends_with(".codex/editor")) {
+        Some("codex")
+    } else {
+        None
+    }
+}
+
+/// SPIKE ONLY (agy documents no reply source): the last model response in
+/// the newest agy transcript. Undocumented format; guesses the conversation.
+fn agy_reply(home: &Home) -> Option<PathBuf> {
+    let brain = std::env::var_os("HOME")
+        .map(PathBuf::from)?
+        .join(".gemini/antigravity-cli/brain");
+    let newest = std::fs::read_dir(brain)
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(".system_generated/logs/transcript.jsonl"))
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .max()?
+        .1;
+    let text = std::fs::read_to_string(&newest).ok()?;
+    let reply = text.lines().rev().find_map(|l| {
+        let v: serde_json::Value = serde_json::from_str(l).ok()?;
+        (v.get("source")?.as_str()? == "MODEL" && v.get("type")?.as_str()? == "PLANNER_RESPONSE")
+            .then(|| v.get("content")?.as_str().map(str::to_string))
+            .flatten()
+            .filter(|c| !c.trim().is_empty())
+    })?;
+    let id = newest
+        .parent()?
+        .parent()?
+        .parent()?
+        .file_name()?
+        .to_string_lossy()
+        .to_string();
+    let path = replies(home).join(format!("agy-{id}.md"));
+    std::fs::create_dir_all(replies(home)).ok()?;
+    std::fs::write(&path, reply).ok()?;
+    Some(path)
 }
 
 /// `rl edit <file>`.
 pub async fn edit(home: &Home, file: &Path) -> Result<()> {
-    let is_prompt = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with("claude-prompt-"));
-    let reply = is_prompt
-        .then(claude_pid)
-        .flatten()
-        .map(|pid| reply_path(home, pid))
-        .filter(|p| p.is_file());
+    let reply = match prompt_of(file) {
+        Some("agy") => agy_reply(home),
+        Some(_) => agent_pid()
+            .map(|(agent, pid)| reply_path(home, agent, pid))
+            .filter(|p| p.is_file()),
+        None => None,
+    };
     match reply {
         Some(reply) => crate::tui::edit(home, &reply, file).await,
         None => own_editor(file),
@@ -74,7 +143,7 @@ fn own_editor(file: &Path) -> Result<()> {
     let editor = std::env::var("RL_EDITOR")
         .ok()
         .or_else(|| std::env::var("EDITOR").ok())
-        .filter(|e| !e.trim().is_empty() && !e.contains("rl edit"))
+        .filter(|e| !e.trim().is_empty() && !e.contains("rl edit") && !e.contains("rl-annotate"))
         .unwrap_or_else(|| "vi".into());
     let status = std::process::Command::new("/bin/sh")
         .arg("-c")
