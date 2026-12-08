@@ -634,9 +634,19 @@ mod tests {
         // One line per harness, and the profile's note after codex's.
         assert_eq!(changes(&lines), 4, "{lines:?}");
         assert!(
-            lines.contains(&"antigravity: mcp relay registered (~/.gemini/config/mcp_config.json)".to_string()),
-            "no hooks of its own yet, only the server: {lines:?}"
+            lines.contains(
+                &"antigravity: hooks installed · mcp relay registered (~/.gemini/config/mcp_config.json)".to_string()
+            ),
+            "its hooks and its server: {lines:?}"
         );
+        let agy = f.json(".gemini/config/hooks.json");
+        assert_eq!(
+            agy["relay"]["Stop"],
+            json!([{"type": "command", "command": format!("'{RL}' hook antigravity Stop || true"), "timeout": 5}]),
+            "under a name of their own, each event's handler straight under it"
+        );
+        let waiter = &f.json(".claude/settings.json")["hooks"]["Stop"][1]["hooks"][0];
+        assert_eq!(waiter["asyncRewake"], json!(true), "claude's mail waiter: {waiter}");
         assert_eq!(f.agy_calls(), [AGY_ADD], "through agy mcp");
         assert_eq!(
             f.json(AGY_FILE)["mcpServers"]["relay"],
@@ -746,7 +756,7 @@ mod tests {
         assert_eq!(
             f.check(RL),
             [
-                "antigravity: mcp relay missing",
+                "antigravity: hooks missing · mcp relay missing",
                 "claude: hooks missing · mcp relay missing · ← opens agents on",
                 "codex: hooks missing · mcp relay missing",
                 "gemini: hooks missing · mcp relay missing",
@@ -785,7 +795,7 @@ mod tests {
         assert_eq!(
             f.check("/new/rl"),
             [
-                "antigravity: mcp relay stale (points at /opt/relay/bin/rl)",
+                "antigravity: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
                 "claude: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
                 "codex: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
                 "gemini: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
@@ -978,7 +988,18 @@ mod tests {
         f.run(&[], false);
         let lines = f.run(&[], true);
         assert_eq!(lines.len(), 4, "{lines:?}");
-        assert!(lines.contains(&"antigravity: mcp relay removed (~/.gemini/config/mcp_config.json)".to_string()));
+        assert!(
+            lines.contains(
+                &"antigravity: hooks removed · mcp relay removed (~/.gemini/config/mcp_config.json)".to_string()
+            ),
+            "{lines:?}"
+        );
+        assert_eq!(f.json(".gemini/config/hooks.json"), json!({}), "its `relay` out");
+        let claude = f.json(".claude/settings.json");
+        assert!(
+            claude["hooks"].as_object().is_none_or(|h| h.is_empty()),
+            "the waiter out with the rest: {claude}"
+        );
         assert_eq!(f.agy_calls().last().map(String::as_str), Some("mcp remove relay"));
         assert_eq!(f.json(AGY_FILE), json!({"mcpServers": {}}));
         assert!(

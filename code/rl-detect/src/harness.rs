@@ -37,7 +37,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Which of a run's pipes some bytes came from.
 #[derive(Debug, Clone, Copy)]
@@ -286,6 +286,23 @@ pub struct Session {
     pub relay_name: Option<String>,
     /// Whether you are attached to it from Relay's list right now.
     pub attached: bool,
+    /// What tells how mail can reach it now, as Relay's stores say: filled
+    /// by what tells it of mail, empty elsewhere.
+    pub reach: Reach,
+}
+
+/// What Relay's stores say of how mail can reach a session now
+/// (`Session::reach`), for `Harness::notify`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// A waiter of its hooks is armed for its mail (Claude's `asyncRewake`
+    /// hook, `rl hook claude Wait`): mail wakes it now.
+    pub waiter: bool,
+    /// Its hooks have told of it, and the last they said is that it is
+    /// idle: it waits for a prompt, by its own word, not its screen's look.
+    pub idle_by_hooks: bool,
+    /// When you last typed into it through Relay's attach.
+    pub typed: Option<std::time::SystemTime>,
 }
 
 impl Session {
@@ -304,6 +321,7 @@ impl Session {
             name: String::new(),
             relay_name: None,
             attached: false,
+            reach: Reach::default(),
         }
     }
 
@@ -319,6 +337,7 @@ impl Session {
             name: n.name.clone(),
             relay_name: None,
             attached: false,
+            reach: Reach::default(),
         }
     }
 }
@@ -455,6 +474,14 @@ pub enum Notified {
     Woken(Option<Forked>),
     /// Queued on it, for it to see now or when it next runs.
     Queued,
+    /// A waiter of its hooks is armed and wakes it now (`Reach::waiter`).
+    Now,
+    /// One Relay holds, idle, with no other way in: the mail's line typed
+    /// into it and submitted (`sessions.nudge`).
+    Nudged,
+    /// Its hooks tell it at its next turn: at your next prompt, or kept
+    /// going at a turn's end; why it was not nudged, where there is a why.
+    NextTurn(Option<String>),
     /// Its hooks tell it, at its next prompt or turn's end; why it is left
     /// to them, where there is anything to say.
     ByHooks(Option<String>),
@@ -471,6 +498,10 @@ impl Notified {
         match self {
             Notified::Woken(_) => format!(" · woke {harness}"),
             Notified::Queued => format!(" · pinged {harness}"),
+            Notified::Now => " · it will see it now".into(),
+            Notified::Nudged => format!(" · nudged {harness}"),
+            Notified::NextTurn(None) => format!(" · {harness} will see it at its next turn"),
+            Notified::NextTurn(Some(why)) => format!(" · {harness} will see it at its next turn ({why})"),
             Notified::ByHooks(Some(why)) | Notified::Failed(why) => format!(" · {why}"),
             Notified::ByHooks(None) | Notified::AtNextInbox => String::new(),
         }
@@ -537,6 +568,11 @@ pub trait Holder: Send + Sync {
     /// now, as text: its last `rows` lines, the newest last. Read only:
     /// nothing is sent to it, no size, no input.
     fn screen(&self, dir: &Path, name: &str, rows: usize) -> Result<Vec<String>>;
+    /// Types `text` into the held session `name`, kept in `dir`, then
+    /// `submit` a moment after, through its holder's input as an attach
+    /// sends keys: the one thing Relay ever types into a session (a nudge,
+    /// `Harness::notify`). Nothing is read back.
+    fn type_in(&self, dir: &Path, name: &str, text: &str, submit: &str) -> Result<()>;
 }
 
 static HOLDER: std::sync::RwLock<Option<std::sync::Arc<dyn Holder>>> = std::sync::RwLock::new(None);
@@ -674,7 +710,10 @@ pub(crate) mod held {
     }
 
     /// Mail is queued on it where its profile has a way in from outside
-    /// (`sessions.ping`); else it sees it at its next inbox.
+    /// (`sessions.ping`). Else, where its hooks tell of mail
+    /// (`sessions.hooks.mail`), it sees it at its next turn, or now where
+    /// it is one Relay holds that may be nudged (`nudge`). Else it sees it
+    /// at its next inbox.
     pub fn notify(p: &Profile, bin: &str, s: &Session, mail: &Mail) -> Notified {
         // A held one by its conversation's id, as its hooks said it.
         let id = match s.owner {
@@ -682,12 +721,62 @@ pub(crate) mod held {
             _ => &s.id,
         };
         let Some(argv) = ping_argv(p, bin, id, &mail.line()).filter(|_| !id.is_empty()) else {
-            return Notified::AtNextInbox;
+            let sessions = p.sessions.as_ref();
+            let by_hooks = sessions
+                .and_then(|s| s.hooks.as_ref())
+                .is_some_and(|h| h.mail.is_some());
+            return match sessions.and_then(|s| s.nudge.as_deref()) {
+                Some(submit) => match holder() {
+                    Ok(h) => nudge(h.as_ref(), s, mail, submit, SystemTime::now()),
+                    Err(e) => Notified::NextTurn(Some(format!("it could not be nudged: {e:#}"))),
+                },
+                None if by_hooks => Notified::NextTurn(None),
+                None => Notified::AtNextInbox,
+            };
         };
         // Asking: the harness's own hooks let a run of Relay's go.
         match run(&argv, None, true, PING_WAIT) {
             Ok(_) => Notified::Queued,
             Err(e) => Notified::Failed(format!("{} didn't take the ping: {e:#}", s.harness)),
+        }
+    }
+
+    /// Types the mail's line into `s` and submits it (`submit`), where it
+    /// is one Relay holds, live, idle by its hooks, nobody is attached to
+    /// it, nothing was typed into it in the last `QUIET`, and it was not
+    /// nudged in the last `NUDGE_EVERY`; else its hooks tell it at its next
+    /// turn, and why not is said. Typed through `holder`; a nudge is
+    /// stamped in its folder.
+    pub fn nudge(holder: &dyn Holder, s: &Session, mail: &Mail, submit: &str, now: SystemTime) -> Notified {
+        let next = |why: &str| Notified::NextTurn(Some(why.to_string()));
+        let Owner::Relay { live: true, dir } = &s.owner else {
+            return next("Relay does not hold it");
+        };
+        let ago = |t: SystemTime| now.duration_since(t).unwrap_or_default();
+        match s.state {
+            RunState::Working | RunState::Starting => return next("it is busy"),
+            RunState::NeedsInput => return next("it waits on you"),
+            RunState::Idle if s.reach.idle_by_hooks => {}
+            RunState::Idle => return next("its hooks have not said it is idle"),
+            _ => return next(&format!("it is {}", s.words)),
+        }
+        if s.attached {
+            return next("you are attached to it");
+        }
+        if s.reach.typed.is_some_and(|t| ago(t) < QUIET) {
+            return next("something was typed into it just now");
+        }
+        let stamp = dir.join(NUDGED);
+        let last = std::fs::metadata(&stamp).and_then(|m| m.modified()).ok();
+        if last.is_some_and(|t| ago(t) < NUDGE_EVERY) {
+            return next("it was nudged moments ago");
+        }
+        match holder.type_in(dir, &s.id, &mail.line(), submit) {
+            Ok(()) => {
+                let _ = rl_core::atomic::write(&stamp, b"");
+                Notified::Nudged
+            }
+            Err(e) => next(&format!("it could not be nudged: {e:#}")),
         }
     }
 
@@ -716,6 +805,16 @@ pub(crate) mod held {
 /// How long telling a session from outside may take: `codex queue` queues
 /// and resumes the thread on Codex's daemon.
 pub const PING_WAIT: Duration = Duration::from_secs(10);
+
+/// How long nothing must have been typed into a held session for it to be
+/// nudged (`held::nudge`).
+pub const QUIET: Duration = Duration::from_secs(5);
+
+/// How often a held session may be nudged, at most.
+pub const NUDGE_EVERY: Duration = Duration::from_secs(30);
+
+/// The file in a held session's folder whose time is its last nudge's.
+pub const NUDGED: &str = "nudged";
 
 impl Harness for Held {
     fn info(&self) -> &Info {
@@ -1153,6 +1252,7 @@ mod tests {
             name: String::new(),
             relay_name: None,
             attached: false,
+            reach: Default::default(),
         };
         assert!(sh.setup(&env).unwrap().is_empty());
         assert_eq!(sh.attach(&elsewhere), Attach::No, "no way to carry one on");
@@ -1243,6 +1343,7 @@ mod tests {
             name: "fix".into(),
             relay_name: None,
             attached: false,
+            reach: Default::default(),
         }
     }
 
@@ -1268,6 +1369,108 @@ mod tests {
                 String::new(),
             ])
         }
+        fn type_in(&self, _: &Path, name: &str, text: &str, submit: &str) -> Result<()> {
+            self.0.lock().unwrap().push(format!("type {name} {text}{submit:?}"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_idle_held_session_with_no_other_way_in_is_nudged_only_when_every_guard_allows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let now = SystemTime::now();
+        let mail = Mail {
+            from: "api".into(),
+            from_harness: "codex".into(),
+        };
+        let idle = Session {
+            state: RunState::Idle,
+            reach: Reach {
+                idle_by_hooks: true,
+                ..Reach::default()
+            },
+            ..session(
+                "gemini",
+                Owner::Relay {
+                    live: true,
+                    dir: dir.clone(),
+                },
+                RunState::Idle,
+                &dir,
+            )
+        };
+        let kept = Kept::default();
+        let nudge = |s: &Session, now| held::nudge(&kept, s, &mail, "\r", now);
+        let not = |why: &str| Notified::NextTurn(Some(why.into()));
+        let with = |f: &dyn Fn(&mut Session)| {
+            let mut s = idle.clone();
+            f(&mut s);
+            s
+        };
+        // Each guard on its own keeps it from being typed into.
+        assert_eq!(nudge(&with(&|s| s.state = RunState::Working), now), not("it is busy"));
+        assert_eq!(
+            nudge(&with(&|s| s.state = RunState::NeedsInput), now),
+            not("it waits on you")
+        );
+        assert_eq!(
+            nudge(&with(&|s| s.reach.idle_by_hooks = false), now),
+            not("its hooks have not said it is idle"),
+            "its screen's look is not enough"
+        );
+        assert_eq!(nudge(&with(&|s| s.attached = true), now), not("you are attached to it"));
+        assert_eq!(
+            nudge(&with(&|s| s.reach.typed = Some(now - Duration::from_secs(2))), now),
+            not("something was typed into it just now")
+        );
+        assert_eq!(
+            nudge(
+                &with(&|s| s.owner = Owner::Relay {
+                    live: false,
+                    dir: dir.clone()
+                }),
+                now
+            ),
+            not("Relay does not hold it"),
+            "one that ended"
+        );
+        assert_eq!(
+            nudge(
+                &with(&|s| s.owner = Owner::Elsewhere {
+                    listed: true,
+                    open: true
+                }),
+                now
+            ),
+            not("Relay does not hold it")
+        );
+        assert!(kept.0.lock().unwrap().is_empty(), "nothing typed yet");
+        assert!(!dir.join(NUDGED).exists());
+
+        // All clear: the mail's line, then what submits it.
+        let typed_long_ago = with(&|s| s.reach.typed = Some(now - QUIET - Duration::from_secs(1)));
+        assert_eq!(nudge(&typed_long_ago, now), Notified::Nudged);
+        assert_eq!(
+            *kept.0.lock().unwrap(),
+            [format!(
+                "type {} relay mail from api: call the relay inbox tool to read it\"\\r\"",
+                idle.id
+            )]
+        );
+        assert!(dir.join(NUDGED).exists(), "stamped");
+        // Once in `NUDGE_EVERY`.
+        assert_eq!(nudge(&idle, SystemTime::now()), not("it was nudged moments ago"));
+        assert_eq!(kept.0.lock().unwrap().len(), 1);
+        assert_eq!(nudge(&idle, SystemTime::now() + NUDGE_EVERY), Notified::Nudged);
+        assert_eq!(kept.0.lock().unwrap().len(), 2);
+
+        assert_eq!(Notified::Nudged.words("gemini"), " · nudged gemini");
+        assert_eq!(
+            not("you are attached to it").words("antigravity"),
+            " · antigravity will see it at its next turn (you are attached to it)"
+        );
+        assert_eq!(Notified::Now.words("claude"), " · it will see it now");
     }
 
     #[test]
@@ -1372,7 +1575,15 @@ mod tests {
             from: "api".into(),
             from_harness: "codex".into(),
         };
-        assert_eq!(gemini.notify(&held, &mail), Notified::AtNextInbox);
+        assert_eq!(
+            gemini.notify(&held, &mail),
+            Notified::NextTurn(Some("it is busy".into())),
+            "its hooks tell it, and it is nudged only when idle"
+        );
+        assert_eq!(
+            gemini.notify(&elsewhere, &mail),
+            Notified::NextTurn(Some("Relay does not hold it".into()))
+        );
         assert_eq!(gemini.caller(&|_| Some("x".into())), None);
         let env = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
         let parts: Vec<String> = gemini
@@ -1438,6 +1649,29 @@ mod tests {
             ],
             "claude stop <id>, then claude --resume <session> --bg -n <name> <line>"
         );
+        // Its waiter armed: wakes it now, as the same session, whoever runs
+        // it; nothing stopped, nothing carried on.
+        for owner in [
+            Owner::Own,
+            Owner::Elsewhere {
+                listed: true,
+                open: true,
+            },
+            Owner::Relay {
+                live: true,
+                dir: dir.clone(),
+            },
+        ] {
+            let waiting = Session {
+                reach: Reach {
+                    waiter: true,
+                    ..Reach::default()
+                },
+                ..session("claude", owner, RunState::Idle, &dir)
+            };
+            assert_eq!(c.notify(&waiting, &mail), Notified::Now);
+            assert!(calls(&dir).is_empty(), "nothing run");
+        }
         let ended = session("claude", Owner::Own, RunState::Finished, &dir);
         assert_eq!(c.notify(&ended, &mail), Notified::Woken(None));
         assert_eq!(

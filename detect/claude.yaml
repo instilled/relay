@@ -57,6 +57,16 @@ sessions:
         wrote: { tools: [Write, Edit, MultiEdit], path: tool_input.file_path }
       Stop: idle
       SessionEnd: ended
+    # Relay mail: a prompt carries a line saying it waits
+    # (UserPromptSubmit's additionalContext), and a turn's end keeps it
+    # going one more turn to read it (Stop's decision: block).
+    mail: claude
+    # And the waiter: `rl hook claude Wait` in Claude's background
+    # (`asyncRewake: true`) from a turn's end and a session's start, which
+    # exits 2 when mail comes and so wakes an idle Claude at once. Claude
+    # enforces its `timeout` (docs, 2026-12: default 600 s, no maximum
+    # given; this one is to be confirmed live).
+    wait: { events: [Stop, SessionStart], timeout: 3600s }
   # What a hook cannot say: whether a session is in Claude's background, its
   # attach id, name, process and start. Uncertain: whether background
   # sessions (claude --bg) run user-level hooks at all, which is why the list

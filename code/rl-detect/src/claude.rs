@@ -27,13 +27,25 @@ pub const EVENTS: [&str; 6] = [
 /// Seconds Claude waits for a hook. `rl hook` is done well before this.
 pub(crate) const HOOK_TIMEOUT_SECS: u32 = 5;
 
+/// The events that start the mail waiter (`rl hook claude Wait`): a turn's
+/// end, and a session's start, each leaving it idle. Its profile's
+/// `sessions.hooks.wait` says the same for the user-level copy.
+pub const WAIT_EVENTS: [&str; 2] = ["Stop", "SessionStart"];
+
+/// Seconds Claude lets the waiter run (`timeout`, which it enforces on an
+/// `asyncRewake` hook; its docs give no maximum, to be confirmed live). The
+/// waiter goes of itself a little before (`rl hook`), and the next turn's
+/// end starts another.
+pub const WAIT_TIMEOUT_SECS: u32 = 3600;
+
 const DETAIL_MAX: usize = 160;
 
 pub fn settings_path(home: &Home) -> PathBuf {
     home.hooks_dir().join("claude.json")
 }
 
-/// The settings document: one `command` hook per event.
+/// The settings document: one `command` hook per event, and the mail
+/// waiter beside them on `WAIT_EVENTS`.
 pub fn settings_json(rl_bin: &Path) -> Value {
     let rl = shell_quote(&rl_bin.to_string_lossy());
     let hooks: serde_json::Map<String, Value> = EVENTS
@@ -49,6 +61,20 @@ pub fn settings_json(rl_bin: &Path) -> Value {
             (ev.to_string(), entry)
         })
         .collect();
+    let mut hooks = hooks;
+    for ev in WAIT_EVENTS {
+        let waiter = json!({
+            "hooks": [{
+                "type": "command",
+                "command": format!("{rl} hook {DIALECT} {}", crate::sessions::WAIT),
+                "timeout": WAIT_TIMEOUT_SECS,
+                "asyncRewake": true,
+            }]
+        });
+        if let Some(Value::Array(groups)) = hooks.get_mut(ev) {
+            groups.push(waiter);
+        }
+    }
     json!({ "hooks": hooks })
 }
 
@@ -95,6 +121,12 @@ mod tests {
             "'/opt/my tools/rl' hook claude Notification"
         );
         assert_eq!(hooks["Stop"][0]["hooks"][0]["timeout"], HOOK_TIMEOUT_SECS);
+        for ev in WAIT_EVENTS {
+            let waiter = &hooks[ev][1]["hooks"][0];
+            assert_eq!(waiter["command"], "'/opt/my tools/rl' hook claude Wait");
+            assert_eq!(waiter["asyncRewake"], true);
+            assert_eq!(waiter["timeout"], WAIT_TIMEOUT_SECS);
+        }
         assert_eq!(
             settings_json(Path::new("/usr/local/bin/rl"))["hooks"]["Stop"][0]["hooks"][0]["command"],
             "/usr/local/bin/rl hook claude Stop"

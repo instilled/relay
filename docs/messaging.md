@@ -23,30 +23,76 @@ note. The mail itself says everything, so an agent without
 these tools can act on it too. Mail from the list is from `you`.
 
 A message is a file under `~/.relay/mail/` and waits there until the recipient calls `inbox`. How
-the recipient learns of it depends on its harness:
+the recipient learns of it depends on its harness, and `send` says honestly which: `· it will see
+it now` only where something wakes it now.
 
-- **Codex** is pinged: `send` also runs `codex queue … --resume` on its thread, which queues a turn
-  telling it to read its inbox. An idle thread wakes up and reads it.
-- **Claude** depends on how the session stands:
+- **Claude** has a mail waiter. `rl setup` adds, beside Relay's other hooks, `rl hook claude Wait`
+  on `Stop` and `SessionStart` as an `asyncRewake` hook (Claude's documented "Run hooks in the
+  background": it runs in Claude's background, and its exit 2 "wakes Claude immediately even when
+  the session is idle", its stderr shown to Claude as a system reminder). So from the end of each
+  turn, and from a session's start, a waiter looks for mail every half second; when some comes that
+  Claude was not told of, it says `relay mail from <you>: call the relay inbox tool to read it` and
+  exits 2, and Claude reads its inbox at once, as the same session. A session's next prompt, a
+  tool it runs, a permission prompt or its end disarms the waiter (one waiter a session, the newest
+  wins), so it never wakes a busy Claude: the end of that turn tells it instead. The waiter runs
+  for at most an hour (`timeout: 3600`; Claude enforces an `asyncRewake` hook's timeout and its
+  docs give no maximum: to be confirmed live), and the next turn's end starts another.
 
   | the Claude session | how it learns | `send` says |
   | --- | --- | --- |
-  | in Claude's background, idle | stopped (`claude stop`) and carried on in the background with `relay mail from <you>: call the relay inbox tool to read it` as its prompt (`claude --resume … --bg`) | `· woke claude` |
+  | idle, its waiter armed (any of the below) | its waiter wakes it now | `· it will see it now` |
+  | in Claude's background, idle, no waiter (started before `rl setup`) | stopped (`claude stop`) and carried on in the background with the mail's line as its prompt (`claude --resume … --bg`) | `· woke claude` |
   | in Claude's background, ended | carried on the same way | `· woke claude` |
   | in Claude's background, working | Relay's hooks: at the end of its turn it is kept going one more turn to read the mail | `· claude is busy; it will see it at the end of its turn` |
   | in Claude's background, waiting on you | Relay's hooks, once you answer | `· claude waits on you; it will see it once you answer` |
-  | attached from the list | Relay's hooks, at your next prompt | `· you are attached to it; it will see it at your next prompt` |
-  | open in your terminal, or held by Relay | Relay's hooks: each prompt carries a line saying mail waits, and the end of a turn keeps it going to read it | nothing more |
+  | attached from the list, no waiter | Relay's hooks, at your next prompt | `· you are attached to it; it will see it at your next prompt` |
+  | open in your terminal, or held by Relay, no waiter | Relay's hooks: each prompt carries a line saying mail waits, and the end of a turn keeps it going to read it | nothing more |
 
   Carrying a Claude on starts a new background session on the same conversation, under a new id:
   Relay moves your name, pin, colour and place for the old row to the new one and hides the old
   (`ctrl+o` shows it; nothing is removed), and mail for the old one, or sent to it later, reaches
   the new one. Where it could not wake it, `send` says why and, from another Claude, how to wake
-  it with Claude's own `SendMessage`.
-- **Gemini, Antigravity and the rest** find it when they call `inbox`; ask them to.
+  it with Claude's own `SendMessage`. A waiter needs no `ctrl+]`: notes sent from the reader over
+  a session you are attached to go through the same `send`, and are said the same way.
+- **Codex** is pinged: `send` also runs `codex queue … --resume` on its thread, which queues a turn
+  telling it to read its inbox; an idle thread on Codex's daemon wakes up and reads it (`· pinged
+  codex`). Codex documents no output that says a resume did not take (a thread open in a TUI run
+  with `--no-daemon`, say), so Relay cannot tell that case apart and says `pinged` all the same;
+  the queued turn then runs when the thread next does.
+- **Gemini and Antigravity** have no documented way in from outside, so their hooks tell them at
+  their next turn, and `rl setup` adds those hooks (Gemini's `~/.gemini/settings.json`,
+  Antigravity's `~/.gemini/config/hooks.json`, under the name `relay`):
 
-Replies are messages too: an agent that wants an answer asks for one. Relay never types into a
-session or reads its screen: it uses only the harness's documented commands and its hooks.
+  | | at your next prompt | at the end of a turn |
+  | --- | --- | --- |
+  | Gemini | `BeforeAgent`'s `additionalContext`, added to that prompt | `AfterAgent` answers `decision: "deny"` with a reason, which Gemini sends as a new prompt (not when `stop_hook_active`) |
+  | Antigravity | `PreInvocation` (a turn's first model call) injects a system message (`injectSteps`) | `Stop` answers `decision: "continue"` with a reason, injected as a system message (not when `continuationActive`) |
+
+  The line says `You have N relay message(s) … Call the relay inbox tool to read them`; a turn's
+  end keeps it going once for the same mail. `send` says `· gemini will see it at its next turn`
+  (or `· antigravity …`), with why it was not nudged, where Relay holds it.
+
+  **The one exception to "Relay never types into a session": the nudge.** A Gemini or Antigravity
+  session that Relay holds (started from the list, `rl new`) is idle and has no other way in, so
+  Relay types the mail's line into it, `relay mail from <you>: call the relay inbox tool to read
+  it`, and a moment later Enter, through its holder, as an attach sends your keys. Only when all
+  of these hold, else it is left to its next turn and `send` says which one did not:
+  1. its hooks said last that it is idle (waiting for a prompt): not working, not waiting on a
+     permission or a question, and not only its screen's look (`· … next turn (it is busy)`, `(it
+     waits on you)`, `(its hooks have not said it is idle)`);
+  2. nobody is attached to it now, nor reading over it with `ctrl+]` (`(you are attached to it)`);
+  3. nothing was typed into it through Relay's attach in the last 5 seconds (`(something was typed
+     into it just now)`);
+  4. it was not nudged in the last 30 seconds (`(it was nudged moments ago)`).
+
+  Then `send` says `· nudged gemini` (`· nudged antigravity`), and the mail counts as told, so its
+  turn's end does not tell of it again. Relay never reads the screen back. One in another
+  terminal is never typed into: next turn only (`(Relay does not hold it)`).
+- **The rest** (cursor, opencode, shells) find it when they call `inbox`; ask them to.
+
+Replies are messages too: an agent that wants an answer asks for one. Apart from the nudge above,
+Relay never types into a session, and it never reads one's screen to act: it uses only the
+harness's documented commands and its hooks.
 
 The sender is known automatically in a session Relay holds and in Claude. A Codex agent passes its
 own address (`from`, `as`): tell it which row it is if it asks.
@@ -100,4 +146,4 @@ claude`) and name them with `ctrl+r`.
   sessions, and agents in other terminals that Relay's hooks told it of.
 - An agent that isn't set up (`rl setup --check`) has no `relay` tools: run `rl setup`, or `/setup`
   in the list. Codex asks you to trust Relay's hook once (`/hooks`); Claude may ask you to review
-  it.
+  it. A Claude session started before `rl setup` added the waiter has none till it starts again.

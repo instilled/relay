@@ -43,7 +43,13 @@ pub struct View<'a> {
     pub size: Option<(u16, u16)>,
     /// The keys it listens for: `detach`, and `read` from the list.
     pub keys: Watch,
+    /// The file whose time says when you last typed into it
+    /// (`attached::typed_path`), touched as you type, once a second at most.
+    pub typed: Option<std::path::PathBuf>,
 }
+
+/// How often what you type is noted (`View::typed`), at most.
+const TYPED_EVERY: Duration = Duration::from_secs(1);
 
 /// Runs until detached, input runs out, or the session ends, and says which.
 /// `resizes` carries the terminal's new sizes as they happen.
@@ -58,6 +64,8 @@ pub async fn drive(
     let (mut rd, mut wr) = session.split();
     let mut size = view.size;
     let keys = view.keys;
+    let typed_file = view.typed;
+    let mut typed_at: Option<tokio::time::Instant> = None;
     if view.interactive {
         let banner = format!("[relay] {} · {}", view.name, keys.words());
         let status = title(&format!("relay · {} · {} lets go", view.name, keys.detach.caret()));
@@ -141,6 +149,12 @@ pub async fn drive(
                         let (typed, asked) = keys.split(&bytes);
                         if !typed.is_empty() {
                             holder!(wr.input(typed).await);
+                            if let Some(f) = &typed_file
+                                && typed_at.is_none_or(|t| t.elapsed() >= TYPED_EVERY)
+                            {
+                                crate::store::attached::typed(f);
+                                typed_at = Some(tokio::time::Instant::now());
+                            }
                         }
                         match asked {
                             Some(Asked::Detach) => {
@@ -327,6 +341,7 @@ pub async fn attach(home: &Home, meta: &Meta, keys: Watch) -> Result<Ended> {
         interactive,
         size,
         keys,
+        typed: Some(crate::store::attached::typed_path(home, &meta.harness, &meta.name)),
     };
     let ended = drive(session, &hello, tokio::io::stdin(), &mut out, sizes, view).await?;
     if ended != Ended::Closed {
