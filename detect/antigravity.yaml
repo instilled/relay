@@ -1,6 +1,7 @@
-# Google Antigravity's CLI, `agy`. PTY heuristics only: its hooks are not
-# the others' and are not wired up yet, so the list reads its state from the
-# screen with the generic patterns.
+# Google Antigravity's CLI, `agy`. Its state, and its sessions outside
+# Relay, come from user-level hooks `rl setup` adds to
+# ~/.gemini/config/hooks.json once you say yes; without them, the PTY is all
+# there is (the generic patterns).
 kind: agent
 bins: [agy]
 # The list's command line starts it on any of these first words; `gemini`
@@ -15,3 +16,37 @@ prompt: ["-i", "{prompt}"]
 mcp:
   file: ["~/.gemini/config/mcp_config.json"]
   cli: [mcp]
+# Its own sessions, outside Relay, as its hooks tell of them. What
+# https://antigravity.google/docs/hooks.md said on 2026-12-08 is beside each
+# value.
+sessions:
+  hooks:
+    # The global hooks file of the App, the CLI and the IDE alike; the CLI
+    # does not load hooks from its own settings.json.
+    file: ["~/.gemini/config/hooks.json"]
+    # Hooks by a name of their own, each event's handlers straight under
+    # it: Relay's are `relay`. `timeout` in seconds (default 30).
+    shape: named
+    timeout: 5s
+    unit: s
+    # Its payload is camelCase: the conversation's id, its folder (empty
+    # with no workspace: then the first workspace's), its transcript.
+    fields:
+      session_id: conversationId
+      cwd: [cwd, workspacePaths.0]
+      transcript_path: transcriptPath
+    events:
+      # "once when a new conversation session starts".
+      SessionStart: started
+      # "before the model is called": every call of a turn.
+      PreInvocation: working
+      # "when execution terminates": the turn is over.
+      Stop: idle
+    # Relay mail: PreInvocation's injectSteps (a systemMessage) at a turn's
+    # first call; Stop's decision "continue" with a reason, "injected as a
+    # system message", unless continuationActive says one goes on already.
+    mail: antigravity
+  # Nothing tells an agy session of mail from outside: one Relay holds, idle
+  # by its hooks, nobody attached and nothing typed in it lately, is nudged
+  # by typing the mail's line and this, which submits it.
+  nudge: "\r"

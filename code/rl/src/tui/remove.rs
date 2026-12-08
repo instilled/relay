@@ -280,6 +280,7 @@ mod tests {
                 name,
                 relay_name: None,
                 attached: false,
+                reach: Default::default(),
             },
         }
     }

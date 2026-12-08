@@ -18,7 +18,9 @@ rl (list, commands) ──Unix socket──▶ rl-session (one per held session:
 - `rl` is started by you: the list, or a command.
 - `rl-session` is started by `rl new` (found next to `rl`), forks away, owns one terminal, outlives
   `rl`, and writes its session's state from the screen to `state.json`.
-- `rl hook` and `rl mcp` are `rl` run by an agent. A hook writes a file and exits 0, quickly.
+- `rl hook` and `rl mcp` are `rl` run by an agent. A hook writes a file and exits 0, quickly; the
+  one exception is Claude's mail waiter (`rl hook claude Wait`, `hook/wait.rs`), an `asyncRewake`
+  hook that runs in Claude's background while the session is idle and exits 2 when mail comes.
 
 Folders are the truth: liveness is read from files and sockets; every write is `rl_core::atomic`.
 
@@ -37,7 +39,9 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | --- | --- |
 | `sessions/<name>/` | a held session: `meta.json`, `state.json` (from the screen), `hook.json` (from its hooks), `exit`, `sock` |
 | `state/<agent>/<id>.json` | a session Relay doesn't hold, as its hooks tell it |
-| `mail/<key>/` | waiting messages; `delivered/` kept 7 days |
+| `mail/<key>/` | waiting messages; `delivered/` kept 7 days; `.told` (the newest mail the session was told of), `.waiter` (the pid of its armed mail waiter) |
+| `attached/<harness>-<id>`, `….typed` | that you are attached to a session now (the list's pid), and when you last typed into a held one through Relay's attach |
+| `sessions/<name>/nudged` | when Relay last typed a mail nudge into a held session |
 | `notes/<project>-<hash>/<path>.json` | your notes on a file in the reader, by its path inside its checkout (every worktree of a repo shares them; outside git, `notes/<sha256 of path>.json`): draft, sent or resolved, each with the text it is on |
 | `wrote/<agent>/<id>.json`, `sessions/<name>/wrote.json` | the markdown a session wrote (its hooks) or asked you to read (`show`), newest first |
 | `read.json` | each file you have read in the reader, as it stood (its last change) then |
@@ -147,17 +151,20 @@ A harness is `detect/<name>.yaml` plus the code that binds it. The built-in prof
 (`rl-detect/src/registry.rs`) and `~/.relay/detect/*.yaml` merges over them field by field; unknown
 keys are an error. A profile is data (commands, arguments, words); what Relay does with them is
 code, on stable contracts only: a CLI's documented words, `claude agents --json`, Codex's app-server
-schema, the hooks a harness calls. Relay never reads a screen to act or types into one, so a new
-harness version can turn a feature off (noticed as drift) but never misfire.
+schema, the hooks a harness calls. Relay never reads a screen to act, so a new harness version can
+turn a feature off (noticed as drift) but never misfire. It types into a session in one case only:
+a mail nudge into an idle session it holds whose harness has no documented way in (`sessions.nudge`,
+`held::nudge`), behind guards, the screen never read back.
 
 | profile key | holds |
 | --- | --- |
 | `kind`, `bins`, `words` | agent, shell or command; binaries to match; first words that start it |
 | `prompt`, `resume` | where a first prompt goes; arguments that carry a conversation on |
-| `hooks`, `sessions.hooks` | the hook dialect, the events and the settings file Relay writes them to |
+| `hooks`, `sessions.hooks` | the hook dialect, the events and the settings file Relay writes them to; its `shape` (`grouped`, Claude's; `named`, Antigravity's `{"relay": {...}}`), the payload's `fields` where they are not Claude's names, how its hooks tell of `mail` (`claude`, `gemini`, `antigravity`), and a `wait`er (Claude's `asyncRewake`) |
 | `patterns`, `timing` | regexes over a held session's screen (its state only) |
 | `sessions.list` | the listing and its `reader` (`claude-agents`, `codex-threads`) |
 | `sessions.attach` `start` `stop` `remove` `ping` `logs` `rename` | argv or RPC for each, with `{id}`, `{name}`, `{text}` |
+| `sessions.nudge` | what submits a typed line (`"\r"`): an idle held session with no `ping` is nudged with the mail's line |
 | `mcp`, `settings` | where the `relay` MCP server is registered; global keys setup sets |
 
 A profile alone adds a harness that uses integration Relay already has (held sessions, a hook
@@ -177,7 +184,7 @@ pub trait Harness: Send + Sync {
     fn stop(&self, s: &Session) -> Result<()>;
     fn remove(&self, s: &Session) -> Result<()>;
     fn rename(&self, s: &Session, name: &str) -> Renamed;
-    fn notify(&self, s: &Session, mail: &Mail) -> Notified;
+    fn notify(&self, s: &Session, mail: &Mail) -> Notified; // Woken | Queued | Now | Nudged | NextTurn(why) | ByHooks | AtNextInbox | Failed
     fn peek(&self, s: &Session, rows: usize) -> Peek;  // Lines(text, newest last) | Nothing(why)
     fn setup(&self, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Vec<setup::Part>>;
     fn caller(&self, env: &dyn Fn(&str) -> Option<String>) -> Option<String>;
@@ -192,11 +199,18 @@ pub trait Harness: Send + Sync {
 | attach | `claude attach <id>` | `codex resume <id>` | Relay's own |
 | stop / remove | `claude stop` / `claude rm` | `turn/interrupt` / `thread/delete` | close the holder / remove its folder |
 | rename | at its next start (`-n`) | `thread/name/set` | Relay's only |
-| mail | woken: `claude stop`, then `--resume <session> --bg "<line>"`; busy: its hooks | `codex queue` | its ping, else at the next `inbox` |
+| mail | its waiter armed (`Reach::waiter`): now; else woken: `claude stop`, then `--resume <session> --bg "<line>"`; busy: its hooks | `codex queue` | its ping; else held and idle by its hooks: nudged (`sessions.nudge`, `Holder::type_in`); else its hooks at the next turn, or the next `inbox` |
 | peek | `claude logs <id>`, read back on a 300×100 screen | `thread/read` with its turns, in words (`›` prompt, `$` command, `~` file); never starts the daemon | the holder's screen (attach for the screen, read to `ReplayEnd`, hang up: no input, no resize) |
 
 One open in another terminal is peeked at only where it is a thread on Codex's daemon; elsewhere the
 pane says it runs there: Relay reads no other terminal's screen.
+
+What `notify` needs of Relay's own stores comes in the session (`Session::attached`, `Session::reach`:
+an armed waiter, whether its hooks last said idle, when you last typed into it), filled by
+`mcp::deliver`; the harness alone decides what to do with it. Held sessions are stopped, removed,
+peeked at and typed into through `Holder` (`rl`'s `cmd::Store`): `type_in` attaches to the holder's
+socket with nothing replayed, sends the text, then the submit 150 ms later, and lets go (never
+`Close`).
 
 Codex is never held: JSON-RPC over a WebSocket to `codex app-server proxy`, starting the daemon if
 none runs. Waking a Claude starts a new session on the same conversation; Relay carries the row
@@ -210,8 +224,13 @@ read, on the caller's row) and `resolve(id, reply?)`.
 The caller is `RL_SESSION` under a held session, else the harness's answer (`Harness::caller`), else
 the `from` / `as` it passes. `send` writes a file under `mail/<key>/`, then asks the recipient's
 harness to `notify` and says what came of it (`mcp::deliver`, which the reader's `s` uses too). `inbox` claims files by rename and moves them to
-`delivered/` once the reply is written: delivery is at least once. A busy Claude hears of mail
-through its hooks (`UserPromptSubmit`, `Stop`), the only output `rl hook` writes.
+`delivered/` once the reply is written: delivery is at least once. A busy agent hears of mail
+through its hooks, the only output `rl hook` writes, in its profile's way (`sessions.hooks.mail`):
+Claude's `UserPromptSubmit` context and `Stop` block, Gemini's `BeforeAgent` context and
+`AfterAgent` deny, Antigravity's `PreInvocation` injected step and `Stop` continue; a turn's end
+tells once per mail (`.told`). An idle Claude is woken by its waiter (`rl hook claude Wait`: armed
+from `Stop`/`SessionStart`, disarmed by any event that says it works, waits on you or ended).
+`docs/messaging.md` has the table per harness.
 
 ## Setup and drift
 

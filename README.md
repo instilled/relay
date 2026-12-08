@@ -250,9 +250,11 @@ plain words:
 
 > when the tests pass, tell the claude session "pixel-pets" to rebase on main
 
-Codex is pinged when mail arrives; an idle Claude background session is woken to read it (stopped
-and carried on with the message as its prompt), a busy one hears of it through its hooks; the others
-read it when they call `inbox`. The [messaging guide](docs/messaging.md) has how it works and more
+Codex is pinged when mail arrives; an idle Claude is woken to read it at once by Relay's waiter
+hook, a busy one hears of it through its hooks at the end of its turn; Gemini and Antigravity hear
+of it at their next turn, and an idle one Relay holds is nudged (the mail's line typed into it,
+when nobody is attached and nothing was typed lately); the others read it when they call `inbox`.
+`send` says which. The [messaging guide](docs/messaging.md) has how it works and more
 use cases.
 
 ## From the shell
@@ -295,13 +297,16 @@ conversation content is kept.
 
 ## Known limits
 
-- Relay never reads a harness's screen to act or types into one: it uses only what a harness
-  documents (its CLI, `claude agents --json`, Codex's app-server, the hooks). So a Claude is renamed
-  only when Relay next starts it, and waking an idle Claude for mail carries its conversation on in
-  a new background session under a new id (your name, pin and colour move to it; the old row is
-  hidden, not removed).
+- Relay never reads a harness's screen to act: it uses only what a harness documents (its CLI,
+  `claude agents --json`, Codex's app-server, the hooks). So a Claude is renamed only when Relay
+  next starts it, and waking an idle Claude background session for mail that has no waiter (one
+  started before `rl setup` added it) carries its conversation on in a new background session under
+  a new id (your name, pin and colour move to it; the old row is hidden, not removed). It types into
+  a session in one case only: a mail nudge into an idle Gemini or Antigravity session it holds
+  ([messaging guide](docs/messaging.md)).
 - `rl mcp` in Codex can't tell which thread called it: a Codex caller passes `from`/`as` itself.
-- Antigravity has no hooks or screen patterns yet, so its state is a guess.
+- Antigravity's state comes from its hooks once `rl setup` adds them (`~/.gemini/config/hooks.json`);
+  without them, and it has no screen patterns of its own, it is a guess.
 - A Codex thread started with bare `codex` is listed only while the daemon has it loaded.
 - Not run live yet: Codex's `turn/interrupt` and `thread/delete`, starting the Codex daemon, and
   the Gemini MCP entry.

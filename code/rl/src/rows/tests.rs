@@ -41,6 +41,7 @@ fn row(id: &str, state: RunState, cwd: &str, at: &str) -> Row {
             name: id.into(),
             relay_name: None,
             attached: false,
+            reach: Default::default(),
         },
     }
 }

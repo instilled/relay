@@ -279,6 +279,12 @@ impl Harness for Claude {
     /// background with the mail's line as its prompt; one that has ended is
     /// carried on so. Held or elsewhere: its hooks.
     fn notify(&self, s: &Session, mail: &Mail) -> Notified {
+        // Its waiter is armed only while it is idle (from a turn's end or
+        // its start till its next prompt or tool): it wakes it now, as the
+        // same session, wherever it runs.
+        if s.reach.waiter {
+            return Notified::Now;
+        }
         if s.owner != Owner::Own {
             return Notified::ByHooks(None);
         }

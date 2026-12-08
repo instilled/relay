@@ -31,7 +31,7 @@
 //! but Relay's own (`is_relays`), and a file that does not read is never
 //! rewritten.
 
-use crate::sessions::UserHooks;
+use crate::sessions::{Shape, UserHooks, WAIT, Wait};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -98,6 +98,38 @@ pub fn command(rl_bin: &Path, hooks: &UserHooks, event: &str) -> String {
 /// What every hook command ends with, so it cannot fail.
 const NEVER_FAILS: &str = " || true";
 
+/// What the waiter's command ends with (`wait_command`): its exit 2, which
+/// wakes the agent, is let through; anything else is 0, so it cannot fail
+/// either. Its last word has no space in it, so a command reads back word
+/// by word.
+const WAKES: &str = " || exit $(($?==2?2:0))";
+
+/// The waiter's command (`UserHooks::wait`): `rl hook <agent> Wait`, the
+/// marker after it where the agent has one, its exit 2 let through.
+pub fn wait_command(rl_bin: &Path, hooks: &UserHooks) -> String {
+    let rl = rl_bin.to_string_lossy().replace('\'', "'\\''");
+    let marker = hooks.marker.as_deref().map(|m| format!(" {m}")).unwrap_or_default();
+    format!("'{rl}' hook {} {WAIT}{marker}{WAKES}", hooks.agent)
+}
+
+/// The waiter's entry on one event: in the agent's background, waking it
+/// on exit 2 (`asyncRewake`), for as long as its profile says.
+fn wait_entry(wait: &Wait, command: String) -> Value {
+    let mut hook = Map::new();
+    hook.insert("type".into(), json!("command"));
+    set_wait(&mut hook, wait, command);
+    json!({ "hooks": [hook] })
+}
+
+/// Sets what Relay writes of its waiter on `hook`; anything else on it is
+/// left.
+fn set_wait(hook: &mut Map<String, Value>, wait: &Wait, command: String) {
+    hook.insert("command".into(), json!(command));
+    hook.insert("timeout".into(), json!(wait.timeout));
+    hook.shift_remove("async");
+    hook.insert("asyncRewake".into(), json!(true));
+}
+
 /// One event's entry: a matcher-less group with Relay's one command, its
 /// timeout in the agent's unit, and `async` where the agent runs its hooks
 /// in its background — but not an end's, which the agent might not wait
@@ -148,11 +180,20 @@ pub fn is_relays(command: &str, hooks: &UserHooks) -> bool {
 /// shell reads it: `/opt/relay/bin/rl`, or `rl` alone. None for any other
 /// command.
 fn program(command: &str, hooks: &UserHooks) -> Option<String> {
+    relays(command, hooks).map(|(program, _)| program)
+}
+
+/// The `rl` a command of Relay's for the agent runs, and the event it says.
+fn relays(command: &str, hooks: &UserHooks) -> Option<(String, String)> {
     let mut words: Vec<&str> = command.split_whitespace().collect();
-    if !words.ends_with(&["||", "true"]) {
+    let wakes: Vec<&str> = WAKES.split_whitespace().collect();
+    if words.ends_with(&["||", "true"]) {
+        words.truncate(words.len() - 2);
+    } else if words.ends_with(&wakes) {
+        words.truncate(words.len() - wakes.len());
+    } else {
         return None;
     }
-    words.truncate(words.len() - 2);
     if let Some(marker) = &hooks.marker {
         if words.last() != Some(&marker.as_str()) {
             return None;
@@ -163,9 +204,10 @@ fn program(command: &str, hooks: &UserHooks) -> Option<String> {
     if n < 4 || words[n - 3] != "hook" || words[n - 2] != hooks.agent {
         return None;
     }
+    let event = words[n - 1].to_string();
     let program = words[..n - 3].join(" ");
     let program = program.trim_matches(|c| c == '\'' || c == '"').replace("'\\''", "'");
-    (program.rsplit('/').next() == Some("rl")).then_some(program)
+    (program.rsplit('/').next() == Some("rl")).then_some((program, event))
 }
 
 /// Whether a command's `rl` would run: `rl` alone, found on the agent's
@@ -229,8 +271,9 @@ pub fn installed_and_runs(path: &Path, hooks: &UserHooks) -> Result<bool> {
 /// The `rl` of each of Relay's hooks in the file.
 fn relays_programs(path: &Path, hooks: &UserHooks) -> Result<impl Iterator<Item = String>> {
     let doc = read(path)?.unwrap_or_default();
-    let commands: Vec<String> = match doc.get("hooks") {
-        Some(Value::Object(events)) => events
+    let commands: Vec<String> = match (hooks.shape, doc.get("hooks")) {
+        (Shape::Named, _) => named_commands(&doc),
+        (Shape::Grouped, Some(Value::Object(events))) => events
             .values()
             .filter_map(Value::as_array)
             .flatten()
@@ -275,25 +318,47 @@ pub fn programs(path: &Path, hooks: &UserHooks) -> Result<Vec<String>> {
 fn installed_doc(path: &Path, hooks: &UserHooks, rl_bin: &Path) -> Result<Option<Map<String, Value>>> {
     let mut doc = read(path)?.unwrap_or_default();
     let before = doc.clone();
+    if hooks.shape == Shape::Named {
+        named_install(&mut doc, path, hooks, rl_bin)?;
+        return Ok((doc != before).then_some(doc));
+    }
     let events = hooks_of(&mut doc, path)?;
-    for event in hooks.event_names() {
+    let waits = |event: &str| hooks.wait.as_ref().filter(|w| w.events.iter().any(|e| e == event));
+    let mut names: Vec<&str> = hooks.event_names().collect();
+    for e in hooks.wait.iter().flat_map(|w| &w.events) {
+        if !names.contains(&e.as_str()) {
+            names.push(e);
+        }
+    }
+    for event in names {
+        let hooked = hooks.event_names().any(|e| e == event);
         let cmd = command(rl_bin, hooks, event);
         let groups = match events.entry(event).or_insert_with(|| Value::Array(vec![])) {
             Value::Array(g) => g,
             _ => bail!("{}: `hooks.{event}` is not a list; left as it was", path.display()),
         };
-        let mut found = false;
+        let (mut found, mut waiting) = (false, false);
         for h in hook_objects(groups) {
-            if h.get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|c| is_relays(c, hooks))
-            {
-                set(h, hooks, event, cmd.clone());
-                found = true;
+            let Some((_, word)) = h.get("command").and_then(Value::as_str).and_then(|c| relays(c, hooks)) else {
+                continue;
+            };
+            match (word == WAIT, waits(event)) {
+                (true, Some(w)) => {
+                    set_wait(h, w, wait_command(rl_bin, hooks));
+                    waiting = true;
+                }
+                (false, _) if hooked => {
+                    set(h, hooks, event, cmd.clone());
+                    found = true;
+                }
+                _ => {}
             }
         }
-        if !found {
+        if hooked && !found {
             groups.push(entry(hooks, event, cmd));
+        }
+        if let Some(w) = waits(event).filter(|_| !waiting) {
+            groups.push(wait_entry(w, wait_command(rl_bin, hooks)));
         }
     }
     for (key, value) in &hooks.settings {
@@ -346,6 +411,14 @@ fn settle(doc: &mut Map<String, Value>, key: &str, value: &Value) {
 /// the file changed; one not there is left not there.
 pub fn uninstall(path: &Path, hooks: &UserHooks) -> Result<bool> {
     let Some(mut doc) = read(path)? else { return Ok(false) };
+    if hooks.shape == Shape::Named {
+        if !named_commands(&doc).iter().any(|c| is_relays(c, hooks)) {
+            return Ok(false);
+        }
+        doc.shift_remove(NAMED);
+        write(path, &doc)?;
+        return Ok(true);
+    }
     let Some(Value::Object(events)) = doc.get_mut("hooks") else {
         return Ok(false);
     };
@@ -382,6 +455,54 @@ pub fn uninstall(path: &Path, hooks: &UserHooks) -> Result<bool> {
     }
     write(path, &doc)?;
     Ok(true)
+}
+
+/// The name Relay's hooks go under in a file of the `Named` shape.
+pub const NAMED: &str = "relay";
+
+/// The commands of Relay's hooks in a file of the `Named` shape: those
+/// under `relay`, by event.
+fn named_commands(doc: &Map<String, Value>) -> Vec<String> {
+    let Some(Value::Object(events)) = doc.get(NAMED) else {
+        return Vec::new();
+    };
+    events
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|h| h.get("command").and_then(Value::as_str))
+        .map(String::from)
+        .collect()
+}
+
+/// Relay's hooks in a file of the `Named` shape: `relay`, one handler per
+/// event, each event's list Relay's alone. Its other keys (`enabled`) and
+/// every other hook are left. A `relay` that holds a command not Relay's
+/// is someone else's, and the file is left as it was.
+fn named_install(doc: &mut Map<String, Value>, path: &Path, hooks: &UserHooks, rl_bin: &Path) -> Result<()> {
+    let mine = match doc.entry(NAMED).or_insert_with(|| Value::Object(Map::new())) {
+        Value::Object(m) => m,
+        _ => bail!("{}: `{NAMED}` is not an object; left as it was", path.display()),
+    };
+    let theirs = mine
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|h| h.get("command").and_then(Value::as_str))
+        .any(|c| !is_relays(c, hooks));
+    if theirs {
+        bail!("{}: the hook `{NAMED}` is not Relay's; left as it was", path.display());
+    }
+    // An event Relay no longer hooks goes; `enabled` and the like stay.
+    let events: Vec<&str> = hooks.event_names().collect();
+    mine.retain(|k, v| !v.is_array() || events.contains(&k.as_str()));
+    for event in events {
+        let mut hook = Map::new();
+        hook.insert("type".into(), json!("command"));
+        set(&mut hook, hooks, event, command(rl_bin, hooks, event));
+        mine.insert(event.to_string(), json!([hook]));
+    }
+    Ok(())
 }
 
 /// Where a write lands: the file a symlink points at — followed whether or
@@ -887,12 +1008,23 @@ mod tests {
         );
         assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "guard.sh");
         let stop = v["hooks"]["Stop"].as_array().unwrap();
-        assert_eq!(stop.len(), 2);
+        assert_eq!(stop.len(), 3, "the user's, Relay's, its waiter");
         assert_eq!(stop[0]["hooks"][0]["command"], "say done");
         assert_eq!(
             stop[1]["hooks"][0]["command"],
             "'/opt/relay/bin/rl' hook claude Stop --user || true"
         );
+        let waiter = &stop[2]["hooks"][0];
+        assert_eq!(
+            waiter["command"],
+            "'/opt/relay/bin/rl' hook claude Wait --user || exit $(($?==2?2:0))"
+        );
+        assert_eq!(waiter["asyncRewake"], true);
+        assert_eq!(waiter["timeout"], crate::claude::WAIT_TIMEOUT_SECS);
+        assert!(waiter.get("async").is_none());
+        let start = v["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(start.len(), 2, "Relay's, its waiter");
+        assert_eq!(start[1]["hooks"][0]["asyncRewake"], true);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!install(&path, &claude, Path::new(RL)).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "twice: no duplicate");
@@ -981,5 +1113,95 @@ mod tests {
         install(&file, &gemini, Path::new(RL)).unwrap();
         assert_eq!(doc(&file)["ui"], json!("plain"));
         assert!(installed(&file, &gemini).unwrap(), "the hooks went in all the same");
+    }
+
+    #[test]
+    fn antigravity_keeps_its_hooks_by_name_and_relays_are_under_relay_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("hooks.json");
+        let agy = h("antigravity");
+        let mine = r#"{
+  "lint": {"PostToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "lint.sh"}]}]},
+  "relay": {"enabled": false, "Gone": [{"type": "command", "command": "'/old/rl' hook antigravity Gone || true"}]}
+}"#;
+        std::fs::write(&file, mine).unwrap();
+        assert!(install_needed(&file, &agy, Path::new(RL)).unwrap());
+        assert!(install(&file, &agy, Path::new(RL)).unwrap());
+        let v = doc(&file);
+        assert_eq!(
+            v["lint"]["PostToolUse"][0]["hooks"][0]["command"], "lint.sh",
+            "theirs left"
+        );
+        assert_eq!(v["relay"]["enabled"], json!(false), "your switch kept");
+        assert!(v["relay"].get("Gone").is_none(), "an event Relay no longer hooks goes");
+        for event in ["SessionStart", "PreInvocation", "Stop"] {
+            assert_eq!(
+                v["relay"][event],
+                json!([{"type": "command", "command": format!("'{RL}' hook antigravity {event} || true"), "timeout": 5}]),
+                "{event}: its handler straight under it"
+            );
+        }
+        assert!(installed(&file, &agy).unwrap());
+        assert_eq!(programs(&file, &agy).unwrap(), [RL, RL, RL]);
+        assert!(!install(&file, &agy, Path::new(RL)).unwrap(), "twice: nothing new");
+        assert!(uninstall(&file, &agy).unwrap());
+        let v = doc(&file);
+        assert!(v.get("relay").is_none() && v.get("lint").is_some(), "{v}");
+        assert!(!uninstall(&file, &agy).unwrap());
+        // A hook named `relay` that is not Relay's is someone else's.
+        std::fs::write(
+            &file,
+            r#"{"relay": {"Stop": [{"type": "command", "command": "mine.sh"}]}}"#,
+        )
+        .unwrap();
+        assert!(install(&file, &agy, Path::new(RL)).is_err());
+        assert!(!installed(&file, &agy).unwrap());
+        assert!(!uninstall(&file, &agy).unwrap(), "left as it was");
+    }
+
+    #[test]
+    fn claudes_waiter_is_known_as_relays_kept_up_to_date_and_lets_its_exit_2_through() {
+        let claude = h("claude");
+        let cmd = wait_command(Path::new(RL), &claude);
+        assert_eq!(
+            cmd,
+            "'/opt/relay/bin/rl' hook claude Wait --user || exit $(($?==2?2:0))"
+        );
+        assert!(is_relays(&cmd, &claude));
+        assert_eq!(relays(&cmd, &claude), Some((RL.to_string(), WAIT.to_string())));
+        assert!(
+            !is_relays("'/opt/relay/bin/rl' hook claude Wait --user", &claude),
+            "no tail, not Relay's"
+        );
+        // Its exit 2 is let through, any other is 0.
+        for (code, want) in [(0, 0), (2, 2), (1, 0), (127, 0)] {
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("(exit {code}) || exit $(($?==2?2:0))"))
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(want), "exit {code}");
+        }
+        // An old waiter is brought up to date in place, never doubled.
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+        install(&file, &claude, Path::new("/old/rl")).unwrap();
+        let mut v = doc(&file);
+        v["hooks"]["Stop"][1]["hooks"][0]["timeout"] = json!(60);
+        std::fs::write(&file, v.to_string()).unwrap();
+        assert!(install_needed(&file, &claude, Path::new(RL)).unwrap());
+        install(&file, &claude, Path::new(RL)).unwrap();
+        let v = doc(&file);
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "{v}");
+        assert_eq!(stop[1]["hooks"][0]["command"], json!(cmd));
+        assert_eq!(stop[1]["hooks"][0]["timeout"], crate::claude::WAIT_TIMEOUT_SECS);
+        let wait = claude.wait.as_ref().unwrap();
+        assert_eq!(
+            wait.events,
+            crate::claude::WAIT_EVENTS,
+            "the user's copy and a held one's alike"
+        );
+        assert_eq!(wait.timeout, u64::from(crate::claude::WAIT_TIMEOUT_SECS));
     }
 }

@@ -560,10 +560,12 @@ fn mail_key(r: &Row) -> String {
 
 /// Mail from `from` (of `from_harness`) left for `to` and its harness asked
 /// to tell it, as `rl mcp`'s `send` and the reader's notes both do: an idle
-/// Claude is woken (and carried on as a new session where that is what
-/// waking it began), a Codex has it queued, a busy one hears of it from its
-/// hooks, a held one by its ping or at its next inbox. What came of it, in
-/// words; why not, where the mail could not be left.
+/// Claude is woken (by its hooks' waiter where one is armed, else stopped
+/// and carried on as a new session), a Codex has it queued, a busy one
+/// hears of it from its hooks, an idle Gemini or Antigravity Relay holds
+/// is nudged (its harness's guards permitting), the rest at their next turn
+/// or inbox. What came of it, in words; why not, where the mail could not
+/// be left. Only the harness decides how: this asks it (`notify`).
 pub fn deliver(
     home: &Home,
     harnesses: &Harnesses,
@@ -591,6 +593,10 @@ pub fn deliver(
     let titles = Config::load(home).map(|c| c.list.names).unwrap_or_default();
     to.relay_name = titles.get(&row_key).filter(|t| !t.is_empty()).cloned();
     to.attached = crate::store::attached::is(home, &to.harness, &to.id);
+    // How it can be reached now: a waiter its hooks armed for its mail,
+    // and when you last typed into it.
+    to.reach.waiter = mail::armed(home, &key);
+    to.reach.typed = crate::store::attached::typed_at(home, &to.harness, &to.id);
     let told = harnesses(&to.harness).filter(|_| tell).map(|h| {
         h.notify(
             &to,
@@ -600,6 +606,10 @@ pub fn deliver(
             },
         )
     });
+    if let Some(Notified::Nudged) = &told {
+        // Told now, typed into it: its hooks do not tell of it again.
+        let _ = mail::set_told(home, &key, m.at);
+    }
     if let Some(Notified::Woken(forked)) = &told {
         // Told now: its `Stop` hook does not tell of the same mail again.
         let _ = mail::set_told(home, &key, m.at);
@@ -1182,6 +1192,10 @@ mod tests {
         }
     }
 
+    fn claude_hooks() -> rl_detect::sessions::UserHooks {
+        rl_detect::Registry::builtin().user_hooks("claude").unwrap().clone()
+    }
+
     fn delivered(home: &Home, key: &str) -> usize {
         std::fs::read_dir(home.mail_dir().join(mail::component(key)).join(mail::DELIVERED)).map_or(0, |d| d.count())
     }
@@ -1240,7 +1254,7 @@ mod tests {
         let sender = server(&f, caller(Some("sess-aaaa")));
         let receiver = server(&f, caller(Some("sess-bbbb")));
         let prompt = json!({ "session_id": "sess-bbbb" });
-        let news = || crate::hook::news(&f.home, "claude", "UserPromptSubmit", None, &prompt);
+        let news = || crate::hook::news(&f.home, &claude_hooks(), "UserPromptSubmit", None, &prompt);
         ok_text(&sender, "send", json!({ "to": "sess-bbbb", "text": "one" }));
         ok_text(&receiver, "inbox", json!({}));
         assert_eq!(news(), None, "delivered mail is not waiting");
@@ -1750,7 +1764,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
         let working = vec![claude_row(&dir, "working", RunState::Working)];
-        let (s, _) = listing(&f, claude_caller("sess-aaaa"), working);
+        let (s, _) = listing(&f, claude_caller("sess-aaaa"), working.clone());
         let s = s.with_harnesses(claude_harnesses(&dir));
         assert_eq!(
             ok_text(&s, "send", json!({ "to": "conv-1", "text": "x" })),
@@ -1768,6 +1782,25 @@ mod tests {
         );
         assert!(calls(&dir).is_empty(), "nothing stopped while you are in it");
         drop(you);
+        // Its hooks' waiter armed for its mail (a live process): it wakes
+        // it now, as itself; nothing stopped, nothing carried on.
+        mail::arm(&f.home, "conv-1", std::process::id()).unwrap();
+        for rows in [idle.clone(), working.clone()] {
+            let (s, _) = listing(&f, claude_caller("sess-aaaa"), rows);
+            let s = s.with_harnesses(claude_harnesses(&dir));
+            assert_eq!(
+                ok_text(&s, "send", json!({ "to": "conv-1", "text": "x" })),
+                "sent to fix login · it will see it now"
+            );
+        }
+        assert!(calls(&dir).is_empty(), "the waiter wakes it: nothing run");
+        // One whose process is gone is no waiter.
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let pid = gone.id();
+        gone.wait().unwrap();
+        mail::arm(&f.home, "conv-1", pid).unwrap();
+        assert!(!mail::armed(&f.home, "conv-1"));
+        mail::disarm(&f.home, "conv-1", None);
         // Its stop fails: the sending Claude is told how it can wake it.
         std::fs::write(dir.join("refuse-stop"), "").unwrap();
         let (s, _) = listing(&f, claude_caller("sess-aaaa"), idle.clone());
@@ -1796,7 +1829,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
         let stop = json!({ "session_id": "conv-1", "stop_hook_active": false });
-        let news = || crate::hook::news(&f.home, "claude", "Stop", None, &stop);
+        let news = || crate::hook::news(&f.home, &claude_hooks(), "Stop", None, &stop);
         // Working: left to its hooks, which tell of it once at its stop.
         let (s, _) = listing(
             &f,

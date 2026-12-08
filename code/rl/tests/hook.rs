@@ -367,3 +367,205 @@ fn a_markdown_file_claude_wrote_is_kept_for_its_session_and_the_hook_says_nothin
     assert_eq!(files, [work.join("docs/plan.md").to_str().unwrap()]);
     assert!(env.state("claude", "s-md").exists(), "and it still tells how it stands");
 }
+
+// ---- The mail waiter (`rl hook claude Wait`) ---------------------------
+
+impl Env {
+    /// Starts the waiter with `payload`, as Claude starts an `asyncRewake`
+    /// hook: in the background, its payload on stdin.
+    fn waiter(&self, args: &[&str], payload: Value, env: &[(&str, &str)]) -> std::process::Child {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rl"))
+            .arg("hook")
+            .args(args)
+            .env_remove("RL_SESSION")
+            .env_remove("RL_SESSION_AGENT")
+            .env_remove("RELAY_ASKING")
+            .env("RELAY_HOME", self.home())
+            .env("HOME", self.tmp.path())
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        child
+    }
+
+    /// The pid armed as the waiter of mail key `key`, once one is.
+    fn armed(&self, key: &str, pid: u32) {
+        let file = self.home().join("mail").join(key).join(".waiter");
+        for _ in 0..100 {
+            if std::fs::read_to_string(&file).is_ok_and(|t| t.trim() == pid.to_string()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{pid} never armed for {key}");
+    }
+}
+
+/// How the waiter ended, within a while: its code and what it said.
+fn ended(child: std::process::Child) -> (i32, String, String) {
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output().unwrap());
+    });
+    let Ok(out) = rx.recv_timeout(std::time::Duration::from_secs(15)) else {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+        panic!("the waiter did not end");
+    };
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn now_secs() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+#[test]
+fn the_waiter_wakes_claude_when_mail_comes_and_its_stop_does_not_tell_it_again() {
+    let e = Env::new();
+    let w = e.waiter(&["claude", "Wait", "--user"], e.payload("s1"), &[]);
+    e.armed("s1", w.id());
+    e.mail("s1", "api", now_secs());
+    let (code, out, err) = ended(w);
+    assert_eq!(code, 2, "exit 2 wakes Claude");
+    assert_eq!(err, "relay mail from api: call the relay inbox tool to read it\n");
+    assert_eq!(out, "");
+    assert_eq!(
+        e.says(&["claude", "Stop", "--user"], e.payload("s1"), &[]),
+        None,
+        "told of it by the waiter: its stop does not tell it again"
+    );
+    assert!(!e.home().join("mail/s1/.waiter").exists(), "disarmed");
+}
+
+#[test]
+fn only_the_newest_waiter_of_a_session_stays_and_the_older_goes_quietly() {
+    let e = Env::new();
+    let older = e.waiter(&["claude", "Wait", "--user"], e.payload("s1"), &[]);
+    e.armed("s1", older.id());
+    let newer = e.waiter(&["claude", "Wait", "--user"], e.payload("s1"), &[]);
+    e.armed("s1", newer.id());
+    assert_eq!(ended(older), (0, String::new(), String::new()));
+    e.mail("s1", "api", now_secs());
+    let (code, _, err) = ended(newer);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("relay mail from api"), "{err}");
+}
+
+#[test]
+fn a_prompt_or_the_sessions_end_disarms_its_waiter_which_goes_quietly() {
+    for event in ["UserPromptSubmit", "SessionEnd", "PostToolUse"] {
+        let e = Env::new();
+        let w = e.waiter(&["claude", "Wait", "--user"], e.payload("s1"), &[]);
+        e.armed("s1", w.id());
+        let mut p = e.payload("s1");
+        p["prompt"] = json!("go on");
+        e.run(&["claude", event, "--user"], p, &[]);
+        assert_eq!(ended(w), (0, String::new(), String::new()), "{event}");
+        e.mail("s1", "api", now_secs());
+        assert_eq!(
+            e.says(&["claude", "Stop", "--user"], e.payload("s1"), &[]),
+            Some(stop_news(1, "api")),
+            "{event}: mail since is told at the turn's end"
+        );
+    }
+}
+
+#[test]
+fn a_waiter_of_an_agent_without_one_does_nothing() {
+    let e = Env::new();
+    e.mail("s1", "api", now_secs());
+    for agent in ["codex", "gemini", "nobody"] {
+        let w = e.waiter(&[agent, "Wait"], e.payload("s1"), &[]);
+        assert_eq!(ended(w), (0, String::new(), String::new()), "{agent}");
+    }
+}
+
+// ---- Gemini and Antigravity: mail at the next turn ---------------------
+
+#[test]
+fn gemini_is_told_at_its_prompt_and_kept_going_once_at_its_turns_end() {
+    let e = Env::new();
+    let p = || {
+        let mut p = e.payload("g1");
+        p["prompt"] = json!("hello");
+        p
+    };
+    assert_eq!(e.says(&["gemini", "BeforeAgent"], p(), &[]), None, "no mail, nothing");
+    e.mail("g1", "api", 10);
+    assert_eq!(
+        e.says(&["gemini", "BeforeAgent"], p(), &[]),
+        Some(json!({"hookSpecificOutput": {
+            "hookEventName": "BeforeAgent",
+            "additionalContext": "You have 1 relay message(s) waiting (from api). Call the relay inbox tool to read them.",
+        }}))
+    );
+    let mut going = p();
+    going["stop_hook_active"] = json!(true);
+    assert_eq!(e.says(&["gemini", "AfterAgent"], going, &[]), None, "a retry already");
+    assert_eq!(
+        e.says(&["gemini", "AfterAgent"], p(), &[]),
+        Some(json!({
+            "decision": "deny",
+            "reason": "You have 1 relay message(s) from api. Call the relay inbox tool to read them, then carry on.",
+        }))
+    );
+    assert_eq!(
+        e.says(&["gemini", "AfterAgent"], p(), &[]),
+        None,
+        "once for the same mail"
+    );
+    assert_eq!(read(&e.state("gemini", "g1"))["state"], "idle");
+}
+
+#[test]
+fn antigravity_is_told_at_a_turns_first_call_and_continued_once_at_its_stop() {
+    let e = Env::new();
+    let p = |n: u64| json!({"conversationId": "c1", "cwd": "", "workspacePaths": [e.work()], "invocationNum": n});
+    e.mail("c1", "api", 10);
+    let told = "You have 1 relay message(s) waiting (from api). Call the relay inbox tool to read them.";
+    assert_eq!(
+        e.says(&["antigravity", "PreInvocation"], p(0), &[]),
+        Some(json!({"injectSteps": [{"systemMessage": {"systemMessage": told}}]}))
+    );
+    assert_eq!(
+        e.says(&["antigravity", "PreInvocation"], p(1), &[]),
+        None,
+        "only a turn's first call"
+    );
+    let state = read(&e.state("antigravity", "c1"));
+    assert_eq!(state["state"], "busy");
+    assert_eq!(state["cwd"], json!(e.work()), "its first workspace, its cwd empty");
+    let stop =
+        |going: bool| json!({"conversationId": "c1", "cwd": e.work(), "continuationActive": going, "fullyIdle": true});
+    assert_eq!(
+        e.says(&["antigravity", "Stop"], stop(true), &[]),
+        None,
+        "a continuation already"
+    );
+    assert_eq!(
+        e.says(&["antigravity", "Stop"], stop(false), &[]),
+        Some(json!({
+            "decision": "continue",
+            "reason": "You have 1 relay message(s) from api. Call the relay inbox tool to read them, then carry on.",
+        }))
+    );
+    assert_eq!(
+        e.says(&["antigravity", "Stop"], stop(false), &[]),
+        None,
+        "once for the same mail"
+    );
+    assert_eq!(read(&e.state("antigravity", "c1"))["state"], "idle");
+}

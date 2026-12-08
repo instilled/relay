@@ -150,6 +150,7 @@ fn a_peek_at_a_held_shell_is_its_screen_now_and_leaves_it_as_it_was() {
         name: name.clone(),
         relay_name: None,
         attached: false,
+        reach: Default::default(),
     };
     let mut peeked = Peek::Nothing(String::new());
     wait_for("the shell's last line on its screen", || {
@@ -184,6 +185,37 @@ fn a_peek_at_a_held_shell_is_its_screen_now_and_leaves_it_as_it_was() {
         ..s
     };
     assert!(matches!(sh.peek(&gone, 3), Peek::Nothing(_)));
+}
+
+#[test]
+fn a_nudge_types_into_a_held_session_through_its_holder_and_leaves_it_going() {
+    use rl_detect::harness::Holder;
+    let Some(env) = Env::new() else { return };
+    let cwd = env.dir("nudge");
+    let got = cwd.join("got");
+    let script = format!("read line; echo \"got:$line\" > '{}'; sleep 30", got.display());
+    let (ok, name, err) = env.rl(&cwd, &["new", "--name-only", "--", "sh", "-c", &script]);
+    assert!(ok, "{err}");
+    let dir = env.home().join("sessions").join(&name);
+    rl::cmd::Store
+        .type_in(
+            &dir,
+            &name,
+            "relay mail from api: call the relay inbox tool to read it",
+            "\r",
+        )
+        .unwrap();
+    wait_for("the line typed, then submitted", || {
+        std::fs::read_to_string(&got).is_ok_and(|t| t.ends_with('\n'))
+    });
+    assert_eq!(
+        std::fs::read_to_string(&got).unwrap(),
+        "got:relay mail from api: call the relay inbox tool to read it\n"
+    );
+    let row = env.ls().into_iter().find(|r| r["name"] == name).unwrap();
+    assert_eq!(row["status"], "live", "typing into it does not end it: {row}");
+    let (ok, _, err) = env.rl(&cwd, &["stop", &name]);
+    assert!(ok, "{err}");
 }
 
 #[test]

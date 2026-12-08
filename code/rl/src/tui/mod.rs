@@ -533,11 +533,16 @@ async fn hand_over(
 ) -> Handed {
     let title = &hand.title;
     match &hand.to {
-        To::Held(meta) => match attach::held::attach(home, meta, watch).await {
-            Ok(attach::Ended::Read) => Handed::Read(None, None),
-            Ok(ended) => Handed::Back(back_words(title, &ended)),
-            Err(e) => Handed::Back(format!("attach {title}: {e:#}")),
-        },
+        To::Held(meta) => {
+            // You, attached: mail for it meanwhile is not typed into it,
+            // nor while the picker is over it.
+            let here = here.or_else(|| crate::store::attached::mark(home, &meta.harness, &meta.name));
+            match attach::held::attach(home, meta, watch).await {
+                Ok(attach::Ended::Read) => Handed::Read(None, here),
+                Ok(ended) => Handed::Back(back_words(title, &ended)),
+                Err(e) => Handed::Back(format!("attach {title}: {e:#}")),
+            }
+        }
         To::Argv { argv } => {
             // Mail for it meanwhile is left to its hooks: it is not stopped
             // under you, nor while the picker is over it.
