@@ -215,7 +215,8 @@ stays. Relay never passes `--discard-unpushed` or `--force-remove-worktree`.
 ### Commands
 
 Typed on the line, run on the row under the cursor. One that doesn't apply says why and changes
-nothing.
+nothing. Typing `/` lists them by the line, narrowing as you type (aliases too); the one `tab` would
+complete to is lit, `↑↓` still pick the row, and the list goes once an argument begins.
 
 | command | does |
 | --- | --- |

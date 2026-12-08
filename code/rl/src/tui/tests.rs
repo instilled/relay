@@ -3069,3 +3069,79 @@ async fn slash_config_mails_the_agent_under_the_cursor_and_refuses_a_shell_or_no
     assert_eq!(f.home.path().join("config.json"), f.home.config_json());
     assert_eq!(app.flashing(), Some("sent to fix the login"));
 }
+
+/// The names the `/` menu lists, in order, and the one lit.
+fn menu_names(app: &App) -> (Vec<&'static str>, Option<&'static str>) {
+    let (cmds, hi) = app.command_menu().expect("the menu");
+    (cmds.iter().map(|c| c.name).collect(), hi.map(|i| cmds[i].name))
+}
+
+#[tokio::test]
+async fn slash_lists_every_command_and_typing_narrows_them() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    assert!(app.command_menu().is_none(), "nothing typed, no menu");
+    typed(&mut app, "/");
+    let (names, lit) = menu_names(&app);
+    let all: Vec<&str> = super::slash::CMDS.iter().map(|c| c.name).collect();
+    assert_eq!(names, all, "in CMDS' order");
+    assert_eq!(lit, Some("colour"), "what tab takes first");
+    let s = screen(&app, 100, 40).join("\n");
+    assert!(s.contains("/colour <colour>") && s.contains("to colour"), "{s}");
+    assert!(s.contains("… 11 more"), "{s}");
+    typed(&mut app, "co");
+    assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
+    let s = shown(&app);
+    assert!(
+        s.contains("/config <request>") && s.contains("to configure relay"),
+        "{s}"
+    );
+    // `tab` cycles, the light with it; the menu stays.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.cmd.line.text(), "/colour");
+    assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.cmd.line.text(), "/config");
+    assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("config")));
+    // An argument begun: gone.
+    typed(&mut app, " ");
+    assert!(app.command_menu().is_none());
+    assert!(!shown(&app).contains("to configure relay"), "{}", shown(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.cmd.is_empty() && app.command_menu().is_none(), "esc clears");
+}
+
+#[tokio::test]
+async fn an_alias_matches_and_nothing_matching_says_so() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    typed(&mut app, "/color");
+    assert_eq!(menu_names(&app), (vec!["colour"], Some("colour")));
+    press(&mut app, KeyCode::Esc);
+    typed(&mut app, "/zz");
+    assert_eq!(menu_names(&app), (vec![], None));
+    let s = shown(&app);
+    assert!(s.lines().last().unwrap().contains("no such command"), "{s}");
+    // ↑↓ still pick the row the command runs on.
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Up);
+    assert_ne!(app.sel.as_deref(), Some(NATIVE));
+    assert_eq!(app.cmd.line.text(), "/zz");
+}
+
+#[tokio::test]
+async fn on_a_small_terminal_the_menu_covers_no_row_under_the_cursor() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    typed(&mut app, "/");
+    for (key, name) in [(HELD, "shop-sh"), (NATIVE, "fix the login")] {
+        on(&mut app, key);
+        let s = screen(&app, 60, 20);
+        assert!(s.iter().any(|l| l.contains(name)), "{name} shows:\n{}", s.join("\n"));
+        let menu_rows = s
+            .iter()
+            .filter(|l| l.starts_with("  /") || l.starts_with("  … "))
+            .count();
+        assert!((1..=super::menu::MOST).contains(&menu_rows), "{}", s.join("\n"));
+    }
+}

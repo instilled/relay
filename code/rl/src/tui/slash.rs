@@ -10,6 +10,9 @@
 //! the picker of the project's files). `/config` takes what you ask for
 //! in words, mailed to the agent under the cursor.
 //!
+//! While a command is still being named, the commands it may be stand in a
+//! menu by the line (`menu`), each with what it takes and what it does.
+//!
 //! The table and the completion are pure; running a command is `impl App`.
 
 use super::app::{App, Mode};
@@ -64,50 +67,85 @@ pub enum Verb {
 }
 
 /// One command: its name (without the `/`), another it answers to, what it
-/// takes, and what it does.
+/// takes, what it does, and that in words for the menu `/` shows.
 #[derive(Debug)]
 pub struct Cmd {
     pub name: &'static str,
     pub alias: Option<&'static str>,
     pub arg: Arg,
     pub verb: Verb,
+    pub about: &'static str,
 }
 
-const fn cmd(name: &'static str, arg: Arg, verb: Verb) -> Cmd {
+const fn cmd(name: &'static str, arg: Arg, verb: Verb, about: &'static str) -> Cmd {
     Cmd {
         name,
         alias: None,
         arg,
         verb,
+        about,
     }
 }
 
-/// Every command, in the order `tab` offers them.
+/// Every command, in the order `tab` offers them (and the menu lists
+/// them); what each does in the words the keys' grid has where a key does
+/// it too (`help::KEYS`).
 pub const CMDS: [Cmd; 18] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
         arg: Arg::Colour,
         verb: Verb::Colour,
+        about: "to colour",
     },
-    cmd("rename", Arg::Name, Verb::Rename),
-    cmd("pin", Arg::Nothing, Verb::Pin),
-    cmd("hide", Arg::Nothing, Verb::Hide),
-    cmd("stop", Arg::Nothing, Verb::Stop),
-    cmd("rm", Arg::Nothing, Verb::Rm),
-    cmd("project", Arg::Folder, Verb::Project),
-    cmd("open", Arg::File, Verb::Open),
-    cmd("config", Arg::Text, Verb::Config),
-    cmd("agents", Arg::Nothing, Verb::Agents),
-    cmd("shells", Arg::Nothing, Verb::Shells),
-    cmd("hidden", Arg::Nothing, Verb::Hidden),
-    cmd("group", Arg::Nothing, Verb::Group),
-    cmd("default", Arg::Harness, Verb::Default),
-    cmd("setup", Arg::Nothing, Verb::Setup),
-    cmd("report", Arg::Words(&["dismiss"]), Verb::Report),
-    cmd("help", Arg::Nothing, Verb::Help),
-    cmd("quit", Arg::Nothing, Verb::Quit),
+    cmd("rename", Arg::Name, Verb::Rename, "to rename"),
+    cmd("pin", Arg::Nothing, Verb::Pin, "to pin to top"),
+    cmd("hide", Arg::Nothing, Verb::Hide, "to hide, or bring back"),
+    cmd("stop", Arg::Nothing, Verb::Stop, "to stop it"),
+    cmd("rm", Arg::Nothing, Verb::Rm, "to remove it for good"),
+    cmd("project", Arg::Folder, Verb::Project, "to add a project"),
+    cmd("open", Arg::File, Verb::Open, "to read by path"),
+    cmd("config", Arg::Text, Verb::Config, "to configure relay"),
+    cmd("agents", Arg::Nothing, Verb::Agents, "to show agents"),
+    cmd("shells", Arg::Nothing, Verb::Shells, "to show shells"),
+    cmd("hidden", Arg::Nothing, Verb::Hidden, "to show hidden"),
+    cmd("group", Arg::Nothing, Verb::Group, "to switch views"),
+    cmd("default", Arg::Harness, Verb::Default, "to set what a line starts"),
+    cmd("setup", Arg::Nothing, Verb::Setup, "to set up relay"),
+    cmd("report", Arg::Words(&["dismiss"]), Verb::Report, "to report drift"),
+    cmd("help", Arg::Nothing, Verb::Help, "for the keys"),
+    cmd("quit", Arg::Nothing, Verb::Quit, "to quit"),
 ];
+
+/// What a command takes, as the menu says it after its name.
+pub fn arg_hint(arg: Arg) -> &'static str {
+    match arg {
+        Arg::Nothing => "",
+        Arg::Colour => "<colour>",
+        Arg::Name => "<name>",
+        Arg::Words(_) => "<dismiss>",
+        Arg::Harness => "<agent>",
+        Arg::Folder => "<folder>",
+        Arg::File => "<file>",
+        Arg::Text => "<request>",
+    }
+}
+
+/// The commands a line still naming one may be, in `CMDS`' order: those
+/// whose name or alias starts with what follows the `/`. None where the
+/// line is no command, or its name is done and an argument begun (a space
+/// typed); empty where nothing matches.
+pub fn menu(text: &str) -> Option<Vec<&'static Cmd>> {
+    let word = text.strip_prefix('/')?;
+    if word.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(
+        CMDS.iter()
+            .filter(|c| c.name.starts_with(word) || c.alias.is_some_and(|a| a.starts_with(word)))
+            .collect(),
+    )
+}
 
 /// The command `word` names, by its name or its alias.
 pub fn lookup(word: &str) -> Option<&'static Cmd> {

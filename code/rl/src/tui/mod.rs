@@ -19,6 +19,7 @@ mod keys;
 mod line;
 mod live;
 mod mark;
+mod menu;
 mod onboard;
 mod over;
 mod peek;
