@@ -14,6 +14,11 @@
 //! the agents' own git may want meanwhile. Each checkout asked has its
 //! branch's files (`branch`) brought up to date too, diffed again only where
 //! its HEAD moved.
+//!
+//! What each checkout said is kept for the picker too (`Sweeps::seen`): what
+//! `git status` marks changed or new there and its branch's files, so a
+//! picker over another worktree of the project asks git nothing of one swept
+//! lately (`FRESH`).
 
 use crate::trace;
 use jiff::Timestamp;
@@ -27,6 +32,10 @@ use std::time::{Duration, Instant};
 pub const ACTIVE_EVERY: Duration = Duration::from_secs(10);
 /// How often one with only sessions at rest is asked.
 pub const IDLE_EVERY: Duration = Duration::from_secs(60);
+
+/// How old a checkout's answer may be for the picker to take it as it is:
+/// past the slowest cadence, so a sweep that is merely due still counts.
+pub const FRESH: Duration = Duration::from_secs(IDLE_EVERY.as_secs() + ACTIVE_EVERY.as_secs());
 
 /// What git is asked, after `-C <checkout>`.
 pub const STATUS_ARGS: [&str; 8] = [
@@ -68,21 +77,50 @@ pub fn status_cmd(root: &Path) -> Command {
 /// What git says changed or is new in the checkout at `root`, markdown
 /// only; none where git could not say.
 pub fn ask(root: &Path) -> Option<Changed> {
+    Some(changed_of(root, &status(root)?))
+}
+
+/// What `git status` (`STATUS_ARGS`) says of the checkout at `root`; none
+/// where git could not say.
+fn status(root: &Path) -> Option<Vec<u8>> {
     let out = status_cmd(root).output().ok().filter(|o| o.status.success())?;
-    Some(
-        super::parse_status(&out.stdout)
-            .into_iter()
-            .map(|p| root.join(p))
-            .filter(|p| crate::store::wrote::is_markdown(p))
-            .filter_map(|p| crate::store::wrote::changed(&p).map(|at| (p, at)))
-            .collect(),
-    )
+    Some(out.stdout)
+}
+
+/// The markdown changed or new in the checkout at `root`, from what `git
+/// status` said of it.
+fn changed_of(root: &Path, status: &[u8]) -> Changed {
+    super::parse_status(status)
+        .into_iter()
+        .map(|p| root.join(p))
+        .filter(|p| crate::store::wrote::is_markdown(p))
+        .filter_map(|p| crate::store::wrote::changed(&p).map(|at| (p, at)))
+        .collect()
+}
+
+/// What the picker takes of a checkout (`tui::reader::pick`): the markdown
+/// `git status` marks changed or new, by its path under the checkout's
+/// root, and what its branch added or changed (`branch`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seen {
+    pub marks: Vec<(String, super::Mark)>,
+    pub branch: Vec<String>,
+}
+
+/// The checkout at `root` asked now, as a sweep asks it: `git status`
+/// (nothing marked where git could not say) and its branch's files.
+pub fn look(root: &Path) -> Seen {
+    Seen {
+        marks: status(root).map(|s| super::status_marks(&s)).unwrap_or_default(),
+        branch: super::branch::BRANCHES.files(root).0,
+    }
 }
 
 #[derive(Debug, Default)]
 struct Kept {
-    /// Each checkout's, as last asked, and when.
-    by_root: HashMap<PathBuf, (Instant, Changed)>,
+    /// Each checkout's, as last asked, and when; and what the picker takes
+    /// of it, where git could say.
+    by_root: HashMap<PathBuf, (Instant, Changed, Option<Seen>)>,
     /// Checkouts to ask at the next sweep, whatever their time.
     refresh: HashSet<PathBuf>,
 }
@@ -101,8 +139,16 @@ impl Sweeps {
         self.kept()
             .by_root
             .iter()
-            .map(|(r, (_, c))| (r.clone(), c.clone()))
+            .map(|(r, (_, c, _))| (r.clone(), c.clone()))
             .collect()
+    }
+
+    /// What the checkout at `root` said, where it was asked within
+    /// `within` and git could say.
+    pub fn seen(&self, root: &Path, within: Duration) -> Option<Seen> {
+        let kept = self.kept();
+        let (at, _, seen) = kept.by_root.get(root)?;
+        (at.elapsed() < within).then(|| seen.clone()).flatten()
     }
 
     /// The checkout `root` asked at the next sweep, whatever its time.
@@ -118,7 +164,7 @@ impl Sweeps {
             .iter()
             .filter(|(root, active)| {
                 due(
-                    kept.by_root.get(*root).map(|(at, _)| *at),
+                    kept.by_root.get(*root).map(|(at, _, _)| *at),
                     now,
                     **active,
                     kept.refresh.contains(*root),
@@ -144,20 +190,32 @@ impl Sweeps {
             }
         }
         let due = self.due(&roots, at);
-        let said: Vec<(PathBuf, Option<Changed>)> = due.iter().map(|r| (r.clone(), ask(r))).collect();
+        let said: Vec<(PathBuf, Option<Vec<u8>>)> = due.iter().map(|r| (r.clone(), status(r))).collect();
         // The picker's branch files kept fresh meanwhile: a diff only where
         // a checkout's HEAD (or its default branch) moved.
-        let diffs = due.iter().filter(|r| super::branch::BRANCHES.files(r).1).count();
+        let mut diffs = 0;
+        let branch: Vec<Vec<String>> = due
+            .iter()
+            .map(|r| {
+                let (files, ran) = super::branch::BRANCHES.files(r);
+                diffs += usize::from(ran);
+                files
+            })
+            .collect();
         let mut new = false;
         {
             let mut kept = self.kept();
             // A checkout no session works in any more is let go of.
             kept.by_root.retain(|r, _| roots.contains_key(r));
-            for (root, said) in said {
+            for ((root, out), branch) in said.into_iter().zip(branch) {
                 kept.refresh.remove(&root);
-                let said = said.unwrap_or_default();
-                let was = kept.by_root.insert(root, (Instant::now(), said.clone()));
-                new |= was.is_none_or(|(_, w)| w != said);
+                let changed = out.as_deref().map(|o| changed_of(&root, o)).unwrap_or_default();
+                let seen = out.map(|o| Seen {
+                    marks: super::status_marks(&o),
+                    branch,
+                });
+                let was = kept.by_root.insert(root, (Instant::now(), changed.clone(), seen));
+                new |= was.is_none_or(|(_, w, _)| w != changed);
             }
         }
         if trace::on() {

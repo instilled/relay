@@ -142,7 +142,7 @@ cursor as you move; nothing is sent to it. `space` or `esc` shuts it.
 `/open docs/plan.md` reads a markdown file full screen; `c` notes a block, `s` mails the notes to a session (`t` picks which).
 Markdown a session wrote shows on its row as `▤ plan.md · read me` until you read it (`reader.ignore` leaves out what you never want to read: by default hidden top folders and changelogs; `reader.groups` sorts the rest into named groups, `[{"name": "plans", "match": ["^docs/plans/"]}]`, shown as tabs in the `ctrl+p` picker (`tab` switches) and before the file's name on the row, and a `"quiet": true` group's files never count as waiting on you); `ctrl+]` reads it, from the list or attached.
 
-Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return) to
+Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return, the `ctrl+p` picker's files) to
 `~/.relay/trace.log`.
 
 **Start by typing.** The line at the bottom starts things in the project of the row under the cursor

@@ -249,6 +249,9 @@ pub struct App {
     /// The picker's tab last chosen (a `reader.groups` name; none: `all`),
     /// for the next one opened.
     pub pick_tab: Option<String>,
+    /// The picker's files last found over each folder (and whether for no
+    /// session in particular), shown at once when it is opened there again.
+    pub pick_last: HashMap<(PathBuf, bool), Vec<super::reader::pick::Cand>>,
     /// `/open`: the reader over the list, while it is open (`reader`).
     pub reader: Option<Box<super::reader::Reader>>,
     /// What `git status` says of the reader's file, being asked off the UI
@@ -321,6 +324,7 @@ impl App {
             picker: None,
             picks: JoinSet::new(),
             pick_tab: None,
+            pick_last: HashMap::new(),
             reader: None,
             reader_git: JoinSet::new(),
             over: None,

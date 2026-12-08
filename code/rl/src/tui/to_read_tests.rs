@@ -711,3 +711,130 @@ async fn a_quiet_groups_unread_file_is_listed_but_never_wants_you() {
 fn theme_of(t: &crate::docs::Tag) -> ratatui::style::Style {
     crate::tui::theme::tag(t)
 }
+
+/// The file under the picker's cursor.
+fn under_cursor(app: &App) -> PathBuf {
+    let p = app.picker.as_ref().expect("the picker");
+    let s = p.shown()[p.at];
+    p.cand(s).unwrap().full.clone()
+}
+
+#[tokio::test]
+async fn the_picker_shows_its_own_checkout_first_and_the_others_join_under_the_cursor() {
+    use crate::tui::reader::pick::{Found, Phase, elsewhere, merged, mine};
+    let f = fixture();
+    // Only in the main checkout: another worktree's.
+    std::fs::write(f.main.join("SPEC.md"), "# Spec\n").unwrap();
+    let mut app = list(&f);
+    ctrl(&mut app, 'p');
+    // The other worktrees slow: what was asked is let go of, and the two
+    // goes come by hand.
+    app.picks.detach_all();
+    assert!(shown(&app).contains("looking…"), "{}", shown(&app));
+    let ignore = app.ignore.clone();
+    let own = mine(&f.wt, &ignore);
+    app.picked(Found {
+        folder: f.wt.clone(),
+        mixed: false,
+        phase: Phase::Own,
+        cands: merged(own.clone(), Vec::new(), true),
+    });
+    let s = shown(&app);
+    assert!(
+        s.contains("README.md") && s.contains("notes.md"),
+        "its own at once: {s}"
+    );
+    assert!(!s.contains("SPEC.md") && !s.contains("other worktrees"), "{s}");
+    press(&mut app, KeyCode::Down);
+    let on = under_cursor(&app);
+    let (others, asked) = elsewhere(&f.wt, &ignore, None);
+    assert_eq!((asked.cached, asked.asked), (0, 1), "the main checkout is never swept");
+    app.picked(Found {
+        folder: f.wt.clone(),
+        mixed: false,
+        phase: Phase::All,
+        cands: merged(own, others, true),
+    });
+    let s = shown(&app);
+    assert!(s.contains("other worktrees") && s.contains("SPEC.md"), "{s}");
+    assert_eq!(under_cursor(&app), on, "the cursor stays on its file");
+    // Its own files alone, come late, take nothing back.
+    app.picked(Found {
+        folder: f.wt.clone(),
+        mixed: false,
+        phase: Phase::Own,
+        cands: merged(mine(&f.wt, &ignore), Vec::new(), true),
+    });
+    assert!(shown(&app).contains("SPEC.md"), "{}", shown(&app));
+}
+
+#[tokio::test]
+async fn the_picker_shows_the_list_last_found_at_once_then_the_fresh_one_in_its_place() {
+    use crate::tui::reader::pick::Phase;
+    let f = fixture();
+    std::fs::write(f.main.join("SPEC.md"), "# Spec\n").unwrap();
+    let mut app = list(&f);
+    ctrl(&mut app, 'p');
+    app.pick_wait().await;
+    assert!(shown(&app).contains("SPEC.md"), "{}", shown(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.picker.is_none());
+    // Meanwhile: a new file of its own, and one more elsewhere.
+    std::fs::write(f.wt.join("FRESH.md"), "# Fresh\n").unwrap();
+    std::fs::write(f.main.join("MORE.md"), "# More\n").unwrap();
+    ctrl(&mut app, 'p');
+    // At once, before anything is found: the list last found.
+    let p = app.picker.as_ref().unwrap();
+    assert_eq!(p.phase, Some(Phase::Stale));
+    let s = shown(&app);
+    assert!(s.contains("SPEC.md") && !s.contains("FRESH.md"), "{s}");
+    // A filter typed and the cursor moved, on the stale list.
+    for c in "md".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Down);
+    let on = under_cursor(&app);
+    app.pick_wait().await;
+    let p = app.picker.as_ref().unwrap();
+    assert_eq!(p.phase, Some(Phase::All));
+    assert_eq!(p.line.text(), "md", "the filter kept");
+    let s = shown(&app);
+    assert!(s.contains("FRESH.md") && s.contains("MORE.md"), "fresh in place: {s}");
+    assert_eq!(under_cursor(&app), on, "the cursor stays on its file");
+}
+
+#[test]
+fn the_picker_takes_the_other_worktrees_the_sweep_asked_lately_without_asking_git() {
+    use crate::tui::reader::pick::elsewhere;
+    let f = fixture();
+    let ignore = crate::docs::Ignore::default();
+    let late = f.main.parent().unwrap().join("shop-late");
+    git_in(
+        &f.main,
+        &["worktree", "add", "-q", "-b", "late", late.to_str().unwrap()],
+    );
+    std::fs::write(f.wt.join("LOGIN.md"), "# Login\n").unwrap();
+    std::fs::write(late.join("LATE.md"), "# Late\n").unwrap();
+    // A session in the login worktree: swept. None in the late one.
+    let sweeps = crate::docs::sweep::Sweeps::default();
+    sweeps.sweep(&[(f.wt.clone(), true)]);
+    let (got, asked) = elsewhere(&f.main, &ignore, Some(&sweeps));
+    assert_eq!((asked.cached, asked.asked), (1, 1));
+    let names: Vec<&str> = got.iter().map(|c| c.rel.as_str()).collect();
+    assert!(names.contains(&"LOGIN.md") && names.contains(&"LATE.md"), "{names:?}");
+    // What changed since the sweep is not seen till the next: git was not
+    // asked of it. The late one is asked each time.
+    std::fs::write(f.wt.join("AFTER.md"), "# After\n").unwrap();
+    std::fs::write(late.join("AFTER.md"), "# After\n").unwrap();
+    let (got, _) = elsewhere(&f.main, &ignore, Some(&sweeps));
+    let after: Vec<&Path> = got
+        .iter()
+        .filter(|c| c.rel == "AFTER.md")
+        .map(|c| c.full.as_path())
+        .collect();
+    assert_eq!(after, [late.join("AFTER.md")]);
+    // With no sweeps, every one is asked.
+    let (got, asked) = elsewhere(&f.main, &ignore, None);
+    assert_eq!((asked.cached, asked.asked), (0, 2));
+    assert_eq!(got.iter().filter(|c| c.rel == "AFTER.md").count(), 2);
+}
