@@ -521,11 +521,8 @@ pub fn doctor(home: &Home, out: &mut dyn Write) -> Result<()> {
             writeln!(out, "  off: {what} [{check}]")?;
         }
     }
-    // What of your config is passed over rather than refused.
-    if let Ok(c) = crate::config::Config::load(home) {
-        for bad in crate::docs::Ignore::of(&c.reader).bad {
-            writeln!(out, "config: {bad}")?;
-        }
+    for l in config_lines(home) {
+        writeln!(out, "{l}")?;
     }
     let events = load(&dir(home));
     if events.is_empty() {
@@ -551,9 +548,40 @@ pub fn doctor(home: &Home, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+/// What `rl doctor` says of your config: that it does not load (and `rl`
+/// will not start on it), else each part of it passed over rather than
+/// refused (a regex that is none).
+pub fn config_lines(home: &Home) -> Vec<String> {
+    match crate::config::Config::load(home) {
+        Ok(c) => crate::docs::Ignore::of(&c.reader)
+            .bad
+            .into_iter()
+            .map(|b| format!("config: {b}"))
+            .collect(),
+        Err(e) => vec![format!("config: does not load: {e:#}")],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_names_a_config_that_does_not_load_and_a_regex_that_is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path().join("relay"));
+        assert!(config_lines(&home).is_empty(), "none: the defaults");
+        std::fs::create_dir_all(home.path()).unwrap();
+        std::fs::write(home.config_json(), r#"{"reader": {"ignore": ["("]}}"#).unwrap();
+        let l = config_lines(&home);
+        assert!(l.len() == 1 && l[0].contains("not a regex"), "{l:?}");
+        std::fs::write(home.config_json(), r#"{"bogus": 1}"#).unwrap();
+        let l = config_lines(&home);
+        assert!(
+            l[0].starts_with("config: does not load") && l[0].contains("bogus"),
+            "{l:?}"
+        );
+    }
 
     fn at(s: &str) -> Timestamp {
         s.parse().unwrap()

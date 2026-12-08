@@ -47,6 +47,13 @@ struct ProfileFile {
     sessions: Option<SessionsFile>,
     mcp: Option<McpFile>,
     settings: Option<SettingsFile>,
+    skills: Option<SkillsFile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillsFile {
+    dir: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,6 +151,9 @@ impl ProfileFile {
         if over.settings.is_some() {
             self.settings = over.settings;
         }
+        if over.skills.is_some() {
+            self.skills = over.skills;
+        }
         if let Some(t) = over.timing {
             let mine = self.timing.get_or_insert_with(Default::default);
             if t.idle_after.is_some() {
@@ -202,6 +212,25 @@ pub struct Profile {
     /// Keys `rl setup` sets in its own global config (`settings`); none,
     /// and it sets none.
     pub settings: Option<Settings>,
+    /// Where it loads the user's skills (`<dir>/<name>/SKILL.md`), for `rl
+    /// setup` to put Relay's there; none, and it has no skills.
+    pub skills: Option<Skills>,
+}
+
+/// Where a harness loads the user's skills from (a profile's `skills`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skills {
+    /// Its folder: the first of these whose variables are all set; `~` is
+    /// `$HOME`.
+    pub dir: Vec<String>,
+}
+
+impl Skills {
+    /// Its folder, as the harness finds it from this environment. None
+    /// where no `dir` has its variables set.
+    pub fn dir(&self, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+        self.dir.iter().find_map(|f| crate::sessions::expand(f, &env))
+    }
 }
 
 /// Where a harness keeps its user-level MCP servers (a profile's `mcp`).
@@ -322,6 +351,9 @@ impl Registry {
             if file.mcp.as_ref().is_some_and(|m| m.file.is_empty()) {
                 bail!("{name}.yaml: mcp: `file` names no file");
             }
+            if file.skills.as_ref().is_some_and(|s| s.dir.is_empty()) {
+                bail!("{name}.yaml: skills: `dir` names no folder");
+            }
             if let Some(s) = &file.settings {
                 if s.file.is_empty() {
                     bail!("{name}.yaml: settings: `file` names no file");
@@ -375,6 +407,7 @@ impl Registry {
                             })
                             .collect(),
                     }),
+                    skills: file.skills.map(|s| Skills { dir: s.dir }),
                     name,
                 },
             );
@@ -689,6 +722,37 @@ mod tests {
         std::fs::write(dir.path().join("cursor.yaml"), "mcp:\n  file: []\n").unwrap();
         let err = format!("{:#}", Registry::load_from(dir.path()).unwrap_err());
         assert!(err.contains("cursor.yaml") && err.contains("mcp"), "{err}");
+    }
+
+    #[test]
+    fn a_skills_block_says_where_skills_go_and_a_user_file_moves_it() {
+        let r = Registry::builtin();
+        let env = |k: &str| match k {
+            "HOME" => Some(std::ffi::OsString::from("/h")),
+            "CLAUDE_CONFIG_DIR" => Some("/cc".into()),
+            "GEMINI_CLI_HOME" => Some("/g".into()),
+            "CODEX_HOME" => Some("/c".into()),
+            _ => None,
+        };
+        let dir = |name: &str| r.profile(name).unwrap().skills.as_ref().unwrap().dir(env);
+        assert_eq!(dir("claude").unwrap(), Path::new("/cc/skills"));
+        assert_eq!(
+            dir("codex").unwrap(),
+            Path::new("/h/.agents/skills"),
+            "not CODEX_HOME's"
+        );
+        assert_eq!(dir("gemini").unwrap(), Path::new("/g/.gemini/skills"));
+        assert_eq!(dir("antigravity").unwrap(), Path::new("/h/.gemini/config/skills"));
+        assert!(r.profile("cursor").unwrap().skills.is_none() && r.profile("sh").unwrap().skills.is_none());
+
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("cursor.yaml"), "skills:\n  dir: [~/.cursor/skills]\n").unwrap();
+        let r = Registry::load_from(d.path()).unwrap();
+        let s = r.profile("cursor").unwrap().skills.as_ref().unwrap();
+        assert_eq!(s.dir(env).unwrap(), Path::new("/h/.cursor/skills"));
+        std::fs::write(d.path().join("cursor.yaml"), "skills:\n  dir: []\n").unwrap();
+        let err = format!("{:#}", Registry::load_from(d.path()).unwrap_err());
+        assert!(err.contains("cursor.yaml") && err.contains("skills"), "{err}");
     }
 
     #[test]

@@ -26,12 +26,20 @@ fn check_says_what_setup_would_change_and_exits_1_until_it_is_done() {
     let home = tmp.path();
     let check = rl(home, &["setup", "--check", "--harness", "codex"]);
     assert_eq!(check.status.code(), Some(1), "{check:?}");
-    assert_eq!(stdout(&check), "codex: hooks missing · mcp relay missing\n");
+    assert_eq!(
+        stdout(&check),
+        "codex: hooks missing · mcp relay missing · skill relay-config missing\n"
+    );
     assert!(!home.join(".codex").exists(), "check writes nothing");
+    assert!(!home.join(".agents").exists() && !home.join(".relay/config.schema.json").exists());
 
     let run = rl(home, &["setup", "--harness", "codex"]);
     assert!(run.status.success(), "{run:?}");
     assert!(stdout(&run).starts_with("codex: hooks installed · mcp relay registered"));
+    let skill = std::fs::read_to_string(home.join(".agents/skills/relay-config/SKILL.md")).unwrap();
+    assert!(skill.starts_with("---\nname: relay-config\n"), "{skill}");
+    let schema = std::fs::read_to_string(home.join(".relay/config.schema.json")).unwrap();
+    assert!(schema.contains("\"additionalProperties\": false"), "{schema}");
 
     let check = rl(home, &["setup", "--check", "--harness", "codex"]);
     assert_eq!(check.status.code(), Some(0), "{check:?}");
@@ -63,18 +71,19 @@ fn a_declined_change_is_not_made_and_check_says_how_many() {
     std::fs::create_dir_all(home.join(".relay")).unwrap();
     std::fs::write(
         home.join(".relay/config.json"),
-        r#"{"setup": {"declined": ["codex/mcp"]}}"#,
+        r#"{"setup": {"declined": ["codex/mcp", "codex/skill"]}}"#,
     )
     .unwrap();
     let check = rl(home, &["setup", "--check", "--harness", "codex"]);
     assert_eq!(
         stdout(&check),
-        "codex: hooks missing\n(1 declined, rl setup to change)\n"
+        "codex: hooks missing\n(2 declined, rl setup to change)\n"
     );
     let run = rl(home, &["setup", "--yes", "--harness", "codex"]);
     assert!(stdout(&run).starts_with("codex: hooks installed\n"), "{run:?}");
     assert!(!home.join(".codex/config.toml").exists(), "declined: not made");
     let check = rl(home, &["setup", "--check", "--harness", "codex"]);
     assert_eq!(check.status.code(), Some(0));
-    assert_eq!(stdout(&check), "all set up\n(1 declined, rl setup to change)\n");
+    assert!(!home.join(".agents").exists(), "declined: no skill");
+    assert_eq!(stdout(&check), "all set up\n(2 declined, rl setup to change)\n");
 }

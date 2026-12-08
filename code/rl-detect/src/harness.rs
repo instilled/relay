@@ -696,7 +696,7 @@ pub(crate) mod held {
     pub fn setup(p: &Profile, env: &dyn Fn(&str) -> Option<OsString>, how: How) -> Result<Vec<crate::setup::Part>> {
         let mcp = mcp_place(p, env, how)?;
         let hooks = p.sessions.as_ref().and_then(|s| s.hooks.as_ref());
-        crate::setup::parts(&p.name, hooks, mcp, p.settings.as_ref(), env)
+        crate::setup::parts(&p.name, hooks, mcp, p.settings.as_ref(), p.skills.as_ref(), env)
     }
 
     /// Written into its profile's `mcp` file, or through its CLI's `mcp.cli`
@@ -1381,7 +1381,7 @@ mod tests {
             .iter()
             .map(|p| p.what().to_string())
             .collect();
-        assert_eq!(parts, ["hooks", "mcp relay"]);
+        assert_eq!(parts, ["hooks", "mcp relay", "skill relay-config"]);
         assert!(gemini.setup(&|_| None).is_err(), "no HOME: its files are not known");
         let sh = all.iter().find(|h| h.info().name == "sh").unwrap();
         assert!(sh.setup(&env).unwrap().is_empty());
@@ -1838,7 +1838,7 @@ mod tests {
         assert_eq!(c.actions(&elsewhere), Actions::NONE);
         let env = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
         let parts: Vec<String> = c.setup(&env).unwrap().iter().map(|p| p.what().to_string()).collect();
-        assert_eq!(parts, ["hooks", "mcp relay"]);
+        assert_eq!(parts, ["hooks", "mcp relay", "skill relay-config"]);
         assert_eq!(
             c.check().off,
             Vec::<(String, String)>::new(),

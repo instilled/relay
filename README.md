@@ -87,6 +87,11 @@ setup does:
   add --scope user`, Antigravity's through `agy mcp add`, so those CLIs must be on `PATH`).
 - for Claude, sets `leftArrowOpensAgents: false` in `~/.claude.json`, so `←` doesn't open Claude's
   agents view: Relay's list is that view.
+- writes the `relay-config` skill, so an agent can change Relay's `config.json` for you (`/config`
+  below): `~/.claude/skills/` (Claude), `~/.agents/skills/` (Codex), `~/.gemini/skills/` (Gemini),
+  `~/.gemini/config/skills/` (Antigravity), each `relay-config/SKILL.md`.
+- writes `config.schema.json` beside `config.json` (the list rewrites it when missing or stale): put
+  `"$schema": "./config.schema.json"` in your config for an editor to check it.
 
 While a harness on `PATH` needs setting up (installed later, or `rl` moved), the list's footer says
 `setup needed: codex · /setup`. Without a terminal, or for scripts:
@@ -94,7 +99,7 @@ While a harness on `PATH` needs setting up (installed later, or `rl` moved), the
 ```sh
 rl setup --yes      # set everything up (but what you declined), plain lines
 rl setup --check    # change nothing; say what would change, exit 1 if anything
-rl setup --remove   # take the hooks and the server out again (--harness H limits any of these)
+rl setup --remove   # take the hooks, the server and the skill out again (--harness H limits any of these)
 ```
 
 ## Uninstall
@@ -107,7 +112,7 @@ rl setup --remove   # take the hooks and the server out again (--harness H limit
    rl setup --remove
    ```
 
-   This removes Relay's hooks and its `relay` MCP server. It leaves Claude's
+   This removes Relay's hooks, its `relay` MCP server and its `relay-config` skill. It leaves Claude's
    `leftArrowOpensAgents: false`; delete that key from `~/.claude.json` if you want `←` back.
 3. Remove `rl` and `rl-session`:
 
@@ -216,6 +221,7 @@ nothing.
 | `/agents` `/shells` `/hidden` | show agents, shells, hidden |
 | `/group` | by project or by state |
 | `/default <harness\|shell>` | what a line naming no harness starts (`list.default` in `config.json`) |
+| `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it uses the `relay-config` skill; restart `rl` after |
 | `/setup` | the setup walk |
 | `/report [dismiss]` | report a harness change (below), or dismiss it |
 | `/help` | the keys |

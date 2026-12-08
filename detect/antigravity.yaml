@@ -15,3 +15,8 @@ prompt: ["-i", "{prompt}"]
 mcp:
   file: ["~/.gemini/config/mcp_config.json"]
   cli: [mcp]
+# Where `rl setup` puts Relay's skill (`relay-config/SKILL.md`): the global
+# skills its app, CLI and IDE read (antigravity.google/docs/skills on
+# 2026-12-08).
+skills:
+  dir: ["~/.gemini/config/skills"]

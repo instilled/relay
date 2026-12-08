@@ -2245,7 +2245,7 @@ async fn what_you_declined_is_not_in_the_notice() {
     let f = fixture();
     std::fs::write(
         f.home.config_json(),
-        r#"{"badges": [], "setup": {"declined": ["antigravity/mcp"]}}"#,
+        r#"{"badges": [], "setup": {"declined": ["antigravity/mcp", "antigravity/skill"]}}"#,
     )
     .unwrap();
     let mut app = list(&f).await;
@@ -2998,4 +2998,46 @@ async fn a_slow_peek_never_holds_a_key_up() {
     assert_eq!(late.0, NATIVE);
     app.peeked(late);
     assert!(pane(&app)[1].starts_with("  shop-sh is not answering"));
+}
+
+#[tokio::test]
+async fn slash_config_mails_the_agent_under_the_cursor_and_refuses_a_shell_or_nothing() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    on(&mut app, NATIVE);
+    typed(&mut app, "/config");
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.flashing().unwrap().starts_with("/config takes what to change"),
+        "{:?}",
+        app.flashing()
+    );
+    assert_eq!(app.cmd.line.text(), "/config", "kept to finish");
+    app.cmd.clear();
+    let pick = Some("/config asks an agent session · put the cursor on one");
+    on(&mut app, HELD);
+    typed(&mut app, "/config group by state");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.flashing(), pick, "a shell");
+    on(&mut app, &format!("g:{}", f.repo.display()));
+    typed(&mut app, "/config group by state");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.flashing(), pick, "a project");
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    on(&mut app, NATIVE);
+    typed(&mut app, "/config put plans in their own tab");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let got = crate::store::mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].from, "you");
+    assert_eq!(
+        got[0].text,
+        format!(
+            "Configure Relay: put plans in their own tab. Use the relay-config skill (Relay's config is {}); validate against config.schema.json, then tell me to restart rl.",
+            f.home.config_json().display()
+        )
+    );
+    assert_eq!(app.flashing(), Some("sent to fix the login"));
 }

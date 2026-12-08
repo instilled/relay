@@ -2,7 +2,8 @@
 //! badges, the setup changes you declined, and how the list stands — its grouping, its toggles, and what you
 //! moved, hid, pinned, renamed and coloured, and the projects you added; the keys you set (`keys`) and what the
 //! reader never asks you to read (`reader.ignore`) and the groups it puts the rest in (`reader.groups`). Strict: a field this does not know is an error, not something to carry
-//! along.
+//! along; but `$schema`, which names `config.schema.json` for an editor
+//! (`schema`, where every key is described).
 
 use crate::keys::{Keys, KeysFile};
 use anyhow::{Context as _, Result};
@@ -26,6 +27,8 @@ pub struct Config {
     /// `detach`, `read` and `back` (`keys`), checked as they were read.
     pub keys: Keys,
     pub reader: ReaderPrefs,
+    /// `$schema`, as you wrote it: kept, never added.
+    pub schema: Option<String>,
 }
 
 /// The reader's section.
@@ -246,6 +249,8 @@ pub struct Hidden {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     harnesses: Option<Vec<String>>,
     #[serde(default = "default_badges")]
@@ -281,6 +286,7 @@ impl Config {
         let file: File = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{}", path.display()))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => File {
+                schema: None,
                 harnesses: None,
                 badges: default_badges(),
                 setup: SetupPrefs::default(),
@@ -317,6 +323,7 @@ impl Config {
             list: file.list,
             keys,
             reader: file.reader,
+            schema: file.schema,
         })
     }
 
@@ -325,6 +332,7 @@ impl Config {
     pub fn save(&self, home: &Home) -> Result<()> {
         let harnesses = (self.harnesses != found_harnesses(home)).then(|| self.harnesses.clone());
         let file = File {
+            schema: self.schema.clone(),
             harnesses,
             badges: self.badges.clone(),
             setup: self.setup.clone(),
@@ -338,9 +346,90 @@ impl Config {
     }
 }
 
+/// A `File` with every field set, as written: what `schema` must describe.
+#[cfg(test)]
+pub(crate) fn full_file() -> serde_json::Value {
+    let mut list = ListPrefs {
+        show_hidden: true,
+        default: "claude".into(),
+        projects: vec!["/w/docs".into()],
+        pins: vec!["r:a".into()],
+        ..ListPrefs::default()
+    };
+    list.order.push(Order {
+        group: "g:/w".into(),
+        rows: vec!["r:a".into()],
+    });
+    list.hidden.push(Hidden {
+        key: "g:/w/old".into(),
+        at: "2026-11-07T10:00:00Z".parse().unwrap(),
+    });
+    list.names.insert("r:a".into(), "a".into());
+    list.colors.insert("r:a".into(), "pink".into());
+    let file = File {
+        schema: None,
+        harnesses: Some(vec!["claude".into()]),
+        badges: default_badges(),
+        setup: SetupPrefs {
+            declined: vec!["claude/hooks".into()],
+        },
+        list,
+        keys: KeysFile {
+            detach: "ctrl+g".into(),
+            ..KeysFile::default()
+        },
+        reader: ReaderPrefs {
+            ignore: Some(vec!["^x/".into()]),
+            groups: vec![GroupPrefs {
+                name: "plans".into(),
+                matches: vec!["^plans/".into()],
+                quiet: true,
+            }],
+        },
+    };
+    serde_json::to_value(&file).expect("a config")
+}
+
+/// The defaults, as they would be written in full (no field left out).
+#[cfg(test)]
+pub(crate) fn default_file() -> serde_json::Value {
+    serde_json::json!({
+        "badges": default_badges(),
+        "setup": SetupPrefs::default(),
+        "list": ListPrefs::default(),
+        "keys": KeysFile::default(),
+        "reader": {
+            "ignore": crate::docs::IGNORE,
+            "groups": [],
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_schema_is_kept_and_nothing_else_unknown_is() {
+        let (_t, home) = home();
+        std::fs::create_dir_all(home.path()).unwrap();
+        std::fs::write(
+            home.config_json(),
+            r#"{"$schema": "./config.schema.json", "list": {"show_hidden": true}}"#,
+        )
+        .unwrap();
+        let c = Config::load(&home).unwrap();
+        assert_eq!(c.schema.as_deref(), Some("./config.schema.json"));
+        c.save(&home).unwrap();
+        let text = std::fs::read_to_string(home.config_json()).unwrap();
+        assert!(text.contains(r#""$schema": "./config.schema.json""#), "{text}");
+        std::fs::write(home.config_json(), r#"{"list": {}}"#).unwrap();
+        Config::load(&home).unwrap().save(&home).unwrap();
+        let text = std::fs::read_to_string(home.config_json()).unwrap();
+        assert!(!text.contains("$schema"), "never added: {text}");
+        std::fs::write(home.config_json(), r#"{"$id": "x"}"#).unwrap();
+        assert!(Config::load(&home).is_err());
+    }
 
     fn home() -> (tempfile::TempDir, Home) {
         let tmp = tempfile::tempdir().unwrap();

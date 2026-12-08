@@ -279,7 +279,12 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     assert!(!f.dir.join(".claude").exists());
     assert_eq!(
         setup::declined(&f.home).unwrap(),
-        ["claude/hooks", "claude/mcp", "claude/settings/leftArrowOpensAgents"]
+        [
+            "claude/hooks",
+            "claude/mcp",
+            "claude/skill",
+            "claude/settings/leftArrowOpensAgents"
+        ]
     );
     assert!(f.check().is_empty(), "declined, so not named: {:?}", f.check());
 
@@ -375,7 +380,7 @@ fn tab_sets_up_everything_and_leaves_a_summary() {
     assert_eq!(f.claude_calls().len(), 2);
     let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
     assert!(
-        all.contains("✓ ✻ claude  hook · mcp relay · leftArrowOpensAgents false"),
+        all.contains("✓ ✻ claude  hook · mcp relay · skill relay-config · leftArrowOpensAgents false"),
         "{all}"
     );
     assert!(

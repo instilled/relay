@@ -7,7 +7,8 @@
 //! `tab` completes the command's name, then its argument where there are
 //! only so many: a colour, or for `/rename` the name the row has now; for
 //! `/project`, a folder; for `/open`, a markdown file (alone, it opens
-//! the picker of the project's files).
+//! the picker of the project's files). `/config` takes what you ask for
+//! in words, mailed to the agent under the cursor.
 //!
 //! The table and the completion are pure; running a command is `impl App`.
 
@@ -36,6 +37,8 @@ pub enum Arg {
     Folder,
     /// A file, found as a folder is.
     File,
+    /// Words, not empty.
+    Text,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +51,7 @@ pub enum Verb {
     Rm,
     Project,
     Open,
+    Config,
     Agents,
     Shells,
     Hidden,
@@ -79,7 +83,7 @@ const fn cmd(name: &'static str, arg: Arg, verb: Verb) -> Cmd {
 }
 
 /// Every command, in the order `tab` offers them.
-pub const CMDS: [Cmd; 17] = [
+pub const CMDS: [Cmd; 18] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
@@ -93,6 +97,7 @@ pub const CMDS: [Cmd; 17] = [
     cmd("rm", Arg::Nothing, Verb::Rm),
     cmd("project", Arg::Folder, Verb::Project),
     cmd("open", Arg::File, Verb::Open),
+    cmd("config", Arg::Text, Verb::Config),
     cmd("agents", Arg::Nothing, Verb::Agents),
     cmd("shells", Arg::Nothing, Verb::Shells),
     cmd("hidden", Arg::Nothing, Verb::Hidden),
@@ -238,6 +243,23 @@ pub fn project_folder(arg: &str, base: &Path) -> Result<PathBuf, String> {
     Ok(crate::git::project(&real).unwrap_or(real))
 }
 
+/// How `/config` is used, in words.
+const CONFIG: &str =
+    "/config takes what to change — /config put plans in their own tab — for the agent under the cursor";
+
+/// Who `/config` goes to, where the cursor is on none.
+const CONFIG_WHO: &str = "/config asks an agent session · put the cursor on one";
+
+/// The mail `/config <request>` sends: what you asked, and how to go about
+/// it.
+pub fn config_mail(request: &str, config: &Path) -> String {
+    format!(
+        "Configure Relay: {}. Use the relay-config skill (Relay's config is {}); validate against config.schema.json, then tell me to restart rl.",
+        request.trim().trim_end_matches('.'),
+        config.display()
+    )
+}
+
 /// What `/colour` takes, in words.
 const COLOURS: &str = "a name — red, blue, green, yellow, purple, orange, pink, cyan — or #rrggbb, or none";
 
@@ -260,6 +282,7 @@ impl App {
                 return self.say(format!("/{} takes nothing, or {}", c.name, words.join(" or ")));
             }
             Arg::Colour if arg.is_empty() => return self.say(format!("/{} takes {COLOURS}", c.name)),
+            Arg::Text if arg.is_empty() => return self.say(CONFIG),
             Arg::Colour if arg != "none" && crate::colour::parse(arg).is_none() => {
                 return self.say(format!("not a colour: {arg} ({COLOURS})"));
             }
@@ -300,6 +323,7 @@ impl App {
             Verb::Project => self.add_project(folder.unwrap_or_default()),
             Verb::Open if arg.is_empty() => self.open_picker(),
             Verb::Open => self.open_reader(&arg),
+            Verb::Config => self.ask_config(&arg),
             Verb::Agents => self.toggle_agents(),
             Verb::Shells => self.toggle_shells(),
             Verb::Hidden => self.toggle_hidden(),
@@ -311,6 +335,28 @@ impl App {
             Verb::Help => self.help = true,
             Verb::Quit => self.quit = true,
         }
+    }
+
+    /// `/config <request>`: the request mailed to the agent session under
+    /// the cursor, from you, as the reader's notes go; not to a shell, a
+    /// project, or nothing.
+    fn ask_config(&mut self, request: &str) {
+        let row = match self.selected() {
+            Some(Line::Session(r)) if r.kind == rl_core::state::RunKind::Agent => r.clone(),
+            _ => return self.say(CONFIG_WHO),
+        };
+        let address = Names::new(&self.config.list.names).title(&row).to_string();
+        let to = crate::mcp::Recipient::of_row(&self.home, &self.rows, &row, &address);
+        let text = config_mail(request, &self.home.config_json());
+        let (home, harnesses) = (self.home.clone(), self.harnesses);
+        self.say(format!("asking {address} to configure relay…"));
+        self.work.spawn_blocking(move || {
+            let all: crate::mcp::Harnesses = Box::new(harnesses);
+            match crate::mcp::deliver(&home, &all, to, crate::mcp::FROM_LIST, "relay", &text) {
+                Ok(said) => super::app::Done::said(said),
+                Err(e) => super::app::Done::said(format!("/config not sent: {e}")),
+            }
+        });
     }
 
     /// `/default`: what a line naming no harness starts from now on, kept
