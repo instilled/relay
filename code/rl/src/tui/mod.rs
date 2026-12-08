@@ -588,17 +588,27 @@ async fn hand_over(
             let here = here.or_else(|| mark(home, &hand.key));
             let ran = match paused {
                 Some(p) => attach::native::resume(*p, title, watch).await,
-                None => attach::native::hold(argv, None, title, watch).await,
+                None => attach::native::hold(argv, None, &annotate_env(home, &hand.harness), title, watch).await,
             };
             native_handed(title, ran, here)
         }
         To::Here { argv, cwd } => {
             let ran = match paused {
                 Some(p) => attach::native::resume(*p, title, watch).await,
-                None => attach::native::hold(argv, Some(cwd), title, watch).await,
+                None => attach::native::hold(argv, Some(cwd), &annotate_env(home, &hand.harness), title, watch).await,
             };
             native_handed(title, ran, None)
         }
+    }
+}
+
+/// What a harness's terminal started here is run with for ctrl+g annotate
+/// (`annotate::annotate_env`), by its profile in `home`'s registry.
+fn annotate_env(home: &Home, harness: &str) -> Vec<(String, String)> {
+    let registry = rl_detect::Registry::load(home).unwrap_or_else(|_| rl_detect::Registry::builtin());
+    match (registry.profile(harness), std::env::current_exe()) {
+        (Some(p), Ok(rl)) => crate::annotate::annotate_env(home, p, &rl),
+        _ => Vec::new(),
     }
 }
 

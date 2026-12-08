@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use rl_core::Home;
 use rl_detect::Registry;
 use rl_detect::drift::{Noticed, notice};
-use rl_detect::registry::Profile;
+use rl_detect::registry::{Profile, Via};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -128,6 +128,37 @@ pub fn own_editor_cmd(env: &dyn Fn(&str) -> Option<String>, was: Option<&str>) -
         .unwrap_or_else(|| "vi".into())
 }
 
+/// The variables a harness terminal Relay starts or attaches is run with
+/// for ctrl+g annotate, where its profile has Relay's editor come by the
+/// environment (`Via::AttachEnv`) and `setup.annotate` is on: its editor
+/// variable set to `'<rl>' edit`, and `RL_EDITOR` to your own editor as
+/// found now (`$VISUAL`, else `$EDITOR`; Relay's own, empty or none: not
+/// set). Nothing for any other harness: Claude's settings carry its.
+pub fn annotate_env(home: &Home, profile: &Profile, rl: &Path) -> Vec<(String, String)> {
+    annotate_env_with(home, profile, rl, &|k| std::env::var(k).ok())
+}
+
+fn annotate_env_with(
+    home: &Home,
+    profile: &Profile,
+    rl: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    let Some(a) = profile.annotate.as_ref().filter(|a| a.via == Via::AttachEnv) else {
+        return Vec::new();
+    };
+    if !crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate) {
+        return Vec::new();
+    }
+    let mut out = vec![(a.editor.clone(), rl_detect::setup::editor_value(&rl.to_string_lossy()))];
+    let own = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(env)
+        .find(|e| !e.trim().is_empty() && !rl_detect::setup::is_relays_editor(e));
+    out.extend(own.map(|e| ("RL_EDITOR".to_string(), e)));
+    out
+}
+
 /// Your own editor on `file`, waited for (`was`: the one Claude's settings
 /// had before Relay's, `setup.editor_was`); `rl edit` exits as it does.
 fn own_editor(file: &Path, was: Option<&str>) -> Result<()> {
@@ -232,6 +263,71 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ran, Some(prompt), "your editor, on the prompt");
+    }
+
+    fn env_home(on: bool) -> (tempfile::TempDir, Home) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path().join(".relay"));
+        let mut c = crate::config::Config::load(&home).unwrap();
+        c.setup.annotate = on;
+        c.save(&home).unwrap();
+        (tmp, home)
+    }
+
+    fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn attach_env_for_codex_and_agy_when_on() {
+        let (_t, home) = env_home(true);
+        let reg = Registry::builtin();
+        let rl = Path::new("/opt/my tools/rl");
+        let none = env_of(&[]);
+        let got = |name: &str| annotate_env_with(&home, reg.profile(name).unwrap(), rl, &none);
+        assert_eq!(
+            got("codex"),
+            [("VISUAL".to_string(), "'/opt/my tools/rl' edit".to_string())]
+        );
+        assert_eq!(
+            got("antigravity"),
+            [("EDITOR".to_string(), "'/opt/my tools/rl' edit".to_string())]
+        );
+        assert!(got("claude").is_empty(), "its settings carry it");
+    }
+
+    #[test]
+    fn attach_env_empty_when_off() {
+        let (_t, home) = env_home(false);
+        let reg = Registry::builtin();
+        let some = env_of(&[("VISUAL", "hx")]);
+        for name in ["codex", "antigravity", "claude"] {
+            let p = reg.profile(name).unwrap();
+            assert!(
+                annotate_env_with(&home, p, Path::new("/x/rl"), &some).is_empty(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn rl_editor_carries_users_editor() {
+        let (_t, home) = env_home(true);
+        let reg = Registry::builtin();
+        let codex = reg.profile("codex").unwrap();
+        let rl = Path::new("/x/rl");
+        let run = |e: &dyn Fn(&str) -> Option<String>| annotate_env_with(&home, codex, rl, e);
+        let rl_editor = |v: Vec<(String, String)>| v.into_iter().find(|(k, _)| k == "RL_EDITOR").map(|(_, v)| v);
+        assert_eq!(
+            rl_editor(run(&env_of(&[("VISUAL", "hx"), ("EDITOR", "nano")]))).as_deref(),
+            Some("hx")
+        );
+        assert_eq!(rl_editor(run(&env_of(&[("EDITOR", "nano")]))).as_deref(), Some("nano"));
+        assert_eq!(rl_editor(run(&env_of(&[]))), None, "nothing found");
+        let own = env_of(&[("VISUAL", "'/y/rl' edit"), ("EDITOR", " ")]);
+        assert_eq!(rl_editor(run(&own)), None, "Relay's own, or empty, is left out");
+        let own_then = env_of(&[("VISUAL", "'/y/rl' edit"), ("EDITOR", "nano")]);
+        assert_eq!(rl_editor(run(&own_then)).as_deref(), Some("nano"));
     }
 
     #[test]

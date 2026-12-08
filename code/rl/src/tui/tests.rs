@@ -1335,6 +1335,7 @@ async fn a_carry_on_done_while_a_name_is_typed_does_not_take_the_terminal() {
             to: super::app::To::Argv {
                 argv: vec!["claude".into(), "attach".into(), "ab12cd34".into()],
             },
+            harness: "claude".into(),
             title: "fix the login".into(),
             key: NATIVE.into(),
         }),

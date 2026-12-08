@@ -124,15 +124,15 @@ impl Drop for Paused {
 }
 
 /// Starts `argv` on a pty of `size` (columns, rows), in `cwd` (else here),
-/// with the panel's environment.
-pub fn start(argv: &[String], cwd: Option<&Path>, size: (u16, u16)) -> Result<Spawned> {
+/// with the panel's environment and `env` over it.
+pub fn start(argv: &[String], cwd: Option<&Path>, env: &[(String, String)], size: (u16, u16)) -> Result<Spawned> {
     backend::spawn(&Spec {
         argv: argv.to_vec(),
         cwd: match cwd {
             Some(dir) => dir.to_path_buf(),
             None => std::env::current_dir().context("this directory")?,
         },
-        env: Vec::new(),
+        env: env.to_vec(),
         inherit_env: true,
         cols: size.0,
         rows: size.1,
@@ -147,8 +147,14 @@ pub fn start(argv: &[String], cwd: Option<&Path>, size: (u16, u16)) -> Result<Sp
 ///
 /// The terminal is raw before anything starts and until it is handed back,
 /// so a ^C or ^\ typed meanwhile is a key, never a signal to the panel.
-pub async fn hold(argv: &[String], cwd: Option<&Path>, name: &str, watch: Watch) -> Result<Back> {
-    run(Run::Start(argv, cwd), name, watch).await
+pub async fn hold(
+    argv: &[String],
+    cwd: Option<&Path>,
+    env: &[(String, String)],
+    name: &str,
+    watch: Watch,
+) -> Result<Back> {
+    run(Run::Start(argv, cwd, env), name, watch).await
 }
 
 /// A command `read` paused, given this terminal again: asked to draw its
@@ -159,7 +165,7 @@ pub async fn resume(paused: Paused, name: &str, watch: Watch) -> Result<Back> {
 }
 
 enum Run<'a> {
-    Start(&'a [String], Option<&'a Path>),
+    Start(&'a [String], Option<&'a Path>, &'a [(String, String)]),
     Again(Paused),
 }
 
@@ -173,12 +179,12 @@ async fn run(what: Run<'_>, name: &str, watch: Watch) -> Result<Back> {
     let status = title(&format!("relay · {name} · {} lets go", watch.detach.caret()));
     let size = crossterm::terminal::size().unwrap_or((80, 24));
     let (spawned, mut alt, nudge) = match what {
-        Run::Start(argv, cwd) => {
+        Run::Start(argv, cwd, env) => {
             let banner = format!("\x1b[2m[relay] {name} · {}\x1b[0m\r\n", watch.words());
             out.write_all(format!("{banner}{status}").as_bytes()).await?;
             out.flush().await?;
             let spawning = crate::trace::span("attach.spawn");
-            let spawned = start(argv, cwd, size)?;
+            let spawned = start(argv, cwd, env, size)?;
             drop(spawning);
             (spawned, AltScreen::default(), None)
         }
@@ -431,7 +437,7 @@ mod tests {
     use super::*;
 
     fn sh(script: &str) -> Spawned {
-        start(&["/bin/sh".into(), "-c".into(), script.into()], None, (80, 24)).unwrap()
+        start(&["/bin/sh".into(), "-c".into(), script.into()], None, &[], (80, 24)).unwrap()
     }
 
     /// Passes `sp` through with `sizes` given, then `keys` typed, each after a
@@ -614,6 +620,23 @@ mod tests {
 
     #[test]
     fn one_not_there_will_not_start() {
-        assert!(start(&["/nowhere/claude".into(), "attach".into()], None, (80, 24)).is_err());
+        assert!(start(&["/nowhere/claude".into(), "attach".into()], None, &[], (80, 24)).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_env_given_is_the_commands_own() {
+        let env = [("VISUAL".to_string(), "'/x/rl' edit".to_string())];
+        let mut sp = start(
+            &["/bin/sh".into(), "-c".into(), "printf '<%s>' \"$VISUAL\"".into()],
+            None,
+            &env,
+            (80, 24),
+        )
+        .unwrap();
+        let mut got = Vec::new();
+        while let Ok(Some(b)) = tokio::time::timeout(Duration::from_secs(5), sp.output.recv()).await {
+            got.extend(b);
+        }
+        assert!(String::from_utf8_lossy(&got).contains("<'/x/rl' edit>"), "{got:?}");
     }
 }

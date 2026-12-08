@@ -62,6 +62,9 @@ pub struct Renaming {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hand {
     pub to: To,
+    /// The harness it is, by name: its profile says what its terminal is
+    /// run with (`annotate::annotate_env`).
+    pub harness: String,
     /// What it is called on the list, for the words after.
     pub title: String,
     /// Its line, for the cursor after.

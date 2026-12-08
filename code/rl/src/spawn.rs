@@ -205,8 +205,8 @@ async fn launch(
     let log = dir.join("log");
     let log_file = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
     let bin = rl_core::locate_bin("rl-session", SESSION_BIN_ENV);
-    let mut child = tokio::process::Command::new(&bin)
-        .arg("--id")
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.arg("--id")
         .arg(&name)
         .arg("--socket")
         .arg(&socket)
@@ -227,7 +227,14 @@ async fn launch(
         .arg("--env")
         .arg(format!("{AGENT_ENV}={}", plan.harness))
         .arg("--env")
-        .arg(format!("{}={}", rl_core::HOME_ENV, home.path().display()))
+        .arg(format!("{}={}", rl_core::HOME_ENV, home.path().display()));
+    // ctrl+g annotate for a harness whose editor comes by the environment.
+    if let Ok(rl) = std::env::current_exe() {
+        for (k, v) in crate::annotate::annotate_env(home, plan.profile, &rl) {
+            cmd.arg("--env").arg(format!("{k}={v}"));
+        }
+    }
+    let mut child = cmd
         .arg("--")
         .args(&plan.argv)
         .stdin(Stdio::null())
