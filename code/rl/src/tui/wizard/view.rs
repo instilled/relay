@@ -128,6 +128,7 @@ fn foot(wz: &Wizard) -> Vec<&'static str> {
             "esc to go back",
             "q to quit",
         ],
+        Step::Annotate => vec!["space to toggle", "enter to go on", "esc to go back", "q to quit"],
         Step::Applying if wz.running() => vec!["setting up…"],
         Step::Applying => vec!["enter to go on"],
         Step::YourTurn => vec!["enter to go on", "esc to go back"],
@@ -241,6 +242,7 @@ fn body_lines(wz: &Wizard, width: usize) -> Body {
             hits = h;
             (lines, focus)
         }
+        Step::Annotate => annotate(wz, width),
         Step::Applying => (applying(wz, width), 0),
         Step::YourTurn => (your_turn(wz, width), 0),
         Step::Keys => (keys(wz, width), 0),
@@ -346,7 +348,7 @@ fn changes(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize, Vec<(usize,
                 out.push(Line::from(head));
                 continue;
             }
-            Ok(c) if c.is_empty() => {
+            Ok(_) if h.changes().is_empty() => {
                 head.push(Span::styled("✓ set up", ok()));
                 out.push(Line::from(head));
                 continue;
@@ -408,6 +410,126 @@ fn changes(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize, Vec<(usize,
     (out, focus, hits)
 }
 
+/// The annotate step's words, a paragraph a line (`- ` a bullet), as the
+/// spec has them: `**bold**`, `` `code` ``; `<what Relay found>` is your
+/// own editor (`Wizard::own_editor`).
+pub const ANNOTATE: &[&str] = &[
+    "**ctrl+g annotates the agent's last reply.** In a Claude or Codex session, ctrl+g opens what it last said in Relay's reader: mark a passage, `c` to comment, `s` to put your notes in the prompt (not sent).",
+    "",
+    "**What it changes**",
+    "- Claude: sets `env.VISUAL` to `rl edit` in `~/.claude/settings.json`. Every Claude session, and the commands Claude runs, sees that `VISUAL`. Any file that isn't a Claude or Codex prompt opens in your own editor (`<what Relay found>`).",
+    "- Codex and agy: Relay sets their editor variable (`VISUAL`, `EDITOR`) for the sessions it starts or attaches. Nothing is written.",
+    "- Each session's last reply (agy: where its transcript is) is kept by Relay's hooks under `~/.relay/replies/`, until the session ends.",
+    "",
+    "**To undo:** run `rl setup` and untick this step, or `rl setup --remove`. Either one takes `env.VISUAL` back out of `~/.claude/settings.json`, or puts back the one you had.",
+];
+
+/// What stands in the words for your own editor.
+const FOUND: &str = "<what Relay found>";
+
+/// `text`'s words, each in the pieces its markup styles: `**` bold, `` ` ``
+/// code; the marks themselves dropped.
+fn styled_words(text: &str) -> Vec<Vec<Span<'static>>> {
+    let (mut bold, mut code) = (false, false);
+    let mut words: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut word: Vec<Span<'static>> = Vec::new();
+    let mut piece = String::new();
+    let style = |bold: bool, code: bool| match (bold, code) {
+        (_, true) => theme::accent(),
+        (true, false) => theme::name().add_modifier(Modifier::BOLD),
+        _ => Style::default(),
+    };
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let toggle = match c {
+            '*' if chars.peek() == Some(&'*') => {
+                chars.next();
+                Some(true)
+            }
+            '`' => Some(false),
+            _ => None,
+        };
+        if let Some(is_bold) = toggle {
+            if !piece.is_empty() {
+                word.push(Span::styled(std::mem::take(&mut piece), style(bold, code)));
+            }
+            if is_bold {
+                bold = !bold;
+            } else {
+                code = !code;
+            }
+        } else if c == ' ' {
+            if !piece.is_empty() {
+                word.push(Span::styled(std::mem::take(&mut piece), style(bold, code)));
+            }
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            piece.push(c);
+        }
+    }
+    if !piece.is_empty() {
+        word.push(Span::styled(piece, style(bold, code)));
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// A paragraph's styled words in lines at most `width` wide, the first
+/// after `lead` and the rest after as many spaces.
+fn wrap_styled(text: &str, lead: &str, width: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let mut line: Vec<Span<'static>> = vec![Span::raw(lead.to_string())];
+    let mut used = w(lead);
+    let mut empty = true;
+    for word in styled_words(text) {
+        let ww = spans_w(&word);
+        if !empty && used + 1 + ww > width {
+            out.push(Line::from(std::mem::take(&mut line)));
+            line.push(Span::raw(" ".repeat(w(lead))));
+            used = w(lead);
+            empty = true;
+        }
+        if !empty {
+            line.push(Span::raw(" "));
+            used += 1;
+        }
+        line.extend(word);
+        used += ww;
+        empty = false;
+    }
+    out.push(Line::from(line));
+    out
+}
+
+/// Step 3: what ctrl+g annotate is, what it changes and how to undo it, in
+/// the spec's words; then yes or no. The line that has the focus: the
+/// answer's.
+fn annotate(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize) {
+    let mut out = Vec::new();
+    for para in ANNOTATE {
+        let para = para.replace(FOUND, &wz.own_editor);
+        match para.strip_prefix("- ") {
+            _ if para.is_empty() => out.push(Line::raw("")),
+            Some(item) => out.extend(wrap_styled(item, "- ", width)),
+            None => out.extend(wrap_styled(&para, "", width)),
+        }
+    }
+    // Right under the words, without a line between: at 100 columns all of
+    // it fits the wizard's 24 rows.
+    let style = if wz.annotate { ok() } else { theme::dim() };
+    out.push(Line::from(vec![
+        Span::styled("▸ ", ok()),
+        tick(Some(wz.annotate)),
+        Span::styled("Annotate with ctrl+g", style.add_modifier(Modifier::BOLD)),
+    ]));
+    let focus = out.len() - 1;
+    (out, focus)
+}
+
 /// One job's line: how it stands, the harness, the change, its file; a
 /// failure's words under it.
 fn job_lines(wz: &Wizard, j: &Job, name_w: usize, label_w: usize, width: usize) -> Vec<Line<'static>> {
@@ -442,7 +564,7 @@ fn job_lines(wz: &Wizard, j: &Job, name_w: usize, label_w: usize, width: usize) 
     out
 }
 
-/// Step 3: a line per change, as it goes.
+/// Step 4: a line per change, as it goes.
 fn applying(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let name_w = wz.jobs.iter().map(|j| w(&wz.harns[j.harn].name)).max().unwrap_or(0) + 2;
     let label_w = wz.jobs.iter().map(|j| w(&wz.change(j).label)).max().unwrap_or(0);
@@ -464,7 +586,7 @@ fn applying(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     out
 }
 
-/// Step 4: what only you can do, as a checklist.
+/// Step 5: what only you can do, as a checklist.
 fn your_turn(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let mut out = vec![
         Line::styled("Relay can't do this part for you:", theme::dim()),
@@ -528,7 +650,7 @@ pub fn key_grid(width: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Step 5: the keys you will use, and a go at one.
+/// Step 6: the keys you will use, and a go at one.
 fn keys(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     if wz.already {
@@ -566,7 +688,7 @@ fn pair(wz: &Wizard) -> (Span<'static>, Span<'static>) {
     )
 }
 
-/// Step 6: two agents messaging, what to ask, and the guide.
+/// Step 7: two agents messaging, what to ask, and the guide.
 fn now(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, (usize, usize)) {
     let (a, b) = pair(wz);
     let mut out = vec![

@@ -109,11 +109,22 @@ pub struct SetupPrefs {
     /// `claude/settings/leftArrowOpensAgents`): never made, and never
     /// named as needed, until you tick them again.
     pub declined: Vec<String>,
+    /// ctrl+g annotates the agent's last reply (`rl edit`): Relay's editor
+    /// in Claude's user settings and in those of the sessions it holds, and
+    /// in the environment of the Codex and agy sessions it starts or
+    /// attaches. Off until `rl setup` turns it on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub annotate: bool,
+    /// The editor Claude's settings named before Relay's (`env.VISUAL`):
+    /// what `rl edit` opens a file that is not a prompt in, and what `rl
+    /// setup --remove` puts back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_was: Option<String>,
 }
 
 impl SetupPrefs {
     fn is_empty(&self) -> bool {
-        self.declined.is_empty()
+        self.declined.is_empty() && !self.annotate && self.editor_was.is_none()
     }
 }
 
@@ -372,6 +383,8 @@ pub(crate) fn full_file() -> serde_json::Value {
         badges: default_badges(),
         setup: SetupPrefs {
             declined: vec!["claude/hooks".into()],
+            annotate: true,
+            editor_was: Some("hx".into()),
         },
         list,
         keys: KeysFile {
@@ -664,5 +677,35 @@ mod tests {
         std::fs::write(home.config_json(), r#"{"list": {"show_hidden": true}}"#).unwrap();
         let c = Config::load(&home).unwrap();
         assert!(c.list.show_hidden && c.list.show_agents, "the rest default");
+    }
+
+    #[test]
+    fn config_rejects_unknown_setup_key_still() {
+        let (_t, home) = home();
+        std::fs::create_dir_all(home.path()).unwrap();
+        std::fs::write(
+            home.config_json(),
+            r#"{"setup": {"declined": [], "annotate": true, "editor_was": "hx"}}"#,
+        )
+        .unwrap();
+        let c = Config::load(&home).unwrap();
+        assert!(c.setup.annotate);
+        assert_eq!(c.setup.editor_was.as_deref(), Some("hx"));
+        c.save(&home).unwrap();
+        assert_eq!(Config::load(&home).unwrap(), c, "round trip");
+        // Off, and nothing was: neither written.
+        let mut off = c.clone();
+        off.setup.annotate = false;
+        off.setup.editor_was = None;
+        off.save(&home).unwrap();
+        assert!(!std::fs::read_to_string(home.config_json()).unwrap().contains("setup"));
+        assert!(!Config::load(&home).unwrap().setup.annotate, "off by default");
+        for text in [
+            r#"{"setup": {"annotate": true, "bogus": 1}}"#,
+            r#"{"setup": {"annotate": "yes"}}"#,
+        ] {
+            std::fs::write(home.config_json(), text).unwrap();
+            assert!(Config::load(&home).is_err(), "{text}");
+        }
     }
 }

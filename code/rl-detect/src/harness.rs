@@ -111,18 +111,26 @@ pub enum Started {
 /// What a session of `profile` that Relay holds runs, from `argv` (its
 /// binary and arguments, `Started::Held`'s after the binary): with the hooks
 /// its profile's `hooks` says it reports through (`claude --settings
-/// <file>`), the file written under `home` for `rl` (asked only then). The
-/// held side of every harness's start: profile data, the same for all.
+/// <file>`), the file written under `home` for `rl` (asked only then); with
+/// `annotate` (`setup.annotate`), Relay's editor in it too, where its
+/// profile's ctrl+g goes through its user settings. The held side of every
+/// harness's start: profile data, the same for all.
 pub fn held_argv(
     profile: &Profile,
     home: &Home,
     mut argv: Vec<String>,
     rl: &dyn Fn() -> Result<PathBuf>,
+    annotate: bool,
 ) -> Result<Vec<String>> {
     if let Some(hooks) = &profile.hooks
         && hooks.dialect == crate::claude::DIALECT
     {
-        let file = crate::claude::write_settings(home, &rl()?)?;
+        let editor = profile
+            .annotate
+            .as_ref()
+            .filter(|a| annotate && a.via == crate::registry::Via::UserSettings)
+            .map(|a| a.editor.as_str());
+        let file = crate::claude::write_settings(home, &rl()?, editor)?;
         let extra = hooks
             .args
             .iter()
@@ -788,7 +796,7 @@ pub(crate) mod held {
     pub fn setup(p: &Profile, env: &dyn Fn(&str) -> Option<OsString>, how: How) -> Result<Vec<crate::setup::Part>> {
         let mcp = mcp_place(p, env, how)?;
         let hooks = p.sessions.as_ref().and_then(|s| s.hooks.as_ref());
-        crate::setup::parts(&p.name, hooks, mcp, p.settings.as_ref(), env)
+        crate::setup::parts(&p.name, hooks, mcp, p.settings.as_ref(), p.annotate.as_ref(), env)
     }
 
     /// Written into its profile's `mcp` file, or through its CLI's `mcp.cli`
@@ -1149,6 +1157,49 @@ mod tests {
             assert_eq!(of(p, None).annotate(), p.annotate.as_ref(), "{name}");
         }
         assert!(of(r.profile("claude").unwrap(), None).annotate().is_some());
+    }
+
+    #[test]
+    fn a_user_settings_annotate_is_a_setup_part_in_its_settings_file() {
+        let r = crate::registry::Registry::builtin();
+        let env = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
+        let claude = of(r.profile("claude").unwrap(), None).setup(&env).unwrap();
+        let editor = claude.last().unwrap();
+        assert_eq!(editor.what(), crate::setup::What::Editor, "last, after its settings");
+        assert_eq!(editor.file(), Path::new("/h/.claude/settings.json"));
+        let cfg = |k: &str| match k {
+            "HOME" => Some(OsString::from("/h")),
+            "CLAUDE_CONFIG_DIR" => Some(OsString::from("/c")),
+            _ => None,
+        };
+        let claude = of(r.profile("claude").unwrap(), None).setup(&cfg).unwrap();
+        assert_eq!(claude.last().unwrap().file(), Path::new("/c/settings.json"));
+        // Codex and agy are given theirs as Relay attaches: nothing to write.
+        for name in ["codex", "antigravity"] {
+            let parts = of(r.profile(name).unwrap(), None).setup(&env).unwrap();
+            assert!(parts.iter().all(|p| p.what() != crate::setup::What::Editor), "{name}");
+        }
+    }
+
+    #[test]
+    fn held_claude_settings_have_visual_when_on() {
+        let r = crate::registry::Registry::builtin();
+        let claude = r.profile("claude").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path());
+        let rl = || Ok(PathBuf::from("/opt/my tools/rl"));
+        let settings = |argv: &[String]| -> serde_json::Value {
+            let at = argv.iter().position(|a| a == "--settings").unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&argv[at + 1]).unwrap()).unwrap()
+        };
+        let argv = held_argv(claude, &home, vec!["claude".into()], &rl, true).unwrap();
+        assert_eq!(
+            settings(&argv)["env"],
+            serde_json::json!({"VISUAL": "'/opt/my tools/rl' edit"})
+        );
+        assert!(settings(&argv)["hooks"]["Stop"].is_array(), "its hooks beside it");
+        let argv = held_argv(claude, &home, vec!["claude".into()], &rl, false).unwrap();
+        assert!(settings(&argv).get("env").is_none(), "off: no VISUAL");
     }
 
     #[test]

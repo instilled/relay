@@ -24,23 +24,42 @@ pub const CHECK: &str = "annotate.reply";
 pub async fn edit(home: &Home, file: &Path) -> Result<()> {
     let reg = Registry::load(home).unwrap_or_else(|_| Registry::builtin());
     let table = processes();
+    let was = crate::config::Config::load(home).ok().and_then(|c| c.setup.editor_was);
+    let own = |f: &Path| own_editor(f, was.as_deref());
     let found = agent_for(&reg, &table, std::process::id(), file);
     let Some((profile, pid)) = found else {
-        return own_editor(file);
+        return own(file);
     };
     let Some(a) = profile.annotate.as_ref() else {
-        return own_editor(file);
+        return own(file);
     };
     match replies::reply(home, &profile.name, pid, a) {
-        Ok(text) => {
-            let copy = reply_copy(home, &profile.name, &text)?;
-            crate::tui::edit(home, &copy, file, &profile.name).await
-        }
+        Ok(text) => read_or_own(home, &profile.name, &text, file, own).await,
         Err(Unread::Drift(why)) => {
             notice(Noticed::new(&profile.name, None, CHECK, why));
-            own_editor(file)
+            own(file)
         }
-        Err(Unread::None) => own_editor(file),
+        Err(Unread::None) => own(file),
+    }
+}
+
+/// The reader on `harness`'s last reply, `text`, its notes going into
+/// `file`; where it cannot be opened (the reply's copy, the store, the
+/// reader), your own editor (`own`) on `file`, as if there were no reply.
+async fn read_or_own(
+    home: &Home,
+    harness: &str,
+    text: &str,
+    file: &Path,
+    own: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let opened = reply_copy(home, harness, text).and_then(|copy| crate::tui::editing(home, &copy, file, harness));
+    match opened {
+        Ok(app) => crate::tui::edit(app).await,
+        Err(e) => {
+            tracing::debug!("the reply could not be opened, so your editor: {e:#}");
+            own(file)
+        }
     }
 }
 
@@ -97,31 +116,22 @@ pub(crate) fn reply_copy(home: &Home, agent: &str, text: &str) -> Result<PathBuf
     Ok(path)
 }
 
-/// Whether an editor's command is Relay's own (`'/…/rl' edit`), which must
-/// not run itself.
-fn is_relays(cmd: &str) -> bool {
-    let words: Vec<&str> = cmd.split_whitespace().collect();
-    cmd.contains(" edit")
-        && words.windows(2).any(|w| {
-            let prog = w[0].trim_matches(['\'', '"']);
-            w[1].trim_matches(['\'', '"']) == "edit" && prog.rsplit('/').next() == Some("rl")
-        })
-}
-
 /// Your own editor: `RL_EDITOR`, then the editor the harness had before
 /// Relay's (`was`), then `VISUAL`, then `EDITOR`, then `vi`; an empty one,
-/// or Relay's own, passed over.
+/// or Relay's own (`setup::is_relays_editor`, which must not run itself),
+/// passed over.
 pub fn own_editor_cmd(env: &dyn Fn(&str) -> Option<String>, was: Option<&str>) -> String {
     [env("RL_EDITOR"), was.map(str::to_string), env("VISUAL"), env("EDITOR")]
         .into_iter()
         .flatten()
-        .find(|e| !e.trim().is_empty() && !is_relays(e))
+        .find(|e| !e.trim().is_empty() && !rl_detect::setup::is_relays_editor(e))
         .unwrap_or_else(|| "vi".into())
 }
 
-/// Your own editor on `file`, waited for; `rl edit` exits as it does.
-fn own_editor(file: &Path) -> Result<()> {
-    let editor = own_editor_cmd(&|k| std::env::var(k).ok(), None);
+/// Your own editor on `file`, waited for (`was`: the one Claude's settings
+/// had before Relay's, `setup.editor_was`); `rl edit` exits as it does.
+fn own_editor(file: &Path, was: Option<&str>) -> Result<()> {
+    let editor = own_editor_cmd(&|k| std::env::var(k).ok(), was);
     let status = std::process::Command::new("/bin/sh")
         .arg("-c")
         .arg(format!("{editor} \"$@\""))
@@ -136,7 +146,8 @@ fn own_editor(file: &Path) -> Result<()> {
 }
 
 /// The notes as you would type them in a prompt: each quote, then what you
-/// said of it; what the prompt already held, after them.
+/// said of it; what the prompt already held, after them, its indent kept
+/// (only blank lines before it, and the space after it, dropped).
 pub fn prompt_text(had: &str, notes: &[Note]) -> String {
     let mut out = String::new();
     for n in notes {
@@ -149,7 +160,12 @@ pub fn prompt_text(had: &str, notes: &[Note]) -> String {
         out.push_str(n.text.trim());
         out.push_str("\n\n");
     }
-    let had = had.trim();
+    let blank: usize = had
+        .split_inclusive('\n')
+        .take_while(|l| l.trim().is_empty())
+        .map(str::len)
+        .sum();
+    let had = had[blank..].trim_end();
     if !had.is_empty() {
         out.push_str(had);
         out.push('\n');
@@ -188,6 +204,34 @@ mod tests {
              > only Claude rows\n\nand codex\n\ntyped"
         );
         assert_eq!(prompt_text("  ", &notes[1..]), "> only Claude rows\n\nand codex");
+    }
+
+    #[test]
+    fn prompt_text_keeps_the_drafts_indent() {
+        let notes = [note("only Claude rows", "and codex")];
+        assert_eq!(
+            prompt_text("\n  \n    let x = 1;\n  done  \n\n", &notes),
+            "> only Claude rows\n\nand codex\n\n    let x = 1;\n  done"
+        );
+        assert_eq!(prompt_text("\r\n  indented\r\n", &[]), "  indented");
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_cannot_be_opened_goes_to_your_editor() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A Relay home that is a file: the reply's copy cannot be made.
+        let at = tmp.path().join("relay");
+        std::fs::write(&at, "not a folder").unwrap();
+        let home = Home::at(&at);
+        let prompt = tmp.path().join("claude-prompt-1.md");
+        let mut ran = None;
+        read_or_own(&home, "claude", "the reply", &prompt, |f| {
+            ran = Some(f.to_path_buf());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(ran, Some(prompt), "your editor, on the prompt");
     }
 
     #[test]

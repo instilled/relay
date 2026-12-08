@@ -169,13 +169,29 @@ const LIST: &[Key] = &[
     ),
 ];
 
-const SETUP: &[Key] = &[key(
-    "declined",
-    Ty::Strs,
-    "[]",
-    "Setup changes you unticked, never made until removed from here: `<harness>/hooks`, `<harness>/mcp`,`<harness>/settings/<key>`.",
-    r#"["claude/settings/leftArrowOpensAgents"]"#,
-)];
+const SETUP: &[Key] = &[
+    key(
+        "declined",
+        Ty::Strs,
+        "[]",
+        "Setup changes you unticked, never made until removed from here: `<harness>/hooks`, `<harness>/mcp`,`<harness>/settings/<key>`, `<harness>/annotate`.",
+        r#"["claude/settings/leftArrowOpensAgents"]"#,
+    ),
+    key(
+        "annotate",
+        Ty::Bool,
+        "false",
+        "ctrl+g in a Claude, Codex or agy session opens its last reply in Relay's reader (`rl edit`). Set by `rl setup`'s \"Annotate with ctrl+g\" step; `rl setup --remove` turns it off.",
+        "true",
+    ),
+    key(
+        "editor_was",
+        Ty::Str,
+        "null",
+        "The `env.VISUAL` Claude's settings had before Relay's: the editor for files that are not a prompt, put back by `rl setup --remove`. Kept by `rl setup`.",
+        r#""hx""#,
+    ),
+];
 
 const KEYS: &[Key] = &[
     key(

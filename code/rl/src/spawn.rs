@@ -119,9 +119,10 @@ pub async fn start(home: &Home, start: Start) -> Result<Meta> {
     let mut plan = plan(&registry, &start)?;
 
     // A harness that reports through hooks of its own when held (Claude)
-    // is passed them.
+    // is passed them, and Relay's editor for ctrl+g where that is on.
     let rl = || std::env::current_exe().context("locating this executable for hooks");
-    plan.argv = rl_detect::harness::held_argv(plan.profile, home, std::mem::take(&mut plan.argv), &rl)?;
+    let annotate = crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate);
+    plan.argv = rl_detect::harness::held_argv(plan.profile, home, std::mem::take(&mut plan.argv), &rl, annotate)?;
 
     home.ensure_store()?;
     let folder = cwd

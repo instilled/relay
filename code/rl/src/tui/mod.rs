@@ -95,21 +95,27 @@ pub async fn run(home: &Home) -> Result<()> {
     result
 }
 
-/// `rl edit`: the reader alone, on `harness`'s last reply (`reply`), its
-/// `s` writing the notes into `into` (the harness's prompt file) and done.
-/// `q` leaves `into` as it was. The agent's folder is this one's: the
-/// harness starts its editor where it works.
-pub async fn edit(home: &Home, reply: &std::path::Path, into: &std::path::Path, harness: &str) -> Result<()> {
+/// `rl edit`'s reader, made ready off screen: on `harness`'s last reply
+/// (`reply`), its `s` writing the notes into `into` (the harness's prompt
+/// file) and done. The agent's folder is this one's: the harness starts its
+/// editor where it works. An error, and nothing was shown.
+pub fn editing(home: &Home, reply: &std::path::Path, into: &std::path::Path, harness: &str) -> Result<App> {
     home.ensure_store()?;
     let cwd = std::env::current_dir().unwrap_or_default();
-    let mut app = App::editing(home.clone(), reply, into, harness, &cwd)?;
+    App::editing(home.clone(), reply, into, harness, &cwd)
+}
+
+/// `rl edit`: the reader alone (`editing`) on this terminal until it is
+/// done. `q` leaves `into` as it was.
+pub async fn edit(mut app: App) -> Result<()> {
     guard_panics();
     let (mut terminal, settling) = take_screen();
     let mut title = String::new();
-    app.frame(&mut terminal, &mut title)?;
-    settling.done();
-    let mut input = EventStream::new();
+    // Inside, so a first frame that fails gives the screen back too.
     let result: Result<()> = async {
+        app.frame(&mut terminal, &mut title)?;
+        settling.done();
+        let mut input = EventStream::new();
         while !app.quit && app.reader.is_some() {
             app.frame(&mut terminal, &mut title)?;
             tokio::select! {
