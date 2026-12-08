@@ -54,6 +54,7 @@ use crate::store::wrote;
 use jiff::Timestamp;
 use rl_core::Home;
 use rl_detect::Registry;
+use rl_detect::registry::Profile;
 use rl_detect::sessions::{MailHooks, Status, Told, UserHooks};
 use rl_detect::user_hooks;
 use serde_json::Value;
@@ -224,7 +225,7 @@ async fn hook_event(home: &Home, words: &Words) {
             });
         let pid =
             if known.as_ref().is_none_or(|k| k.pid.is_none()) && (hooks.asks_pid(&words.event) || annotate.is_some()) {
-                agent_pid(&words.agent).await
+                agent_pid(&registry, &words.agent).await
             } else {
                 None
             };
@@ -526,9 +527,10 @@ fn asking() -> bool {
 }
 
 /// The agent's process: the nearest of this one's ancestors whose command
-/// line names it (`agent_among`), as `ps` lists them. None where it is not
+/// line names it (`profile_among`: by its profile's bins or its name, so
+/// Antigravity's is its `agy`), as `ps` lists them. None where it is not
 /// found, or `ps` is not quick.
-async fn agent_pid(agent: &str) -> Option<u32> {
+async fn agent_pid(registry: &Registry, agent: &str) -> Option<u32> {
     let out = tokio::process::Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,args="])
         .stdin(std::process::Stdio::null())
@@ -538,7 +540,10 @@ async fn agent_pid(agent: &str) -> Option<u32> {
         .await
         .ok()?;
     let table = processes(&String::from_utf8_lossy(&out.stdout));
-    agent_among(&table, std::process::id(), agent)
+    match registry.profile(agent) {
+        Some(p) => profile_among(&table, std::process::id(), p),
+        None => agent_among(&table, std::process::id(), agent),
+    }
 }
 
 /// `ps -o pid=,ppid=,args=` as pid → (parent, command line).
@@ -567,10 +572,28 @@ pub fn processes(text: &str) -> HashMap<u32, (u32, String)> {
 /// `-` or `.` (`gemini-cli`, `codex.js`). A shell is never the agent, though
 /// its command names `rl hook <agent>`.
 pub fn agent_among(table: &HashMap<u32, (u32, String)>, me: u32, agent: &str) -> Option<u32> {
+    ancestor(table, me, |args| names(args, agent))
+}
+
+/// The nearest ancestor of `me` whose command line names profile `p`
+/// (`names_profile`).
+pub(crate) fn profile_among(table: &HashMap<u32, (u32, String)>, me: u32, p: &Profile) -> Option<u32> {
+    ancestor(table, me, |args| names_profile(args, p))
+}
+
+/// Whether the command line `args` names profile `p`: one of its bins, or
+/// its name (`names`).
+pub(crate) fn names_profile(args: &str, p: &Profile) -> bool {
+    p.bins.iter().chain(std::iter::once(&p.name)).any(|b| names(args, b))
+}
+
+/// The nearest ancestor of `me`, past `me` itself, whose command line
+/// `named` holds for.
+pub(crate) fn ancestor(table: &HashMap<u32, (u32, String)>, me: u32, named: impl Fn(&str) -> bool) -> Option<u32> {
     let mut at = table.get(&me)?.0;
     for _ in 0..64 {
         let (parent, args) = table.get(&at)?;
-        if names(args, agent) {
+        if named(args) {
             return Some(at);
         }
         if *parent == at || *parent == 0 {
@@ -583,8 +606,7 @@ pub fn agent_among(table: &HashMap<u32, (u32, String)>, me: u32, agent: &str) ->
 
 const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "fish", "ksh"];
 
-/// Whether the command line `args` names `agent` (`agent_among`'s rule).
-pub(crate) fn names(args: &str, agent: &str) -> bool {
+fn names(args: &str, agent: &str) -> bool {
     let mut words = args.split_whitespace();
     let Some(program) = words.next() else { return false };
     let base = |w: &str| w.rsplit('/').next().unwrap_or(w).trim_start_matches('-').to_string();
@@ -859,5 +881,28 @@ mod tests {
         // A loop in a garbled table ends.
         let looped = processes("5 6 a\n6 5 b\n");
         assert_eq!(agent_among(&looped, 5, "codex"), None);
+    }
+
+    #[test]
+    fn agys_process_is_found_by_its_binary_for_profile_antigravity() {
+        let table = processes(
+            "    1     0 /sbin/launchd\n\
+               500     1 /bin/zsh -l\n\
+               600   500 /Users/me/.local/bin/agy\n\
+               700   600 /bin/sh -c '/x/rl' hook antigravity Stop\n\
+               701   700 /x/rl hook antigravity Stop\n",
+        );
+        let reg = Registry::builtin();
+        let p = reg.profile("antigravity").unwrap();
+        assert_eq!(
+            agent_among(&table, 701, "antigravity"),
+            None,
+            "its name is not its process"
+        );
+        assert_eq!(profile_among(&table, 701, p), Some(600));
+        // By name still, where a process is named for the profile.
+        let claude = reg.profile("claude").unwrap();
+        let t = processes("1 0 launchd\n5 1 /usr/local/bin/claude\n6 5 /x/rl hook claude Stop\n");
+        assert_eq!(profile_among(&t, 6, claude), Some(5));
     }
 }

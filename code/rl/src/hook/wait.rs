@@ -67,7 +67,7 @@ pub async fn wait(home: &Home, words: &Words) -> i32 {
     if keys.is_empty() {
         return 0;
     }
-    let agent = agent_pid(&words.agent).await;
+    let agent = agent_pid(&registry, &words.agent).await;
     let until = Instant::now() + lasts.saturating_sub(MARGIN);
     let said = watch(home, &keys, std::process::id(), agent, until, GRACE).await;
     match said {

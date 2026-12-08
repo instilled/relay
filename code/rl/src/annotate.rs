@@ -59,7 +59,7 @@ fn processes() -> HashMap<u32, (u32, String)> {
 
 /// The agent whose prompt `file` is, and its pid: walking up from `me`,
 /// nearest first, the first process that names a profile with `annotate`
-/// (by one of its bins or its name, as `hook::agent_among` names one) whose
+/// (`hook::names_profile`: by one of its bins or its name, as the hook finds it) whose
 /// prompt `file` is. Nested agents (claude under codex) each find their own.
 pub(crate) fn agent_for<'a>(
     reg: &'a Registry,
@@ -74,24 +74,9 @@ pub(crate) fn agent_for<'a>(
     if annotating.is_empty() {
         return None;
     }
-    let mut at = table.get(&me)?.0;
-    for _ in 0..64 {
-        let (parent, args) = table.get(&at)?;
-        let named = |p: &Profile| {
-            p.bins
-                .iter()
-                .chain(std::iter::once(&p.name))
-                .any(|b| crate::hook::names(args, b))
-        };
-        if let Some(p) = annotating.iter().find(|p| named(p)) {
-            return Some((p, at));
-        }
-        if *parent == at || *parent == 0 {
-            return None;
-        }
-        at = *parent;
-    }
-    None
+    let named = |args: &str| annotating.iter().find(|p| crate::hook::names_profile(args, p));
+    let pid = crate::hook::ancestor(table, me, |args| named(args).is_some())?;
+    Some((named(&table.get(&pid)?.1)?, pid))
 }
 
 /// The reply kept as a file to read: `replies/read/<agent>-<sha256[..12]>.md`.
