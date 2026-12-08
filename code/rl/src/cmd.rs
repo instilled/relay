@@ -131,6 +131,29 @@ impl rl_detect::harness::Holder for Store {
         let from = lines.len().saturating_sub(rows);
         Ok(lines[from..].to_vec())
     }
+
+    fn type_in(&self, dir: &Path, name: &str, text: &str, submit: &str) -> Result<()> {
+        let meta = sessions::read_meta(dir).with_context(|| format!("{name} is not one of Relay's sessions"))?;
+        let (text, submit) = (text.to_string(), submit.to_string());
+        block(async move { tokio::time::timeout(SCREEN_WAIT, type_in(&meta.socket, &text, &submit)).await? })
+            .with_context(|| format!("{name} is not answering"))
+    }
+}
+
+/// How long after the text its submit is typed: apart, so a terminal app
+/// does not take the two for one paste and the submit for a new line.
+const SUBMIT_AFTER: Duration = Duration::from_millis(150);
+
+/// Types `text`, then `submit`, into the holder at `socket`, as an attach
+/// sends keys: attached with nothing replayed, the two sent, and the
+/// connection let go (never `Close`, which would end the session). Nothing
+/// is read back but the holder's hello.
+async fn type_in(socket: &Path, text: &str, submit: &str) -> Result<()> {
+    let (_, mut session) = Session::attach(socket, false).await?;
+    session.input(text.as_bytes().to_vec()).await?;
+    tokio::time::sleep(SUBMIT_AFTER).await;
+    session.input(submit.as_bytes().to_vec()).await?;
+    Ok(())
 }
 
 /// How long a held session's holder has to hand over its screen.
@@ -369,6 +392,8 @@ pub async fn attach(home: &Home, name: &str) -> Result<()> {
             .unwrap_or(crate::keys::CtrlKey::DETACH),
         read: None,
     };
+    // You, attached: mail for it meanwhile is not typed into it.
+    let _here = crate::store::attached::mark(home, &held.meta.harness, &held.meta.name);
     let ended = crate::attach::held::attach(home, &held.meta, keys).await?;
     match ended.code() {
         0 => Ok(()),

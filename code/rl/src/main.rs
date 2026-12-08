@@ -95,7 +95,10 @@ async fn main() {
     // agent that called it, nor prints.
     if let Some(words) = hook::args() {
         if let (Some(words), Ok(home)) = (hook::words(&words), Home::resolve()) {
-            hook::hook(&home, &words).await;
+            let code = hook::hook(&home, &words).await;
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
         return;
     }

@@ -586,7 +586,10 @@ mod tests {
         let ag = r.profile("antigravity").unwrap();
         assert_eq!(ag.kind, RunKind::Agent);
         assert_eq!(ag.bins, ["agy"]);
-        assert!(ag.hooks.is_none() && ag.sessions.is_none());
+        assert!(ag.hooks.is_none());
+        let s = ag.sessions.as_ref().unwrap();
+        assert!(s.list.is_none() && s.ping.is_empty(), "only its hooks tell of its own");
+        assert_eq!(s.nudge.as_deref(), Some("\r"));
         assert_eq!(ag.prompt_args("fix it"), ["-i", "fix it"]);
         assert_eq!(
             ag.prompt_args("fix it\nthen test"),

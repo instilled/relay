@@ -98,6 +98,7 @@ async fn run(meta: &Meta, typed: &[&[u8]], sizes: &[(u16, u16)], size: Option<(u
         interactive: false,
         size,
         keys: watch(),
+        typed: None,
     };
     let ended = tokio::time::timeout(
         Duration::from_secs(15),
@@ -221,6 +222,7 @@ async fn an_ended_session_whose_holder_lingers_is_attached_to_and_the_exit_file_
             interactive: false,
             size: None,
             keys: watch(),
+            typed: None,
         };
         let ended = tokio::time::timeout(
             Duration::from_secs(10),

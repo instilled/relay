@@ -32,6 +32,18 @@
 //!   rename: { rpc: thread/name/set }
 //! ```
 //!
+//! Also under `hooks`, where an agent needs them: `shape: named` (hooks by
+//! a name of their own, each event's handlers straight under it:
+//! Antigravity's; Relay's go under `relay`), `fields` (where its payload
+//! says the session's id, folder and transcript, where not by Claude's
+//! names: `{ session_id: conversationId, cwd: [cwd, workspacePaths.0] }`),
+//! `mail` (how its hooks tell a session of relay mail: `claude`, `gemini`,
+//! `antigravity`) and `wait` (`{ events: [Stop, SessionStart], timeout:
+//! 3600s }`: the mail waiter its agent runs in its background, Claude's
+//! `asyncRewake`). Beside `hooks`, `nudge` (`"\r"`): what submits a line
+//! typed into an idle session Relay holds, the mail's, where nothing else
+//! can tell it from outside (`Harness::notify`).
+//!
 //! `rename`: the call on its daemon that renames a session in the harness
 //! itself (`rpc`, the method; Codex's). None: the harness has no rename from
 //! outside, and how a name you give it lands is its harness's to say
@@ -112,6 +124,7 @@ pub(crate) struct SessionsFile {
     remove: Option<Vec<String>>,
     logs: Option<Vec<String>>,
     rename: Option<RenameFile>,
+    nudge: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -133,6 +146,31 @@ struct HooksFile {
     from_env: Option<FromEnv>,
     events: Option<Map<String, Value>>,
     settings: Option<Map<String, Value>>,
+    shape: Option<String>,
+    fields: Option<Fields>,
+    mail: Option<String>,
+    wait: Option<WaitFile>,
+}
+
+/// `wait: { events: [Stop, SessionStart], timeout: 3600s }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitFile {
+    events: Vec<String>,
+    timeout: String,
+}
+
+/// Where a payload says the session's id, folder and conversation file,
+/// where it does not say them as Claude's does (`session_id`, `cwd`,
+/// `transcript_path`): dotted paths into it, a number an array's index.
+/// The first of `cwd` that says an absolute folder wins.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fields {
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Vec<String>,
+    pub transcript_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -167,7 +205,11 @@ impl SessionsFile {
                 after_install,
                 from_env,
                 events,
-                settings
+                settings,
+                shape,
+                fields,
+                mail,
+                wait
             );
         }
         if over.list.is_some() {
@@ -196,6 +238,9 @@ impl SessionsFile {
         }
         if over.rename.is_some() {
             self.rename = over.rename;
+        }
+        if over.nudge.is_some() {
+            self.nudge = over.nudge;
         }
     }
 }
@@ -234,6 +279,12 @@ pub struct Sessions {
     /// How one of its sessions is renamed in the harness itself, where it
     /// can be from outside: none, and its harness says how a name lands.
     pub rename: Option<Rename>,
+    /// What submits a line typed into one of its sessions that Relay
+    /// holds (`"\r"`): where it has no documented way to be told of mail
+    /// from outside, an idle one Relay holds is nudged by typing the mail's
+    /// line and this into it (`Harness::notify`, under its guards). None:
+    /// nothing is ever typed into it.
+    pub nudge: Option<String>,
 }
 
 /// How a harness renames one of its own sessions from outside
@@ -287,7 +338,78 @@ pub struct UserHooks {
     /// path in the file (`ui.useAlternateBuffer`), in order: what makes it
     /// draw well under Relay. Set only where the file has no value there.
     pub settings: Vec<(String, Value)>,
+    /// How the file is written (`shape`).
+    pub shape: Shape,
+    /// Where its payload says what Claude's says by name (`fields`).
+    pub fields: Fields,
+    /// How its hooks tell one of its sessions of relay mail, where they do
+    /// (`mail`): what `rl hook` prints at a prompt and at a turn's end.
+    pub mail: Option<MailHooks>,
+    /// The waiter its hooks run in its background, where it has one
+    /// (`wait`, Claude's `asyncRewake`): `rl hook <agent> Wait` on these
+    /// events, which wakes an idle session when mail comes.
+    pub wait: Option<Wait>,
 }
+
+/// How a hooks file is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shape {
+    /// `{"hooks": {"<Event>": [{"hooks": [{"type": "command", …}]}]}}`:
+    /// Claude's, Codex's, Gemini's.
+    #[default]
+    Grouped,
+    /// `{"<name>": {"<Event>": [{"type": "command", …}]}}`: hooks by a
+    /// name of their own, each event's handlers straight under it
+    /// (Antigravity's `hooks.json`). Relay's are under `relay`.
+    Named,
+}
+
+/// How an agent's hooks tell one of its sessions of relay mail: the words
+/// its prompt's and its turn's end's hooks print (`rl hook`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailHooks {
+    /// `UserPromptSubmit` adds context; `Stop` blocks with a reason.
+    Claude,
+    /// `BeforeAgent` adds context; `AfterAgent` denies with a reason, which
+    /// is the next prompt.
+    Gemini,
+    /// `PreInvocation` injects a system message at a turn's first model
+    /// call; `Stop` continues with a reason.
+    Antigravity,
+}
+
+impl MailHooks {
+    fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "claude" => Self::Claude,
+            "gemini" => Self::Gemini,
+            "antigravity" => Self::Antigravity,
+            _ => return None,
+        })
+    }
+
+    /// The event at whose prompt it is told, and the one at whose turn's
+    /// end it is kept going.
+    pub fn events(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Claude => ("UserPromptSubmit", "Stop"),
+            Self::Gemini => ("BeforeAgent", "AfterAgent"),
+            Self::Antigravity => ("PreInvocation", "Stop"),
+        }
+    }
+}
+
+/// The waiter an agent's hooks run in its background (`UserHooks::wait`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wait {
+    /// The events that start one.
+    pub events: Vec<String>,
+    /// How long the agent lets it run, in the hooks' unit.
+    pub timeout: u64,
+}
+
+/// The event `rl hook` is called with for the waiter.
+pub const WAIT: &str = "Wait";
 
 /// What an event says: always the same, or by one field of its payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,6 +529,10 @@ pub(crate) fn compile(name: &str, file: SessionsFile) -> Result<Sessions> {
         Some(RenameFile { rpc }) if !rpc.trim().is_empty() => Some(Rename::Rpc(rpc)),
         Some(_) => bail!("{name}.yaml: sessions.rename.rpc names no method"),
     };
+    let nudge = match file.nudge {
+        Some(n) if n.is_empty() => bail!("{name}.yaml: sessions.nudge is empty: what submits a typed line (\"\\r\")"),
+        n => n,
+    };
     Ok(Sessions {
         hooks,
         list,
@@ -418,6 +544,7 @@ pub(crate) fn compile(name: &str, file: SessionsFile) -> Result<Sessions> {
         remove,
         logs,
         rename,
+        nudge,
     })
 }
 
@@ -448,14 +575,43 @@ fn compile_hooks(name: &str, h: HooksFile) -> Result<UserHooks> {
     let Some(timeout) = h.timeout else {
         bail!("{} is missing: how long the agent waits for a hook", at("timeout"))
     };
-    let Some(d) = parse_duration(&timeout).filter(|d| d.is_positive()) else {
-        bail!("{} `{timeout}` is not a duration (500ms, 3s)", at("timeout"))
+    let in_unit = |timeout: &str, what: &str| -> Result<u64> {
+        let Some(d) = parse_duration(timeout).filter(|d| d.is_positive()) else {
+            bail!("{} `{timeout}` is not a duration (500ms, 3s)", at(what))
+        };
+        let ms = d.as_millis().max(0) as u64;
+        Ok(match unit {
+            Unit::Seconds if !ms.is_multiple_of(1000) => bail!("{} `{timeout}` is not whole seconds", at(what)),
+            Unit::Seconds => ms / 1000,
+            Unit::Millis => ms,
+        })
     };
-    let ms = d.as_millis().max(0) as u64;
-    let timeout = match unit {
-        Unit::Seconds if !ms.is_multiple_of(1000) => bail!("{} `{timeout}` is not whole seconds", at("timeout")),
-        Unit::Seconds => ms / 1000,
-        Unit::Millis => ms,
+    let timeout = in_unit(&timeout, "timeout")?;
+    let shape = match h.shape.as_deref() {
+        None | Some("grouped") => Shape::Grouped,
+        Some("named") => Shape::Named,
+        Some(other) => bail!("{} `{other}` is not grouped or named", at("shape")),
+    };
+    let mail = match h.mail.as_deref() {
+        None => None,
+        Some(word) => Some(MailHooks::parse(word).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} `{word}` is not a way Relay knows (claude, gemini, antigravity)",
+                at("mail")
+            )
+        })?),
+    };
+    let wait = match h.wait {
+        None => None,
+        Some(w) => {
+            if w.events.is_empty() || w.events.iter().any(|e| !plain(e)) {
+                bail!("{} names no events, or one not plainly named", at("wait.events"));
+            }
+            Some(Wait {
+                events: w.events,
+                timeout: in_unit(&w.timeout, "wait.timeout")?,
+            })
+        }
     };
     if let Some(m) = &h.marker
         && m != MARKER
@@ -517,6 +673,10 @@ fn compile_hooks(name: &str, h: HooksFile) -> Result<UserHooks> {
         from_env: h.from_env.unwrap_or_default(),
         events,
         settings,
+        shape,
+        fields: h.fields.unwrap_or_default(),
+        mail,
+        wait,
     })
 }
 
@@ -780,6 +940,19 @@ pub(crate) fn expand(path: &str, env: &impl Fn(&str) -> Option<OsString>) -> Opt
 
 /// A payload field's first line, trimmed and clipped; none where it is not
 /// there, or says nothing: an empty or blank one is none too.
+/// The text at a dotted path into a payload, a number an array's index:
+/// `workspacePaths.0`.
+pub fn at_path<'a>(payload: &'a Value, path: &str) -> Option<&'a str> {
+    let mut here = payload;
+    for step in path.split('.') {
+        here = match here {
+            Value::Array(a) => a.get(step.parse::<usize>().ok()?)?,
+            _ => here.get(step)?,
+        };
+    }
+    here.as_str()
+}
+
 fn field_of(payload: &Value, field: &str) -> Option<String> {
     payload
         .get(field)

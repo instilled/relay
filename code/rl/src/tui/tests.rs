@@ -2245,7 +2245,7 @@ async fn what_you_declined_is_not_in_the_notice() {
     let f = fixture();
     std::fs::write(
         f.home.config_json(),
-        r#"{"badges": [], "setup": {"declined": ["antigravity/mcp"]}}"#,
+        r#"{"badges": [], "setup": {"declined": ["antigravity/mcp", "antigravity/hooks"]}}"#,
     )
     .unwrap();
     let mut app = list(&f).await;

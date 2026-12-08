@@ -522,6 +522,13 @@ fn held_row(h: &Held) -> Row {
         name: m.name.clone(),
         relay_name: None,
         attached: false,
+        reach: rl_detect::harness::Reach {
+            idle_by_hooks: h
+                .hook
+                .as_ref()
+                .is_some_and(|k| k.state == crate::store::state::Said::Idle),
+            ..Default::default()
+        },
     };
     Row {
         key: format!("r:{}", m.name),
@@ -607,6 +614,7 @@ fn elsewhere_row(hook: Option<&HookState>, listed: Option<&NativeRow>, answered:
         name: name.clone(),
         relay_name: None,
         attached: false,
+        reach: Default::default(),
     };
     Row {
         key: format!("o:{harness}:{sid}"),

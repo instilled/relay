@@ -92,6 +92,40 @@ pub fn set_told(home: &Home, key: &str, at: Timestamp) -> io::Result<()> {
     rl_core::atomic::write(&dir.join(TOLD), format!("{at}\n").as_bytes())
 }
 
+/// Where the pid of a session's mail waiter is kept (`rl hook <agent>
+/// Wait`): hidden in its mail folder (its first key's), one waiter a
+/// session, the newest.
+const WAITER: &str = ".waiter";
+
+/// Arms the waiter `pid` for the session `key`: it is the session's one
+/// waiter from now on, and an older one sees it is not and goes.
+pub fn arm(home: &Home, key: &str, pid: u32) -> io::Result<()> {
+    let dir = home.mail_dir().join(component(key));
+    std::fs::create_dir_all(&dir)?;
+    rl_core::atomic::write(&dir.join(WAITER), format!("{pid}\n").as_bytes())
+}
+
+/// The session `key`'s waiter, by pid, alive or not; None where it has none.
+pub fn waiter(home: &Home, key: &str) -> Option<u32> {
+    let path = home.mail_dir().join(component(key)).join(WAITER);
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// Whether the session `key` has a waiter armed whose process is alive:
+/// mail for it wakes it now.
+pub fn armed(home: &Home, key: &str) -> bool {
+    waiter(home, key).is_some_and(|pid| i32::try_from(pid).is_ok_and(|p| p > 0 && alive(p)))
+}
+
+/// Disarms the session `key`'s waiter, whichever it is: it sees it is no
+/// longer the session's, and goes. Where `only` is given, only that one.
+pub fn disarm(home: &Home, key: &str, only: Option<u32>) {
+    if only.is_some_and(|pid| waiter(home, key) != Some(pid)) {
+        return;
+    }
+    let _ = std::fs::remove_file(home.mail_dir().join(component(key)).join(WAITER));
+}
+
 /// Where a folder keeps the keys its session had before it was carried on
 /// as a new one (`moved`), a key a line.
 const WAS: &str = ".was";

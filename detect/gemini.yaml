@@ -37,11 +37,21 @@ sessions:
       # Uncertain: whether it fires when gemini is killed, hence the pid
       # check on the list.
       SessionEnd: ended
+    # Relay mail (docs/hooks/reference.md, 2026-12): BeforeAgent's
+    # hookSpecificOutput.additionalContext is "appended to the prompt for
+    # this turn only"; AfterAgent's decision "deny" with a reason "forces a
+    # retry", the reason sent "as a new prompt", and stop_hook_active says
+    # one is going on already.
+    mail: gemini
     # Its own settings, set with the hooks where the file has none. In the
     # alternate buffer gemini redraws its whole screen rather than reprinting
     # its history inline, so a run you watch or join again draws cleanly.
     settings:
       ui.useAlternateBuffer: true
+  # Nothing tells a gemini session of mail from outside: one Relay holds,
+  # idle by its hooks, nobody attached and nothing typed in it lately, is
+  # nudged by typing the mail's line and this, which submits it.
+  nudge: "\r"
 # Where Relay's MCP server goes (`rl setup`): `mcpServers.relay` in the same
 # settings file as its hooks, written by Relay. Gemini's documented format;
 # not checked against a gemini.

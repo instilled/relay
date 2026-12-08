@@ -41,6 +41,30 @@ pub fn mark(home: &Home, harness: &str, id: &str) -> Option<Mark> {
     Some(Mark(p))
 }
 
+/// The file whose time says when you last typed into `harness`'s session
+/// `id` through Relay's attach (`typed`): it stays when the attach ends.
+pub fn typed_path(home: &Home, harness: &str, id: &str) -> PathBuf {
+    let mut p = path(home, harness, id).into_os_string();
+    p.push(".typed");
+    PathBuf::from(p)
+}
+
+/// Says you typed into the session whose `typed_path` is `path` now.
+pub fn typed(path: &std::path::Path) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = rl_core::atomic::write(path, b"");
+}
+
+/// When you last typed into `harness`'s session `id` through Relay's
+/// attach; None where you never did.
+pub fn typed_at(home: &Home, harness: &str, id: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(typed_path(home, harness, id))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
 /// Whether you are attached to `harness`'s session `id` from a list that
 /// is still running.
 pub fn is(home: &Home, harness: &str, id: &str) -> bool {
@@ -71,5 +95,19 @@ mod tests {
         gone.wait().unwrap();
         std::fs::write(path(&home, "claude", "ab12"), pid.to_string()).unwrap();
         assert!(!is(&home, "claude", "ab12"), "a list that is gone");
+    }
+
+    #[test]
+    fn what_you_typed_into_a_session_is_kept_by_its_time_past_the_attach() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path().to_path_buf());
+        assert_eq!(typed_at(&home, "gemini", "g1"), None);
+        let you = mark(&home, "gemini", "g1").unwrap();
+        typed(&typed_path(&home, "gemini", "g1"));
+        drop(you);
+        let at = typed_at(&home, "gemini", "g1").unwrap();
+        assert!(at.elapsed().unwrap() < std::time::Duration::from_secs(5));
+        assert!(!is(&home, "gemini", "g1"), "the typing file is no mark");
+        assert_eq!(typed_at(&home, "gemini", "other"), None);
     }
 }
