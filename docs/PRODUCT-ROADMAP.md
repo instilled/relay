@@ -41,4 +41,6 @@ worktree, and `ctrl+p` lists what its branch committed first (`▤ on branch`). 
 closing holder's last write (#252). Markdown falls in groups you name (`reader.groups`, tabs in the picker, `quiet`)
 (#253); `~/.relay/config.md` and `config.schema.json` guide an agent through Relay's settings, and
 `/config <request>` asks the selected one to make a change (#254). `ctrl+p` opens at once: own checkout first, other worktrees
-from the sweep's cache or asked in parallel, the last list shown while it refreshes (#255). Git has the rest.
+from the sweep's cache or asked in parallel, the last list shown while it refreshes (#255). Mail reaches an idle session at once: Claude by an
+`asyncRewake` waiter (checked live 2026-12-08), Codex by `codex queue`, an idle Gemini or Antigravity
+Relay holds by a guarded typed nudge, else at its next turn (#256). Git has the rest.
