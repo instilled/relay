@@ -10,7 +10,7 @@ fn row(id: &str, state: RunState, cwd: &str, at: &str) -> Row {
     Row {
         key: format!("r:{id}"),
         source: Source::Held,
-        harness: "gemini".into(),
+        harness: "antigravity".into(),
         name: id.into(),
         cwd: cwd.into(),
         state,
@@ -28,7 +28,7 @@ fn row(id: &str, state: RunState, cwd: &str, at: &str) -> Row {
         repo: crate::git::toplevel(Path::new(cwd)),
         docs: None,
         session: crate::sources::Session {
-            harness: "gemini".into(),
+            harness: "antigravity".into(),
             owner: crate::sources::Owner::Relay {
                 live: true,
                 dir: format!("/h/sessions/{id}").into(),
@@ -196,12 +196,12 @@ fn a_search_lands_on_the_project_it_names_not_what_mentions_it() {
 
 #[test]
 fn a_row_goes_by_the_name_you_gave_it() {
-    let rows = [row("api-gemini", RunState::Working, API, "2026-09-10T11:00:00Z")];
+    let rows = [row("api-agy", RunState::Working, API, "2026-09-10T11:00:00Z")];
     let mut p = prefs(&[]);
-    p.names.insert("r:api-gemini".into(), "the big refactor".into());
+    p.names.insert("r:api-agy".into(), "the big refactor".into());
     let names = Names::new(&p.names);
     assert_eq!(names.title(&rows[0]), "the big refactor");
-    assert_eq!(keys(&build_with(&rows, &p, "big")), ["[api]", "r:api-gemini"]);
+    assert_eq!(keys(&build_with(&rows, &p, "big")), ["[api]", "r:api-agy"]);
     let lines = build_with(&rows, &p, "");
     assert_eq!(named(&lines[1], &names).title, "the big refactor");
 }
@@ -541,7 +541,7 @@ fn a_search_finds_the_agents_own_sessions() {
     assert_eq!(shown("schema"), ["[relay]", "n:claude:bg"], "by its summary");
     assert_eq!(shown("scratch"), ["[scratch]", "o:codex:away"]);
     let kinds = list_kinds();
-    for k in ["agent", "shell", "claude", "codex", "gemini"] {
+    for k in ["agent", "shell", "claude", "codex", "antigravity"] {
         assert!(kinds.iter().any(|x| x == k), "{k}: {kinds:?}");
     }
 }
@@ -744,7 +744,7 @@ fn an_agent_wears_its_harness_glyph() {
     };
     assert_eq!(look("claude"), "✻");
     assert_eq!(look("codex"), "⬡");
-    assert_eq!(look("gemini"), "✧");
+    assert_eq!(look("cursor"), "❖");
     // One Relay has no profile for is a plain agent.
     assert_eq!(look("fake-cli"), AGENT);
     use unicode_width::UnicodeWidthStr;

@@ -160,7 +160,7 @@ a mail nudge into an idle session it holds whose harness has no documented way i
 | --- | --- |
 | `kind`, `bins`, `words` | agent, shell or command; binaries to match; first words that start it |
 | `prompt`, `resume` | where a first prompt goes; arguments that carry a conversation on |
-| `hooks`, `sessions.hooks` | the hook dialect, the events and the settings file Relay writes them to; its `shape` (`grouped`, Claude's; `named`, Antigravity's `{"relay": {...}}`), the payload's `fields` where they are not Claude's names, how its hooks tell of `mail` (`claude`, `gemini`, `antigravity`), and a `wait`er (Claude's `asyncRewake`) |
+| `hooks`, `sessions.hooks` | the hook dialect, the events and the settings file Relay writes them to; its `shape` (`grouped`, Claude's; `named`, Antigravity's `{"relay": {...}}`), the payload's `fields` where they are not Claude's names, how its hooks tell of `mail` (`claude`, `antigravity`), and a `wait`er (Claude's `asyncRewake`) |
 | `patterns`, `timing` | regexes over a held session's screen (its state only) |
 | `sessions.list` | the listing and its `reader` (`claude-agents`, `codex-threads`) |
 | `sessions.attach` `start` `stop` `remove` `ping` `logs` `rename` | argv or RPC for each, with `{id}`, `{name}`, `{text}` |
@@ -192,7 +192,7 @@ pub trait Harness: Send + Sync {
 }
 ```
 
-| | Claude (`claude_native`) | Codex (`codex_native`) | held (`harness::Held`: Gemini, Antigravity, shells, …) |
+| | Claude (`claude_native`) | Codex (`codex_native`) | held (`harness::Held`: Antigravity, shells, …) |
 | --- | --- | --- | --- |
 | list | `claude agents --json --all` | app-server `thread/list`, `thread/read` | `sessions/` |
 | start | `claude --bg [-n name] [prompt]` | `thread/start`, `turn/start`, then lets go | `rl-session` with the profile's argv |
@@ -226,9 +226,8 @@ the `from` / `as` it passes. `send` writes a file under `mail/<key>/`, then asks
 harness to `notify` and says what came of it (`mcp::deliver`, which the reader's `s` uses too). `inbox` claims files by rename and moves them to
 `delivered/` once the reply is written: delivery is at least once. A busy agent hears of mail
 through its hooks, the only output `rl hook` writes, in its profile's way (`sessions.hooks.mail`):
-Claude's `UserPromptSubmit` context and `Stop` block, Gemini's `BeforeAgent` context and
-`AfterAgent` deny, Antigravity's `PreInvocation` injected step and `Stop` continue; a turn's end
-tells once per mail (`.told`). An idle Claude is woken by its waiter (`rl hook claude Wait`: armed
+Claude's `UserPromptSubmit` context and `Stop` block, Antigravity's `PreInvocation` injected step
+and `Stop` continue; a turn's end tells once per mail (`.told`). An idle Claude is woken by its waiter (`rl hook claude Wait`: armed
 from `Stop`/`SessionStart`, disarmed by any event that says it works, waits on you or ended).
 `docs/messaging.md` has the table per harness.
 

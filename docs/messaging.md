@@ -6,7 +6,7 @@ in plain words, and it uses Relay's tools.
 ## How it works
 
 `rl setup` registers a small MCP server, `relay`, with each harness it finds (Claude, Codex,
-Gemini, Antigravity, …). It gives every agent three tools:
+Antigravity, …). It gives every agent three tools:
 
 | tool | does |
 | --- | --- |
@@ -59,21 +59,19 @@ it now` only where something wakes it now.
   codex`). Codex documents no output that says a resume did not take (a thread open in a TUI run
   with `--no-daemon`, say), so Relay cannot tell that case apart and says `pinged` all the same;
   the queued turn then runs when the thread next does.
-- **Gemini and Antigravity** have no documented way in from outside, so their hooks tell them at
-  their next turn, and `rl setup` adds those hooks (Gemini's `~/.gemini/settings.json`,
-  Antigravity's `~/.gemini/config/hooks.json`, under the name `relay`):
+- **Antigravity** has no documented way in from outside, so its hooks tell it at its next turn,
+  and `rl setup` adds those hooks (`~/.gemini/config/hooks.json`, under the name `relay`):
 
   | | at your next prompt | at the end of a turn |
   | --- | --- | --- |
-  | Gemini | `BeforeAgent`'s `additionalContext`, added to that prompt | `AfterAgent` answers `decision: "deny"` with a reason, which Gemini sends as a new prompt (not when `stop_hook_active`) |
   | Antigravity | `PreInvocation` (a turn's first model call) injects a system message (`injectSteps`) | `Stop` answers `decision: "continue"` with a reason, injected as a system message (not when `continuationActive`) |
 
   The line says `You have N relay message(s) … Call the relay inbox tool to read them`; a turn's
-  end keeps it going once for the same mail. `send` says `· gemini will see it at its next turn`
-  (or `· antigravity …`), with why it was not nudged, where Relay holds it.
+  end keeps it going once for the same mail. `send` says `· antigravity will see it at its next
+  turn`, with why it was not nudged, where Relay holds it.
 
-  **The one exception to "Relay never types into a session": the nudge.** A Gemini or Antigravity
-  session that Relay holds (started from the list, `rl new`) is idle and has no other way in, so
+  **The one exception to "Relay never types into a session": the nudge.** An Antigravity session
+  that Relay holds (started from the list, `rl new`) is idle and has no other way in, so
   Relay types the mail's line into it, `relay mail from <you>: call the relay inbox tool to read
   it`, and a moment later Enter, through its holder, as an attach sends your keys. Only when all
   of these hold, else it is left to its next turn and `send` says which one did not:
@@ -85,7 +83,7 @@ it now` only where something wakes it now.
      into it just now)`);
   4. it was not nudged in the last 30 seconds (`(it was nudged moments ago)`).
 
-  Then `send` says `· nudged gemini` (`· nudged antigravity`), and the mail counts as told, so its
+  Then `send` says `· nudged antigravity`, and the mail counts as told, so its
   turn's end does not tell of it again. Relay never reads the screen back. One in another
   terminal is never typed into: next turn only (`(Relay does not hold it)`).
 - **The rest** (cursor, opencode, shells) find it when they call `inbox`; ask them to.

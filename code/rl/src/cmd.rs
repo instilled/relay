@@ -555,7 +555,7 @@ mod tests {
         .unwrap();
         // One in another terminal; one its harness lists too, which stands
         // once, as listed.
-        hooked(&home, "gemini", "g-1");
+        hooked(&home, "antigravity", "g-1");
         hooked(&home, "codex", "t-1");
         let listers: Vec<Box<dyn NativeLister>> = vec![
             Box::new(Fake {
@@ -592,7 +592,7 @@ mod tests {
             keys,
             [
                 ("held", "sh", "api-sh"),
-                ("terminal", "gemini", "g-1"),
+                ("terminal", "antigravity", "g-1"),
                 ("background", "codex", "t-1"),
             ]
         );

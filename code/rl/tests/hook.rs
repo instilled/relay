@@ -487,48 +487,13 @@ fn a_prompt_or_the_sessions_end_disarms_its_waiter_which_goes_quietly() {
 fn a_waiter_of_an_agent_without_one_does_nothing() {
     let e = Env::new();
     e.mail("s1", "api", now_secs());
-    for agent in ["codex", "gemini", "nobody"] {
+    for agent in ["codex", "antigravity", "nobody"] {
         let w = e.waiter(&[agent, "Wait"], e.payload("s1"), &[]);
         assert_eq!(ended(w), (0, String::new(), String::new()), "{agent}");
     }
 }
 
-// ---- Gemini and Antigravity: mail at the next turn ---------------------
-
-#[test]
-fn gemini_is_told_at_its_prompt_and_kept_going_once_at_its_turns_end() {
-    let e = Env::new();
-    let p = || {
-        let mut p = e.payload("g1");
-        p["prompt"] = json!("hello");
-        p
-    };
-    assert_eq!(e.says(&["gemini", "BeforeAgent"], p(), &[]), None, "no mail, nothing");
-    e.mail("g1", "api", 10);
-    assert_eq!(
-        e.says(&["gemini", "BeforeAgent"], p(), &[]),
-        Some(json!({"hookSpecificOutput": {
-            "hookEventName": "BeforeAgent",
-            "additionalContext": "You have 1 relay message(s) waiting (from api). Call the relay inbox tool to read them.",
-        }}))
-    );
-    let mut going = p();
-    going["stop_hook_active"] = json!(true);
-    assert_eq!(e.says(&["gemini", "AfterAgent"], going, &[]), None, "a retry already");
-    assert_eq!(
-        e.says(&["gemini", "AfterAgent"], p(), &[]),
-        Some(json!({
-            "decision": "deny",
-            "reason": "You have 1 relay message(s) from api. Call the relay inbox tool to read them, then carry on.",
-        }))
-    );
-    assert_eq!(
-        e.says(&["gemini", "AfterAgent"], p(), &[]),
-        None,
-        "once for the same mail"
-    );
-    assert_eq!(read(&e.state("gemini", "g1"))["state"], "idle");
-}
+// ---- Antigravity: mail at the next turn -----------------------------
 
 #[test]
 fn antigravity_is_told_at_a_turns_first_call_and_continued_once_at_its_stop() {

@@ -37,7 +37,7 @@
 //! Antigravity's; Relay's go under `relay`), `fields` (where its payload
 //! says the session's id, folder and transcript, where not by Claude's
 //! names: `{ session_id: conversationId, cwd: [cwd, workspacePaths.0] }`),
-//! `mail` (how its hooks tell a session of relay mail: `claude`, `gemini`,
+//! `mail` (how its hooks tell a session of relay mail: `claude`,
 //! `antigravity`) and `wait` (`{ events: [Stop, SessionStart], timeout:
 //! 3600s }`: the mail waiter its agent runs in its background, Claude's
 //! `asyncRewake`). Beside `hooks`, `nudge` (`"\r"`): what submits a line
@@ -355,7 +355,7 @@ pub struct UserHooks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Shape {
     /// `{"hooks": {"<Event>": [{"hooks": [{"type": "command", …}]}]}}`:
-    /// Claude's, Codex's, Gemini's.
+    /// Claude's, Codex's.
     #[default]
     Grouped,
     /// `{"<name>": {"<Event>": [{"type": "command", …}]}}`: hooks by a
@@ -370,9 +370,6 @@ pub enum Shape {
 pub enum MailHooks {
     /// `UserPromptSubmit` adds context; `Stop` blocks with a reason.
     Claude,
-    /// `BeforeAgent` adds context; `AfterAgent` denies with a reason, which
-    /// is the next prompt.
-    Gemini,
     /// `PreInvocation` injects a system message at a turn's first model
     /// call; `Stop` continues with a reason.
     Antigravity,
@@ -382,7 +379,6 @@ impl MailHooks {
     fn parse(word: &str) -> Option<Self> {
         Some(match word {
             "claude" => Self::Claude,
-            "gemini" => Self::Gemini,
             "antigravity" => Self::Antigravity,
             _ => return None,
         })
@@ -393,7 +389,6 @@ impl MailHooks {
     pub fn events(self) -> (&'static str, &'static str) {
         match self {
             Self::Claude => ("UserPromptSubmit", "Stop"),
-            Self::Gemini => ("BeforeAgent", "AfterAgent"),
             Self::Antigravity => ("PreInvocation", "Stop"),
         }
     }
@@ -595,10 +590,7 @@ fn compile_hooks(name: &str, h: HooksFile) -> Result<UserHooks> {
     let mail = match h.mail.as_deref() {
         None => None,
         Some(word) => Some(MailHooks::parse(word).ok_or_else(|| {
-            anyhow::anyhow!(
-                "{} `{word}` is not a way Relay knows (claude, gemini, antigravity)",
-                at("mail")
-            )
+            anyhow::anyhow!("{} `{word}` is not a way Relay knows (claude, antigravity)", at("mail"))
         })?),
     };
     let wait = match h.wait {
@@ -968,8 +960,9 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
 
+    /// A built-in's hooks, or the test profile's (`xagent`).
     fn hooks(agent: &str) -> UserHooks {
-        Registry::builtin().user_hooks(agent).unwrap().clone()
+        Registry::with_xagent().user_hooks(agent).unwrap().clone()
     }
 
     #[test]
@@ -977,13 +970,13 @@ mod tests {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(v))
         };
-        let (claude, codex, gemini) = (hooks("claude"), hooks("codex"), hooks("gemini"));
+        let (claude, codex, xagent) = (hooks("claude"), hooks("codex"), hooks("xagent"));
         let home = env(&[("HOME", "/h")]);
         assert_eq!(codex.file(home).unwrap(), Path::new("/h/.codex/hooks.json"));
-        assert_eq!(gemini.file(home).unwrap(), Path::new("/h/.gemini/settings.json"));
-        let moved = env(&[("HOME", "/h"), ("CODEX_HOME", "/c"), ("GEMINI_CLI_HOME", "/g")]);
+        assert_eq!(xagent.file(home).unwrap(), Path::new("/h/.xagent/settings.json"));
+        let moved = env(&[("HOME", "/h"), ("CODEX_HOME", "/c"), ("XAGENT_HOME", "/g")]);
         assert_eq!(codex.file(moved).unwrap(), Path::new("/c/hooks.json"));
-        assert_eq!(gemini.file(moved).unwrap(), Path::new("/g/.gemini/settings.json"));
+        assert_eq!(xagent.file(moved).unwrap(), Path::new("/g/.xagent/settings.json"));
         assert_eq!(codex.file(env(&[("CODEX_HOME", "")])), None, "empty is unset");
         assert_eq!(claude.file(home).unwrap(), Path::new("/h/.claude/settings.json"));
         let config = env(&[("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/cc")]);
@@ -1031,30 +1024,30 @@ mod tests {
     #[test]
     fn events_say_how_a_session_stands() {
         let stands = |status, waiting_for| Told::Stands { status, waiting_for };
-        let (codex, gemini) = (hooks("codex"), hooks("gemini"));
+        let (codex, xagent) = (hooks("codex"), hooks("xagent"));
         assert_eq!(
             codex.told("PermissionRequest", Some("Bash")),
             stands(Status::Waiting, Some("permission prompt"))
         );
         assert_eq!(
-            gemini.told("Notification", Some("ToolPermission")),
+            xagent.told("Notification", Some("ToolPermission")),
             stands(Status::Waiting, Some("permission prompt"))
         );
-        assert_eq!(gemini.told("Notification", Some("Other")), Told::Nothing);
-        assert_eq!(gemini.told("Notification", None), Told::Nothing);
+        assert_eq!(xagent.told("Notification", Some("Other")), Told::Nothing);
+        assert_eq!(xagent.told("Notification", None), Told::Nothing);
         assert_eq!(codex.told("UserPromptSubmit", None), stands(Status::Busy, None));
-        assert_eq!(gemini.told("BeforeAgent", None), stands(Status::Busy, None));
+        assert_eq!(xagent.told("BeforeAgent", None), stands(Status::Busy, None));
         assert_eq!(codex.told("Stop", None), stands(Status::Idle, None));
-        assert_eq!(gemini.told("AfterAgent", None), stands(Status::Idle, None));
-        assert_eq!(gemini.told("SessionStart", Some("startup")), stands(Status::Idle, None));
+        assert_eq!(xagent.told("AfterAgent", None), stands(Status::Idle, None));
+        assert_eq!(xagent.told("SessionStart", Some("startup")), stands(Status::Idle, None));
         assert_eq!(codex.told("SessionEnd", None), Told::Ended);
         assert_eq!(
             codex.told("BeforeAgent", None),
             Told::Nothing,
-            "gemini's word, not codex's"
+            "xagent's word, not codex's"
         );
         assert_eq!(
-            gemini
+            xagent
                 .detail("Notification", &json!({"notification_type": "ToolPermission"}))
                 .as_deref(),
             Some("ToolPermission")
@@ -1066,7 +1059,7 @@ mod tests {
             Some("shell")
         );
         assert_eq!(codex.detail("Stop", &json!({"last_assistant_message": "long"})), None);
-        assert!(codex.starts("SessionStart") && gemini.starts("SessionStart"));
+        assert!(codex.starts("SessionStart") && xagent.starts("SessionStart"));
         assert!(!codex.starts("Stop"));
     }
 
@@ -1102,7 +1095,7 @@ mod tests {
     #[test]
     fn a_tool_that_ran_ends_the_wait_and_an_interrupt_ends_the_turn() {
         // Approve, then the tool runs: working again.
-        for (agent, ran) in [("codex", "PostToolUse"), ("gemini", "AfterTool")] {
+        for (agent, ran) in [("codex", "PostToolUse"), ("xagent", "AfterTool")] {
             let h = hooks(agent);
             assert!(h.event_names().any(|e| e == ran), "{agent} hooks {ran}");
             assert_eq!(
@@ -1130,18 +1123,18 @@ mod tests {
         for (agent, e) in [
             ("codex", "SessionStart"),
             ("codex", "UserPromptSubmit"),
-            ("gemini", "BeforeAgent"),
+            ("xagent", "BeforeAgent"),
             ("claude", "UserPromptSubmit"),
         ] {
             assert!(hooks(agent).asks_pid(e), "{agent} {e}");
         }
         for (agent, e) in [
-            ("gemini", "AfterTool"),
+            ("xagent", "AfterTool"),
             ("codex", "PostToolUse"),
             ("claude", "Notification"),
             ("codex", "PermissionRequest"),
             ("codex", "Stop"),
-            ("gemini", "AfterAgent"),
+            ("xagent", "AfterAgent"),
             ("codex", "SessionEnd"),
         ] {
             assert!(!hooks(agent).asks_pid(e), "{agent} {e}");
@@ -1175,7 +1168,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            names("gemini"),
+            names("xagent"),
             [
                 "SessionStart",
                 "BeforeAgent",
@@ -1195,9 +1188,9 @@ mod tests {
                 "Claude picks it up in sessions started from now on; ones already open may ask you to review it in /hooks"
             )
         );
-        assert_eq!(hooks("gemini").after_install, None);
+        assert_eq!(hooks("xagent").after_install, None);
         assert_eq!(
-            hooks("gemini").settings,
+            hooks("xagent").settings,
             [("ui.useAlternateBuffer".to_string(), json!(true))]
         );
         assert!(hooks("claude").settings.is_empty() && hooks("codex").settings.is_empty());
@@ -1210,14 +1203,14 @@ mod tests {
             (crate::claude::HOOK_TIMEOUT_SECS as u64, Unit::Seconds, false)
         );
         assert_eq!(timing("codex"), (3, Unit::Seconds, true));
-        assert_eq!(timing("gemini"), (2000, Unit::Millis, false));
+        assert_eq!(timing("xagent"), (2000, Unit::Millis, false));
         assert_eq!(hooks("claude").marker.as_deref(), Some(MARKER));
         assert_eq!(hooks("codex").marker, None);
         assert_eq!(
-            hooks("gemini").from_env,
+            hooks("xagent").from_env,
             FromEnv {
-                session_id: Some("GEMINI_SESSION_ID".into()),
-                cwd: Some("GEMINI_CWD".into())
+                session_id: Some("XAGENT_SESSION_ID".into()),
+                cwd: Some("XAGENT_CWD".into())
             }
         );
         let r = Registry::builtin();
@@ -1257,7 +1250,15 @@ mod tests {
             codex.remove.is_empty(),
             "codex removes by `thread/delete` on its daemon"
         );
-        assert!(r.profile("gemini").unwrap().sessions.as_ref().unwrap().list.is_none());
+        assert!(
+            r.profile("antigravity")
+                .unwrap()
+                .sessions
+                .as_ref()
+                .unwrap()
+                .list
+                .is_none()
+        );
         assert!(r.profile("cursor").unwrap().sessions.is_none());
     }
 

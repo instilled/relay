@@ -1,6 +1,6 @@
 //! The wizard step by step: drawn at 100 and at 60 columns, every way
 //! through it, and the changes made through the stand-ins (`claude` and
-//! `agy`; codex and gemini are files) in a HOME of its own.
+//! `agy`; codex's are files) in a HOME of its own.
 
 use super::engine;
 use super::model::{Came, Effect, Ended, Progress, Run, Step, Wizard, gather};
@@ -29,7 +29,7 @@ impl Fixture {
         Fixture { _tmp: tmp, dir, home }
     }
 
-    /// Claude and agy the stand-ins, codex and gemini found but never run.
+    /// Claude and agy the stand-ins, codex found but never run.
     fn host(&self) -> Host {
         let dir = self.dir.clone();
         let fixtures = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures"));
@@ -39,7 +39,7 @@ impl Fixture {
             bin_of: Arc::new(move |p| match p.name.as_str() {
                 "claude" => Some(fixtures.join("stand-in-claude-mcp")),
                 "antigravity" => Some(fixtures.join("stand-in-agy-mcp")),
-                "codex" | "gemini" => Some(PathBuf::from("/nowhere").join(&p.name)),
+                "codex" => Some(PathBuf::from("/nowhere").join(&p.name)),
                 _ => None,
             }),
         }
@@ -174,7 +174,7 @@ fn enter_walks_through_and_quitting_before_step_3_changes_nothing() {
     f.press(&mut wz, key(KeyCode::Char(' ')));
     f.press(&mut wz, key(KeyCode::Char('q')));
     assert_eq!(wz.ended, Some(Ended::Skipped));
-    assert_eq!(f.check().len(), 4, "nothing set up");
+    assert_eq!(f.check().len(), 3, "nothing set up");
     assert!(f.claude_calls().is_empty() && f.agy_calls().is_empty());
     assert!(!f.home.config_json().exists(), "nothing written");
     let sum: Vec<String> = view::summary(&wz).iter().map(|l| l.to_string()).collect();
@@ -320,7 +320,7 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     assert!(all.contains("→ codex: codex asks you to trust it once"), "{all}");
     assert!(all.contains(crate::guide::MESSAGING_GUIDE), "{all}");
     assert!(!all.contains("claude"), "{all}");
-    assert_eq!(wz.said(), "set up: antigravity, codex, gemini");
+    assert_eq!(wz.said(), "set up: antigravity, codex");
 }
 
 #[test]
@@ -451,19 +451,20 @@ fn with_nothing_to_do_the_walk_goes_to_the_keys() {
 #[test]
 fn a_change_that_fails_says_why_and_the_rest_go_on() {
     let f = Fixture::new();
-    std::fs::create_dir_all(f.dir.join(".gemini")).unwrap();
+    std::fs::create_dir_all(f.dir.join(".codex")).unwrap();
     let mut wz = f.wizard(Command);
-    // Gemini's file goes bad between the check and the run.
+    // Codex's files go bad between the check and the run.
     f.press(&mut wz, key(KeyCode::Enter));
-    std::fs::write(f.dir.join(".gemini/settings.json"), "{ nope").unwrap();
+    std::fs::write(f.dir.join(".codex/hooks.json"), "{ nope").unwrap();
+    std::fs::write(f.dir.join(".codex/config.toml"), "mcp_servers = 3\n").unwrap();
     f.press(&mut wz, key(KeyCode::Enter));
     assert!(wz.all_done);
     assert_eq!(wz.failed(), 2, "{:?}", wz.jobs);
-    assert!(f.dir.join(".codex/hooks.json").exists(), "the rest went on");
+    assert!(f.dir.join(".claude/settings.json").exists(), "the rest went on");
     let (s, _) = screen(&wz, 100, 30);
     assert!(s.contains("✗") && s.contains("failed"), "{s}");
     let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
-    assert!(all.contains("✗ ✧ gemini"), "{all}");
+    assert!(all.contains("✗ ⬡ codex"), "{all}");
 }
 
 #[test]

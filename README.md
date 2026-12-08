@@ -1,6 +1,6 @@
 # Relay
 
-Relay is `claude agents` for every harness: one list of your agent sessions (Claude, Codex, Gemini,
+Relay is `claude agents` for every harness: one list of your agent sessions (Claude, Codex,
 Antigravity and the like) and your shells, in the terminal you already use. Enter attaches. Agents
 can message each other. No daemon, no model calls; macOS and Linux.
 
@@ -15,7 +15,7 @@ state.</sub>
 - **Your shell at your fingertips.** Agents and shells on one list, in the terminal you already
   use. Type a prompt to start an agent, `! make test` for a shell, `enter` to get into either. No
   new terminal, no panes, no multiplexer.
-- **Your harnesses, one way in.** Relay doesn't replace Claude Code, Codex or Gemini: it uses each
+- **Your harnesses, one way in.** Relay doesn't replace Claude Code, Codex or Antigravity: it uses each
   one's own background sessions, CLI and hooks. What it unifies is the interface: start any of them
   the same way, see which are running and which need you, attach to any.
 - **Agents talk across harnesses.** A small MCP server (`who`, `send`, `inbox`) lets a Claude ask a
@@ -198,7 +198,7 @@ The wheel and clicks move the cursor; hold shift (option on macOS) to select tex
 | --- | --- | --- |
 | Claude | `claude stop <id>`; `claude attach` opens it again | `claude rm <id>`, with its worktree when that is safe |
 | Codex | interrupts the running turn; the thread stays | deletes the thread on the daemon |
-| held (shells, Gemini, Antigravity, …) | closes it; the row stays, ended | stops it if need be, removes it |
+| held (shells, Antigravity, …) | closes it; the row stays, ended | stops it if need be, removes it |
 
 Where the harness refuses (`claude rm` with unpushed commits), what it said is shown and the row
 stays. Relay never passes `--discard-unpushed` or `--force-remove-worktree`.
@@ -251,8 +251,8 @@ plain words:
 > when the tests pass, tell the claude session "pixel-pets" to rebase on main
 
 Codex is pinged when mail arrives; an idle Claude is woken to read it at once by Relay's waiter
-hook, a busy one hears of it through its hooks at the end of its turn; Gemini and Antigravity hear
-of it at their next turn, and an idle one Relay holds is nudged (the mail's line typed into it,
+hook, a busy one hears of it through its hooks at the end of its turn; Antigravity hears
+of it at its next turn, and an idle one Relay holds is nudged (the mail's line typed into it,
 when nobody is attached and nothing was typed lately); the others read it when they call `inbox`.
 `send` says which. The [messaging guide](docs/messaging.md) has how it works and more
 use cases.
@@ -281,8 +281,8 @@ shell) and `RELAY_HOME`. For a zsh prompt: `PROMPT='${RL_SESSION:+[$RL_SESSION] 
 
 ## Harness profiles
 
-A harness is a YAML profile: `antigravity`, `claude`, `codex`, `cursor`, `gemini`, `opencode` and
-`sh` are built in, and files in `~/.relay/detect/` merge over them or add new ones (unknown keys are
+A harness is a YAML profile: `antigravity`, `claude`, `codex`, `cursor`, `opencode` and `sh`
+are built in, and files in `~/.relay/detect/` merge over them or add new ones (unknown keys are
 an error). The keys are in [ARCHITECTURE.md](docs/ARCHITECTURE.md#harnesses); see
 `detect/claude.yaml` and `detect/codex.yaml`.
 
@@ -302,14 +302,14 @@ conversation content is kept.
   next starts it, and waking an idle Claude background session for mail that has no waiter (one
   started before `rl setup` added it) carries its conversation on in a new background session under
   a new id (your name, pin and colour move to it; the old row is hidden, not removed). It types into
-  a session in one case only: a mail nudge into an idle Gemini or Antigravity session it holds
+  a session in one case only: a mail nudge into an idle Antigravity session it holds
   ([messaging guide](docs/messaging.md)).
 - `rl mcp` in Codex can't tell which thread called it: a Codex caller passes `from`/`as` itself.
 - Antigravity's state comes from its hooks once `rl setup` adds them (`~/.gemini/config/hooks.json`);
   without them, and it has no screen patterns of its own, it is a guess.
 - A Codex thread started with bare `codex` is listed only while the daemon has it loaded.
-- Not run live yet: Codex's `turn/interrupt` and `thread/delete`, starting the Codex daemon, and
-  the Gemini MCP entry.
+- Not run live yet: Codex's `turn/interrupt` and `thread/delete`, and starting the Codex
+  daemon.
 
 ## Docs
 

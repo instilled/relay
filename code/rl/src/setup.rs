@@ -3,8 +3,9 @@
 //! user level where it has a place for one. Each is a part the harness names
 //! (`Harness::setup`, `rl_detect::setup::Part`): Claude's server goes through
 //! `claude mcp`, which owns `~/.claude.json`, and Antigravity's through `agy
-//! mcp`, which owns `~/.gemini/config/mcp_config.json`; Codex's and
-//! Gemini's are written into their own files (`rl_detect::mcp_entry`).
+//! mcp`, which owns `~/.gemini/config/mcp_config.json`; Codex's, and that
+//! of a profile whose `mcp` names no CLI, are written into their own files
+//! (`rl_detect::mcp_entry`).
 //! Last, the keys a harness's profile `settings` names in its own global
 //! config (Claude's `leftArrowOpensAgents: false`), written into the file by
 //! `rl_detect::settings`: Claude has no command that sets them.
@@ -604,7 +605,7 @@ mod tests {
     /// Claude and agy are the stand-ins; the others are never run.
     fn bin(p: &Profile, gone: &[&str]) -> Option<PathBuf> {
         let name = p.name.as_str();
-        if gone.contains(&name) || !["claude", "codex", "gemini", "antigravity"].contains(&name) {
+        if gone.contains(&name) || !["claude", "codex", "antigravity", "xagent"].contains(&name) {
             return None;
         }
         Some(match name {
@@ -628,11 +629,11 @@ mod tests {
     const AGY_ADD: &str = "mcp add relay -- /opt/relay/bin/rl mcp --harness antigravity";
 
     #[test]
-    fn sets_up_all_four() {
+    fn sets_up_all_three() {
         let f = Fixture::new();
         let lines = f.run(&[], false);
         // One line per harness, and the profile's note after codex's.
-        assert_eq!(changes(&lines), 4, "{lines:?}");
+        assert_eq!(changes(&lines), 3, "{lines:?}");
         assert!(
             lines.contains(
                 &"antigravity: hooks installed · mcp relay registered (~/.gemini/config/mcp_config.json)".to_string()
@@ -677,9 +678,6 @@ mod tests {
             crate::config_guide::text(),
             "and the guide"
         );
-        assert!(lines.iter().any(|l| l.contains(
-            "gemini: hooks installed · mcp relay registered (~/.gemini/settings.json) (gemini mcp format unverified)"
-        )));
 
         assert_eq!(
             f.claude_calls(),
@@ -692,9 +690,6 @@ mod tests {
         );
         assert!(f.json(".claude/settings.json")["hooks"].is_object());
         assert!(f.json(".codex/hooks.json")["hooks"].is_object());
-        let g = f.json(".gemini/settings.json");
-        assert_eq!(g["mcpServers"]["relay"], json!({"command": RL, "args": args("gemini")}));
-        assert!(g["hooks"].is_object());
         assert_eq!(
             f.codex(),
             json!({
@@ -759,7 +754,6 @@ mod tests {
                 "antigravity: hooks missing · mcp relay missing",
                 "claude: hooks missing · mcp relay missing · ← opens agents on",
                 "codex: hooks missing · mcp relay missing",
-                "gemini: hooks missing · mcp relay missing",
             ]
         );
         assert_eq!(f.files(), before, "nothing written");
@@ -773,12 +767,6 @@ mod tests {
         assert_eq!(
             codex.touches(),
             "codex: ~/.codex/hooks.json (hooks) · ~/.codex/config.toml (mcp relay)"
-        );
-        let gemini = &f.try_check(&["gemini"], RL).unwrap()[0];
-        assert_eq!(
-            gemini.touches(),
-            "gemini: ~/.gemini/settings.json (hooks, mcp relay)",
-            "one file named once"
         );
 
         f.run(&[], false);
@@ -798,7 +786,6 @@ mod tests {
                 "antigravity: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
                 "claude: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
                 "codex: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
-                "gemini: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)",
             ]
         );
         assert_eq!(f.files(), before);
@@ -820,8 +807,6 @@ mod tests {
         let e = f.try_check(&["codex"], RL).unwrap_err();
         assert!(format!("{e:#}").contains("not a table"), "{e:#}");
         f.put(".codex/config.toml", "");
-        f.put(".gemini/settings.json", "{ nope");
-        assert!(f.try_check(&["gemini"], RL).is_err());
         assert!(f.try_check(&["nope"], RL).is_err());
     }
 
@@ -919,10 +904,6 @@ mod tests {
             f.json(".claude.json")["mcpServers"]["relay"]["env"],
             json!({"RELAY_HOME": home})
         );
-        assert_eq!(
-            f.json(".gemini/settings.json")["mcpServers"]["relay"]["env"],
-            json!({"RELAY_HOME": home})
-        );
         assert_eq!(f.codex()["env"], json!({"RELAY_HOME": home}));
         assert_eq!(
             f.agy_calls(),
@@ -946,7 +927,6 @@ mod tests {
             ".claude/settings.json",
             ".codex/hooks.json",
             ".codex/config.toml",
-            ".gemini/settings.json",
             AGY_FILE,
         ];
         let before = files.map(|p| std::fs::read(f.dir.join(p)).unwrap());
@@ -963,15 +943,8 @@ mod tests {
             ".codex/config.toml",
             "# my codex\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"x\"\n",
         );
-        f.put(
-            ".gemini/settings.json",
-            r#"{"theme": "dark", "mcpServers": {"s": {"command": "y"}}}"#,
-        );
         f.run(&[], false);
 
-        let g = f.json(".gemini/settings.json");
-        assert_eq!(g["theme"], "dark");
-        assert_eq!(g["mcpServers"]["s"]["command"], "y");
         let toml = std::fs::read_to_string(f.dir.join(".codex/config.toml")).unwrap();
         assert!(toml.starts_with("# my codex\nmodel = \"o3\""), "{toml}");
         assert!(toml.contains("[mcp_servers.other]\ncommand = \"x\""), "{toml}");
@@ -987,7 +960,7 @@ mod tests {
         );
         f.run(&[], false);
         let lines = f.run(&[], true);
-        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(
             lines.contains(
                 &"antigravity: hooks removed · mcp relay removed (~/.gemini/config/mcp_config.json)".to_string()
@@ -1009,11 +982,6 @@ mod tests {
         );
         assert_eq!(f.claude_calls().last().map(String::as_str), Some(REMOVE));
         assert_eq!(f.json(".claude.json"), json!({"mcpServers": {}}));
-        let g = f.json(".gemini/settings.json");
-        assert!(
-            g.get("mcpServers").is_none() && g["hooks"].as_object().is_none_or(|h| h.is_empty()),
-            "{g}"
-        );
         let toml = std::fs::read_to_string(f.dir.join(".codex/config.toml")).unwrap();
         assert_eq!(toml, "model = \"o3\"\n\n[mcp_servers.other]\ncommand = \"x\"\n");
         assert_eq!(f.run(&[], true), ["nothing to change"]);
@@ -1024,9 +992,70 @@ mod tests {
     fn remove_cleans_a_harness_no_longer_on_path() {
         let f = Fixture::new();
         f.run(&[], false);
-        let lines = f.try_run(&[], true, &["codex", "gemini"]).unwrap();
-        assert_eq!(changes(&lines), 4, "{lines:?}");
-        assert!(f.codex_gone() && f.json(".gemini/settings.json").get("mcpServers").is_none());
+        let lines = f.try_run(&[], true, &["codex"]).unwrap();
+        assert_eq!(changes(&lines), 3, "{lines:?}");
+        assert!(f.codex_gone());
+    }
+
+    impl Fixture {
+        /// The test profile `xagent` among the user's own, its hooks and
+        /// MCP entry in `~/.xagent/settings.json`, written by Relay.
+        fn with_xagent(self) -> Self {
+            let detect = self.home.detect_dir();
+            std::fs::create_dir_all(&detect).unwrap();
+            std::fs::write(detect.join("xagent.yaml"), include_str!("../../fixtures/xagent.yaml")).unwrap();
+            self
+        }
+    }
+
+    #[test]
+    fn a_profile_with_no_mcp_cli_has_its_entry_written_by_relay() {
+        let f = Fixture::new().with_xagent();
+        let file = ".xagent/settings.json";
+        f.put(file, r#"{"theme": "dark", "mcpServers": {"s": {"command": "y"}}}"#);
+        let x = &f.try_check(&["xagent"], RL).unwrap()[0];
+        assert_eq!(
+            x.touches(),
+            "xagent: ~/.xagent/settings.json (hooks, mcp relay)",
+            "one file named once"
+        );
+        assert_eq!(
+            f.run(&["xagent"], false),
+            ["xagent: hooks installed · mcp relay registered (~/.xagent/settings.json) (xagent mcp format unverified)"]
+        );
+        let x = f.json(file);
+        assert_eq!(x["mcpServers"]["relay"], json!({"command": RL, "args": args("xagent")}));
+        assert_eq!(x["theme"], "dark");
+        assert_eq!(x["mcpServers"]["s"]["command"], "y");
+        assert!(x["hooks"].is_object());
+        assert_eq!(f.run(&["xagent"], false), ["nothing to change"]);
+        assert_eq!(
+            f.try_check(&["xagent"], "/new/rl").unwrap()[0].to_string(),
+            "xagent: hooks stale (points at /opt/relay/bin/rl) · mcp relay stale (points at /opt/relay/bin/rl)"
+        );
+
+        let mut elsewhere = Fixture::new();
+        elsewhere.home = Home::at(elsewhere.dir.join("elsewhere"));
+        let elsewhere = elsewhere.with_xagent();
+        elsewhere.run(&["xagent"], false);
+        let home = elsewhere.dir.join("elsewhere").to_string_lossy().into_owned();
+        assert_eq!(
+            elsewhere.json(file)["mcpServers"]["relay"]["env"],
+            json!({"RELAY_HOME": home})
+        );
+
+        // Gone from PATH, it is still taken out.
+        let lines = f.try_run(&["xagent"], true, &["xagent"]).unwrap();
+        assert_eq!(changes(&lines), 1, "{lines:?}");
+        let x = f.json(file);
+        assert!(
+            x["mcpServers"].get("relay").is_none() && x["hooks"].as_object().is_none_or(|h| h.is_empty()),
+            "{x}"
+        );
+        assert_eq!(x["mcpServers"]["s"]["command"], "y");
+
+        f.put(file, "{ nope");
+        assert!(f.try_check(&["xagent"], RL).is_err());
     }
 
     impl Fixture {

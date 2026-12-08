@@ -28,12 +28,12 @@
 //! A hook must never slow down or break the agent that called it: all of
 //! it, reading stdin and finding the agent's process and writing, is done
 //! within `WITHIN`, or given up on; nothing is printed (some agents feed a
-//! hook's stdout back to the model, and Gemini parses it); and the caller
+//! hook's stdout back to the model); and the caller
 //! always exits 0.
 //!
 //! The one thing printed: the news of relay mail (`news`), for an agent
 //! whose hooks carry it (its profile's `sessions.hooks.mail`: Claude Code,
-//! Gemini, Antigravity). With mail waiting in the session's own folders
+//! Antigravity). With mail waiting in the session's own folders
 //! (`mcp::own_keys`), its prompt's hook prints what adds a line to the
 //! prompt's context, and its turn's end's what keeps it going one more turn
 //! to read the mail — once for the same mail (`mail::told`), never where a
@@ -66,8 +66,7 @@ use crate::store::sessions::HOOK as HOOK_FILE;
 
 mod wait;
 
-/// How long a hook may take, all told. Under Gemini's 2s, which it waits in
-/// the agent's loop, and Codex's 3s.
+/// How long a hook may take, all told. Under Codex's 3s.
 pub const WITHIN: Duration = Duration::from_millis(1500);
 
 /// `rl hook …`'s words, read before clap reads anything: a hook must never
@@ -294,7 +293,7 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
         let line =
             format!("You have {n} relay message(s) waiting (from {from}). Call the relay inbox tool to read them.");
         return Some(match how {
-            MailHooks::Claude | MailHooks::Gemini => serde_json::json!({ "hookSpecificOutput": {
+            MailHooks::Claude => serde_json::json!({ "hookSpecificOutput": {
                 "hookEventName": prompt,
                 "additionalContext": line,
             }}),
@@ -304,7 +303,7 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
         });
     }
     let going_on = match how {
-        MailHooks::Claude | MailHooks::Gemini => "stop_hook_active",
+        MailHooks::Claude => "stop_hook_active",
         MailHooks::Antigravity => "continuationActive",
     };
     let going = payload.get(going_on).and_then(Value::as_bool) == Some(true);
@@ -318,7 +317,6 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
         format!("You have {n} relay message(s) from {from}. Call the relay inbox tool to read them, then carry on.");
     let decision = match how {
         MailHooks::Claude => "block",
-        MailHooks::Gemini => "deny",
         MailHooks::Antigravity => "continue",
     };
     Some(serde_json::json!({ "decision": decision, "reason": reason }))
@@ -326,7 +324,7 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
 
 /// What a hook's payload says of its session: its id and folder (read from
 /// the variables the agent's profile names, `env`, where the payload lacks
-/// them: Gemini's), the conversation's file, and the event's detail.
+/// them), the conversation's file, and the event's detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Word {
     session_id: String,
@@ -530,15 +528,15 @@ pub fn processes(text: &str) -> HashMap<u32, (u32, String)> {
 
 /// The nearest ancestor of `me` whose command line names `agent`.
 ///
-/// A hook is started through a shell (codex: `sh -lc` in a new session;
-/// gemini: its shell), so its parent is not the agent; the agent is further
+/// A hook is started through a shell (codex: `sh -lc` in a new session),
+/// so its parent is not the agent; the agent is further
 /// up. How each one's process is named is not certain: codex's npm package
 /// starts a native binary (`…/codex/codex` or a per-platform name) under a
-/// node launcher, and gemini may relaunch itself under node with flags
-/// (`node --max-old-space-size=… …/gemini-cli/…`). So a process names the
+/// node launcher, and an agent may relaunch itself under node with flags
+/// (`node --max-old-space-size=… …/xagent-cli/…`). So a process names the
 /// agent where its program, or the first argument after it that is not a
 /// flag, has a path part that is the agent's name, starts with it and a
-/// `-` or `.` (`gemini-cli`, `codex.js`). A shell is never the agent, though
+/// `-` or `.` (`xagent-cli`, `codex.js`). A shell is never the agent, though
 /// its command names `rl hook <agent>`.
 pub fn agent_among(table: &HashMap<u32, (u32, String)>, me: u32, agent: &str) -> Option<u32> {
     let mut at = table.get(&me)?.0;
@@ -702,17 +700,28 @@ mod tests {
         assert!(Word::of(&codex, "Stop", &json!({"cwd": "/w"}), none).is_none());
         assert!(Word::of(&codex, "Stop", &json!({"session_id": "s", "cwd": "w"}), none).is_none());
         assert!(Word::of(&codex, "Stop", &Value::Null, none).is_none());
-        // Gemini says them in its environment too.
+        // A profile may name them in the agent's environment too.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("xagent.yaml"),
+            include_str!("../../fixtures/xagent.yaml"),
+        )
+        .unwrap();
+        let xagent = Registry::load_from(dir.path())
+            .unwrap()
+            .user_hooks("xagent")
+            .unwrap()
+            .clone();
         let env = |k: &str| match k {
-            "GEMINI_SESSION_ID" => Some("g1".to_string()),
-            "GEMINI_CWD" => Some("/w/g".to_string()),
+            "XAGENT_SESSION_ID" => Some("g1".to_string()),
+            "XAGENT_CWD" => Some("/w/g".to_string()),
             _ => None,
         };
-        let g = Word::of(&h("gemini"), "AfterAgent", &Value::Null, env).unwrap();
+        let g = Word::of(&xagent, "AfterAgent", &Value::Null, env).unwrap();
         assert_eq!((g.session_id.as_str(), g.cwd.to_str()), ("g1", Some("/w/g")));
         assert!(
             Word::of(&codex, "Stop", &Value::Null, env).is_none(),
-            "gemini's, not codex's"
+            "xagent's, not codex's"
         );
     }
 
@@ -799,9 +808,9 @@ mod tests {
                601   600 /opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex\n\
                700   601 /bin/sh -lc /Users/me/codex/bin/rl hook codex Stop\n\
                701   700 /Users/me/codex/bin/rl hook codex Stop\n\
-               800   500 node --max-old-space-size=8192 /usr/local/lib/node_modules/@google/gemini-cli/dist/index.js\n\
-               801   800 bash -c /x/rl hook gemini AfterAgent\n\
-               802   801 /x/rl hook gemini AfterAgent\n\
+               800   500 node --max-old-space-size=8192 /usr/local/lib/node_modules/xagent-cli/dist/index.js\n\
+               801   800 bash -c /x/rl hook xagent AfterAgent\n\
+               802   801 /x/rl hook xagent AfterAgent\n\
                900   500 /usr/bin/vim notes-on-codex.md\n\
                901   900 /x/rl hook codex Stop\n",
         );
@@ -814,7 +823,7 @@ mod tests {
             Some(601),
             "the nearest, not the launcher"
         );
-        assert_eq!(agent_among(&table, 802, "gemini"), Some(800));
+        assert_eq!(agent_among(&table, 802, "xagent"), Some(800));
         assert_eq!(agent_among(&table, 901, "codex"), None, "a file named for it is not it");
         assert_eq!(agent_among(&table, 802, "codex"), None);
         assert_eq!(agent_among(&table, 12345, "codex"), None, "not in the table");

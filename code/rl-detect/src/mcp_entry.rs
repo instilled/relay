@@ -8,7 +8,8 @@
 //! - A harness CLI that owns its file and adds and removes entries itself
 //!   (`How::Cli`: `agy mcp add|remove`).
 //! - `mcpServers.relay = {command, args, env?}` in a JSON settings file Relay
-//!   writes itself (`How::Json`: Gemini).
+//!   writes itself (`How::Json`: a profile whose `mcp` names a file and no
+//!   `cli`).
 //! - `[mcp_servers.relay]` with `command`, `args`, `env_vars` and `env?` in a
 //!   TOML file (`How::Toml`: Codex's `config.toml`).
 //!
@@ -73,7 +74,7 @@ pub struct Place {
     pub harness: String,
     pub path: PathBuf,
     pub how: How,
-    /// Said beside what a run did (`gemini mcp format unverified`).
+    /// Said beside what a run did (its profile's `mcp.note`).
     pub note: Option<String>,
 }
 

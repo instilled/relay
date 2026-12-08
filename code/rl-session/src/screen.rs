@@ -2,7 +2,7 @@
 //!
 //! Replaying a tail of output bytes to someone attaching is not handing them
 //! a screen. The tail starts in the middle of a redraw, it carries every
-//! redraw the app ever made, and an inline app (Gemini CLI, Claude Code) that
+//! redraw the app ever made, and an inline app (Claude Code) that
 //! reprints its history on a resize leaves each reprint in it. Played into a
 //! terminal of another size, relative cursor moves land on the wrong lines.
 //! So the holder keeps the screen itself, fed every byte, and an attach is

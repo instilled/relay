@@ -9,7 +9,7 @@
 //! - [`crate::codex_native::Codex`]: Codex, whose app-server daemon runs
 //!   every thread (Relay never holds one); its MCP server goes in
 //!   `config.toml`.
-//! - [`Held`]: every other profile (Gemini, Antigravity, cursor, opencode,
+//! - [`Held`]: every other profile (Antigravity, cursor, opencode,
 //!   the shells, `generic`): no background of its own, so Relay's holder runs
 //!   what it starts; all it does comes from its profile (`bins`, `prompt`,
 //!   `resume`, `hooks`, `sessions.hooks`, `sessions.ping`, `mcp`).
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn the_held_list_nothing_of_their_own_and_relay_holds_what_they_start() {
-        let all = harnesses(&Registry::builtin(), |_| None);
+        let all = harnesses(&Registry::with_xagent(), |_| None);
         let get = |n: &str| all.iter().find(|h| h.info().name == n).unwrap();
         for h in all
             .iter()
@@ -1219,13 +1219,13 @@ mod tests {
         {
             assert_eq!(h.sessions(LIST_WAIT), Listed::Rows(Vec::new()), "{}", h.info().name);
         }
-        let gemini = get("gemini");
+        let xagent = get("xagent");
         assert!(
-            !gemini.info().found && gemini.info().bin == "gemini",
+            !xagent.info().found && xagent.info().bin == "xagent",
             "its first binary, not here"
         );
         assert_eq!(
-            gemini
+            xagent
                 .start(&Start {
                     cwd: "/w".into(),
                     prompt: Some("fix it".into()),
@@ -1236,7 +1236,7 @@ mod tests {
             "Relay holds it"
         );
         let env = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
-        assert!(!gemini.setup(&env).unwrap().is_empty(), "its hooks and its server");
+        assert!(!xagent.setup(&env).unwrap().is_empty(), "its hooks and its server");
         let sh = get("sh");
         let elsewhere = Session {
             harness: "sh".into(),
@@ -1294,11 +1294,11 @@ mod tests {
         assert!(get("codex").actions(&own).remove, "thread/delete");
         assert!(!get("antigravity").actions(&own).remove, "held: Relay removes its own");
         let theirs = Session {
-            harness: "gemini".into(),
+            harness: "cursor".into(),
             ..own
         };
-        let e = get("gemini").remove(&theirs).unwrap_err();
-        assert_eq!(e.to_string(), "nothing removes a gemini session from here");
+        let e = get("cursor").remove(&theirs).unwrap_err();
+        assert_eq!(e.to_string(), "nothing removes a cursor session from here");
     }
 
     #[test]
@@ -1391,7 +1391,7 @@ mod tests {
                 ..Reach::default()
             },
             ..session(
-                "gemini",
+                "xagent",
                 Owner::Relay {
                     live: true,
                     dir: dir.clone(),
@@ -1465,7 +1465,7 @@ mod tests {
         assert_eq!(nudge(&idle, SystemTime::now() + NUDGE_EVERY), Notified::Nudged);
         assert_eq!(kept.0.lock().unwrap().len(), 2);
 
-        assert_eq!(Notified::Nudged.words("gemini"), " · nudged gemini");
+        assert_eq!(Notified::Nudged.words("xagent"), " · nudged xagent");
         assert_eq!(
             not("you are attached to it").words("antigravity"),
             " · antigravity will see it at its next turn (you are attached to it)"
@@ -1475,10 +1475,10 @@ mod tests {
 
     #[test]
     fn a_held_harness_binds_each_intent_through_its_profile_and_relays_holder() {
-        let all = harnesses(&Registry::builtin(), |_| None);
-        let gemini = all.iter().find(|h| h.info().name == "gemini").unwrap();
+        let all = harnesses(&Registry::with_xagent(), |_| None);
+        let xagent = all.iter().find(|h| h.info().name == "xagent").unwrap();
         let at = Path::new("/w");
-        let start = |s: Start| Harness::start(gemini.as_ref(), &s).unwrap();
+        let start = |s: Start| Harness::start(xagent.as_ref(), &s).unwrap();
         assert_eq!(
             start(Start {
                 words: Some(vec!["-m".into(), "x".into()]),
@@ -1496,7 +1496,7 @@ mod tests {
             "carried on as its profile's resume says"
         );
         let held = session(
-            "gemini",
+            "xagent",
             Owner::Relay {
                 live: true,
                 dir: "/h/sessions/x".into(),
@@ -1504,9 +1504,9 @@ mod tests {
             RunState::Working,
             at,
         );
-        assert_eq!(gemini.attach(&held), Attach::Held);
+        assert_eq!(xagent.attach(&held), Attach::Held);
         let elsewhere = session(
-            "gemini",
+            "xagent",
             Owner::Elsewhere {
                 listed: false,
                 open: false,
@@ -1514,7 +1514,7 @@ mod tests {
             RunState::Idle,
             at,
         );
-        let Attach::CarryOn(s) = gemini.attach(&elsewhere) else {
+        let Attach::CarryOn(s) = xagent.attach(&elsewhere) else {
             panic!("carried on in a session Relay holds");
         };
         assert_eq!(s.resume.as_deref(), Some("s-1"));
@@ -1522,24 +1522,24 @@ mod tests {
             state: RunState::Working,
             ..elsewhere.clone()
         };
-        assert_eq!(gemini.attach(&busy), Attach::No, "in use where it is");
+        assert_eq!(xagent.attach(&busy), Attach::No, "in use where it is");
         assert_eq!(
-            gemini.actions(&held),
+            xagent.actions(&held),
             Actions {
                 stop: true,
                 remove: true,
                 rename: RenameHow::RelayOnly
             }
         );
-        assert_eq!(gemini.actions(&elsewhere), Actions::NONE);
+        assert_eq!(xagent.actions(&elsewhere), Actions::NONE);
         let kept = std::sync::Arc::new(Kept::default());
         set_holder(kept.clone());
         let held = Session {
-            id: "api-gemini".into(),
+            id: "api-xagent".into(),
             ..held
         };
-        Harness::stop(gemini.as_ref(), &held).unwrap();
-        Harness::remove(gemini.as_ref(), &held).unwrap();
+        Harness::stop(xagent.as_ref(), &held).unwrap();
+        Harness::remove(xagent.as_ref(), &held).unwrap();
         let ended = Session {
             owner: Owner::Relay {
                 live: false,
@@ -1547,53 +1547,53 @@ mod tests {
             },
             ..held.clone()
         };
-        Harness::remove(gemini.as_ref(), &ended).unwrap();
+        Harness::remove(xagent.as_ref(), &ended).unwrap();
         assert_eq!(
             *kept.0.lock().unwrap(),
             [
-                "stop api-gemini",
-                "stop api-gemini",
-                "remove api-gemini",
-                "remove api-gemini"
+                "stop api-xagent",
+                "stop api-xagent",
+                "remove api-xagent",
+                "remove api-xagent"
             ],
             "a live one stopped before it is removed"
         );
         assert_eq!(
-            gemini.peek(&held, 2),
-            Peek::Lines(vec!["api-gemini $ make".into(), "ok".into()]),
+            xagent.peek(&held, 2),
+            Peek::Lines(vec!["api-xagent $ make".into(), "ok".into()]),
             "its holder's screen, its last lines, blank ends left off"
         );
-        assert_eq!(kept.0.lock().unwrap().pop().as_deref(), Some("screen api-gemini 2"));
+        assert_eq!(kept.0.lock().unwrap().pop().as_deref(), Some("screen api-xagent 2"));
         assert_eq!(
-            gemini.peek(&elsewhere, 5),
+            xagent.peek(&elsewhere, 5),
             Peek::Nothing(ELSEWHERE.into()),
             "no screen read"
         );
-        assert!(Harness::stop(gemini.as_ref(), &elsewhere).is_err());
-        assert_eq!(Harness::rename(gemini.as_ref(), &held, "x"), Renamed::RelayOnly(None));
+        assert!(Harness::stop(xagent.as_ref(), &elsewhere).is_err());
+        assert_eq!(Harness::rename(xagent.as_ref(), &held, "x"), Renamed::RelayOnly(None));
         let mail = Mail {
             from: "api".into(),
             from_harness: "codex".into(),
         };
         assert_eq!(
-            gemini.notify(&held, &mail),
+            xagent.notify(&held, &mail),
             Notified::NextTurn(Some("it is busy".into())),
             "its hooks tell it, and it is nudged only when idle"
         );
         assert_eq!(
-            gemini.notify(&elsewhere, &mail),
+            xagent.notify(&elsewhere, &mail),
             Notified::NextTurn(Some("Relay does not hold it".into()))
         );
-        assert_eq!(gemini.caller(&|_| Some("x".into())), None);
+        assert_eq!(xagent.caller(&|_| Some("x".into())), None);
         let env = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
-        let parts: Vec<String> = gemini
+        let parts: Vec<String> = xagent
             .setup(&env)
             .unwrap()
             .iter()
             .map(|p| p.what().to_string())
             .collect();
         assert_eq!(parts, ["hooks", "mcp relay"]);
-        assert!(gemini.setup(&|_| None).is_err(), "no HOME: its files are not known");
+        assert!(xagent.setup(&|_| None).is_err(), "no HOME: its files are not known");
         let sh = all.iter().find(|h| h.info().name == "sh").unwrap();
         assert!(sh.setup(&env).unwrap().is_empty());
         assert_eq!(sh.info().kind, RunKind::Shell);

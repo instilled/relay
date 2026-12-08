@@ -562,8 +562,8 @@ fn mail_key(r: &Row) -> String {
 /// to tell it, as `rl mcp`'s `send` and the reader's notes both do: an idle
 /// Claude is woken (by its hooks' waiter where one is armed, else stopped
 /// and carried on as a new session), a Codex has it queued, a busy one
-/// hears of it from its hooks, an idle Gemini or Antigravity Relay holds
-/// is nudged (its harness's guards permitting), the rest at their next turn
+/// hears of it from its hooks, an idle Antigravity Relay holds is
+/// nudged (its harness's guards permitting), the rest at their next turn
 /// or inbox. What came of it, in words; why not, where the mail could not
 /// be left. Only the harness decides how: this asks it (`notify`).
 pub fn deliver(
