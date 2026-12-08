@@ -87,6 +87,9 @@ fn wrote_these(f: &Fixture, files: &[&str]) {
 
 fn list(f: &Fixture) -> App {
     let mut app = App::new(f.home.clone()).unwrap();
+    // Started in the project, not wherever the tests run: the picker for no
+    // session is over the folder `rl` was started in.
+    app.started_in = f.repo.clone();
     app.set_native(vec![idle(&f.repo)]);
     app.select(Some(KEY.into()));
     app
@@ -460,7 +463,14 @@ fn written_in_order(f: &Fixture, files: &[&str]) {
 /// cursor, and the tab shown.
 fn opened(app: &App) -> (PathBuf, PathBuf, PathBuf, Option<usize>) {
     let p = app.picker.as_ref().expect("the picker");
-    let first = p.cands.as_ref().expect("its files")[0].full.clone();
+    let first = p
+        .cands
+        .as_ref()
+        .expect("its files")
+        .first()
+        .expect("a file")
+        .full
+        .clone();
     (p.folder.clone(), first, under_cursor(app), p.tab())
 }
 
@@ -540,7 +550,8 @@ async fn a_remembered_tab_that_would_hide_the_default_plan_gives_way_to_its_own(
     app.pick_tab = Some("docs".into());
     ctrl(&mut app, ']');
     app.pick_wait().await;
-    assert_eq!(app.picker.as_ref().unwrap().target, None);
+    let p = app.picker.as_ref().unwrap();
+    assert_eq!((p.target.as_deref(), p.folder.as_path()), (None, f.repo.as_path()));
     assert_eq!(opened(&app).3, Some(1));
 }
 
