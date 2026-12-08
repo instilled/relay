@@ -101,7 +101,7 @@ impl Part {
         }
     }
 
-    /// Said beside what a run did with it (`gemini mcp format unverified`).
+    /// Said beside what a run did with it (its profile's `mcp.note`).
     pub fn note(&self) -> Option<&str> {
         match self {
             Part::Mcp(m) => m.note.as_deref(),

@@ -2228,7 +2228,7 @@ async fn a_hex_colour_of_your_own_is_drawn_as_the_names_background() {
 }
 
 /// Setup as a process with its HOME at the fixture's root would run it:
-/// `claude` and `agy` the stand-ins, codex and gemini found but never run.
+/// `claude` and `agy` the stand-ins, codex found but never run.
 fn setup_host(f: &Fixture) -> crate::setup::Host {
     let root = f.home.path().parent().unwrap().to_path_buf();
     let fixtures = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures"));
@@ -2238,7 +2238,7 @@ fn setup_host(f: &Fixture) -> crate::setup::Host {
         bin_of: std::sync::Arc::new(move |p| match p.name.as_str() {
             "claude" => Some(fixtures.join("stand-in-claude-mcp")),
             "antigravity" => Some(fixtures.join("stand-in-agy-mcp")),
-            "codex" | "gemini" => Some(PathBuf::from("/nowhere").join(&p.name)),
+            "codex" => Some(PathBuf::from("/nowhere").join(&p.name)),
             _ => None,
         }),
     }
@@ -2253,7 +2253,7 @@ async fn the_list_offers_setup_and_slash_setup_does_it_and_the_notice_goes() {
     app.finish().await;
     let foot = shown(&app);
     assert!(
-        foot.contains("setup needed: antigravity, claude, codex, gemini · /setup"),
+        foot.contains("setup needed: antigravity, claude, codex · /setup"),
         "{foot}"
     );
     assert!(app.flashing().is_none(), "the check says nothing of its own");
@@ -2263,7 +2263,7 @@ async fn the_list_offers_setup_and_slash_setup_does_it_and_the_notice_goes() {
     run(&mut app, "/setup");
     assert!(app.wizard, "the wizard is asked for");
     assert!(!app.quit);
-    assert_eq!(app.setup.as_ref().map(|n| n.as_ref().map(Vec::len)), Some(Ok(4)));
+    assert_eq!(app.setup.as_ref().map(|n| n.as_ref().map(Vec::len)), Some(Ok(3)));
 }
 
 #[tokio::test]
@@ -2279,7 +2279,7 @@ async fn what_you_declined_is_not_in_the_notice() {
     app.check_setup();
     app.finish().await;
     let foot = shown(&app);
-    assert!(foot.contains("setup needed: claude, codex, gemini · /setup"), "{foot}");
+    assert!(foot.contains("setup needed: claude, codex · /setup"), "{foot}");
 }
 
 #[tokio::test]

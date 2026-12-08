@@ -270,7 +270,7 @@ pub const TOP: &[Key] = &[
         "harnesses",
         Ty::Strs,
         "every agent harness on PATH",
-        "What `new` offers, by profile name (`claude`, `codex`, `gemini`, `antigravity`, `cursor`, `opencode`). Left out: whatever is found, so one installed later is offered too.",
+        "What `new` offers, by profile name (`claude`, `codex`, `antigravity`, `cursor`, `opencode`). Left out: whatever is found, so one installed later is offered too.",
         r#"["claude", "codex"]"#,
     ),
     key(

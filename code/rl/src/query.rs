@@ -7,7 +7,7 @@
 //! - `in:` a project, by name or folder;
 //! - `is:` a state — `failed`, `going`, `done`, `stopped`, `needs`, `pinned`, `hidden`;
 //! - `kind:` what it is — `agent`, `shell`, `command`; or `kind:<agent>`
-//!   (`claude`, `codex`, `gemini`): that agent's sessions, wherever they are;
+//!   (`claude`, `codex`, `antigravity`): that agent's sessions, wherever they are;
 //! - `on:` a git branch — the one a folder is on.
 //!
 //! Values match by prefix (`is:fail`, `kind:ag`), so the list narrows as

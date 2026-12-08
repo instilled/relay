@@ -18,13 +18,16 @@ use std::time::Duration;
 
 pub const GENERIC: &str = "generic";
 
+/// A test profile with the features no built-in uses (`with_xagent`).
+#[cfg(test)]
+const XAGENT: &str = include_str!("../../fixtures/xagent.yaml");
+
 const BUILTIN: &[(&str, &str)] = &[
     (GENERIC, include_str!("../../../detect/generic.yaml")),
     ("antigravity", include_str!("../../../detect/antigravity.yaml")),
     ("claude", include_str!("../../../detect/claude.yaml")),
     ("codex", include_str!("../../../detect/codex.yaml")),
     ("cursor", include_str!("../../../detect/cursor.yaml")),
-    ("gemini", include_str!("../../../detect/gemini.yaml")),
     ("opencode", include_str!("../../../detect/opencode.yaml")),
     ("sh", include_str!("../../../detect/sh.yaml")),
 ];
@@ -316,7 +319,7 @@ pub struct Mcp {
     /// entry in that file (`[mcp]`: `agy mcp add|remove`), where it owns
     /// the file; empty, and Relay writes `mcpServers` there itself.
     pub cli: Vec<String>,
-    /// Said beside what setup did there (`gemini mcp format unverified`).
+    /// Said beside what setup did there (`mcp format unverified`).
     pub note: Option<String>,
 }
 
@@ -402,6 +405,15 @@ impl Registry {
             }
         }
         Self::compile(raw)
+    }
+
+    /// Built-in profiles and `xagent` (`XAGENT`): the profile features no
+    /// built-in uses, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_xagent() -> Self {
+        let mut raw = builtin_raw();
+        raw.insert("xagent".into(), serde_norway::from_str(XAGENT).unwrap());
+        Self::compile(raw).unwrap()
     }
 
     fn compile(raw: BTreeMap<String, ProfileFile>) -> Result<Self> {
@@ -678,21 +690,11 @@ mod tests {
         let r = Registry::builtin();
         assert_eq!(
             r.names().collect::<Vec<_>>(),
-            [
-                "antigravity",
-                "claude",
-                "codex",
-                "cursor",
-                "gemini",
-                "generic",
-                "opencode",
-                "sh"
-            ]
+            ["antigravity", "claude", "codex", "cursor", "generic", "opencode", "sh"]
         );
         let resume = |n: &str| r.profile(n).unwrap().resume_argv(n.into(), "s1");
         assert_eq!(resume("claude").unwrap(), ["claude", "--resume", "s1"]);
         assert_eq!(resume("codex").unwrap(), ["codex", "resume", "s1"]);
-        assert_eq!(resume("gemini").unwrap(), ["gemini", "--resume", "s1"]);
         assert_eq!(resume("opencode"), None);
         let c = r.detect(&argv("/Users/me/.local/bin/claude -p hi")).unwrap();
         assert_eq!((c.name.as_str(), c.kind), ("claude", RunKind::Agent));
@@ -765,7 +767,6 @@ mod tests {
         };
         assert_eq!(look("claude"), (Some("✻"), Some((0xD9, 0x77, 0x57))));
         assert_eq!(look("codex"), (Some("⬡"), None));
-        assert_eq!(look("gemini"), (Some("✧"), Some((0x4C, 0x8D, 0xF6))));
         assert_eq!(look("cursor"), (Some("❖"), None));
         assert_eq!(look("opencode"), (Some("⊡"), None));
         assert_eq!(look("generic"), (None, None));
@@ -811,7 +812,6 @@ mod tests {
         let file = |name: &str| r.profile(name).unwrap().mcp.as_ref().unwrap().file(env);
         assert_eq!(file("claude").unwrap(), Path::new("/h/.claude.json"));
         assert_eq!(file("codex").unwrap(), Path::new("/c/config.toml"));
-        assert_eq!(file("gemini").unwrap(), Path::new("/h/.gemini/settings.json"));
         let agy = r.profile("antigravity").unwrap().mcp.as_ref().unwrap();
         assert_eq!(agy.cli, ["mcp"], "through `agy mcp`");
         assert!(r.profile("cursor").unwrap().mcp.is_none() && r.profile("sh").unwrap().mcp.is_none());

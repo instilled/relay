@@ -1,0 +1,28 @@
+# A test profile with the features no built-in profile uses: hooks with
+# `timeout` in milliseconds, the session named in the environment
+# (`from_env`), settings set with the hooks, and Relay's MCP server written
+# into its settings file by Relay itself (`mcpServers.relay`), with a note.
+kind: agent
+bins: [xagent]
+resume: ["--resume", "{session}"]
+sessions:
+  hooks:
+    file: ["$XAGENT_HOME/.xagent/settings.json", "~/.xagent/settings.json"]
+    timeout: 2s
+    unit: ms
+    from_env: { session_id: XAGENT_SESSION_ID, cwd: XAGENT_CWD }
+    events:
+      SessionStart: started
+      BeforeAgent: { state: working, prompt: true }
+      Notification:
+        by: notification_type
+        ToolPermission: { state: needs, waiting_for: "permission prompt" }
+      AfterTool: carries-on
+      AfterAgent: idle
+      SessionEnd: ended
+    settings:
+      ui.useAlternateBuffer: true
+  nudge: "\r"
+mcp:
+  file: ["$XAGENT_HOME/.xagent/settings.json", "~/.xagent/settings.json"]
+  note: xagent mcp format unverified

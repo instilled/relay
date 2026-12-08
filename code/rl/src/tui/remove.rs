@@ -335,7 +335,7 @@ mod tests {
         for live in [true, false] {
             let status = Some(if live { Status::Live } else { ended() });
             let mut held = row("r:a1", Source::Held);
-            held.harness = "gemini".into();
+            held.harness = "antigravity".into();
             let asks: Vec<(String, String, String)> = [natives("claude", live), natives("codex", live), held]
                 .iter()
                 .map(|r| {
@@ -359,7 +359,7 @@ mod tests {
             let whose: Vec<&str> = asks.iter().map(|(_, _, w)| w.as_str()).collect();
             assert_eq!(
                 whose,
-                ["a1 · claude", "a1 · codex", "a1 · gemini"],
+                ["a1 · claude", "a1 · codex", "a1 · antigravity"],
                 "only who it is differs"
             );
         }

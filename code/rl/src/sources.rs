@@ -717,7 +717,7 @@ mod tests {
         Held {
             meta: Meta {
                 name: name.into(),
-                harness: if kind == RunKind::Shell { "sh" } else { "gemini" }.into(),
+                harness: if kind == RunKind::Shell { "sh" } else { "antigravity" }.into(),
                 kind,
                 cwd: "/w/api".into(),
                 argv: vec!["x".into()],
@@ -798,19 +798,19 @@ mod tests {
 
     #[test]
     fn a_relay_held_sessions_hook_word_is_not_a_row_of_its_own() {
-        let mut h = held("api-gemini", RunKind::Agent, Status::Live);
-        h.hook = Some(hook("gemini", "g-1", Said::Waiting, Some("permission prompt")));
+        let mut h = held("api-agy", RunKind::Agent, Status::Live);
+        h.hook = Some(hook("antigravity", "g-1", Said::Waiting, Some("permission prompt")));
         let mut by_id = held("api-claude", RunKind::Agent, Status::Live);
         by_id.hook = Some(hook("claude", "c-1", Said::Busy, None));
         let hooked = [
-            hook("gemini", "g-1", Said::Waiting, None),
+            hook("antigravity", "g-1", Said::Waiting, None),
             hook("claude", "c-1", Said::Busy, None),
         ];
         let rows = rows(&[h, by_id], &hooked, &[]);
         let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(keys, ["r:api-gemini", "r:api-claude"]);
+        assert_eq!(keys, ["r:api-agy", "r:api-claude"]);
         assert_eq!(rows[0].words, "needs you");
-        assert_eq!(rows[0].attach, Attach::Held("api-gemini".into()));
+        assert_eq!(rows[0].attach, Attach::Held("api-agy".into()));
     }
 
     #[test]
@@ -820,7 +820,7 @@ mod tests {
             h.state = Some(seen(detail, last));
             h.hook = hook_detail.map(|d| HookState {
                 at: at(10),
-                ..hook("gemini", "g", Said::Busy, Some(d))
+                ..hook("antigravity", "g", Said::Busy, Some(d))
             });
             rows(&[h], &[], &[]).remove(0).summary
         };
@@ -883,16 +883,9 @@ mod tests {
             panic!("{:?}", r.attach);
         };
         assert_eq!(start.resume.as_deref(), Some("0123456789"));
-        // Gemini has none: Relay holds it.
-        let r = rows(&[], &[hook("gemini", "g-1", Said::Idle, None)], &[]).remove(0);
-        let Attach::CarryOn(start) = &r.attach else {
-            panic!("{:?}", r.attach);
-        };
-        assert_eq!(
-            harness("gemini").unwrap().start(start).unwrap(),
-            rl_detect::harness::Started::Held(vec!["--resume".into(), "g-1".into()]),
-            "held, its profile's resume"
-        );
+        // Antigravity's profile has no `resume`: nothing carries it on.
+        let r = rows(&[], &[hook("antigravity", "g-1", Said::Idle, None)], &[]).remove(0);
+        assert_eq!(r.attach, Attach::None, "no resume");
         // Codex's conversation is a thread on its daemon: resumed there,
         // never held.
         let r = rows(&[], &[hook("codex", "t-1", Said::Idle, None)], &[]).remove(0);
@@ -913,12 +906,12 @@ mod tests {
     fn a_hooked_row_is_not_carried_on_before_its_harness_has_said_what_runs_in_its_background() {
         let hooked = [
             hook("claude", "c-1", Said::Idle, None),
-            hook("gemini", "g-1", Said::Idle, None),
+            hook("codex", "t-1", Said::Idle, None),
         ];
         let none = BTreeSet::new();
         let r = super::rows(&[], &hooked, &[], &none);
         assert_eq!(r[0].attach, Attach::None, "claude may run it already");
-        assert!(matches!(r[1].attach, Attach::CarryOn(_)), "gemini has no background");
+        assert!(matches!(r[1].attach, Attach::Argv(_)), "codex resumes it on its daemon");
         let claude: BTreeSet<String> = ["claude".to_string()].into();
         let r = super::rows(&[], &hooked, &[], &claude);
         assert!(matches!(r[0].attach, Attach::CarryOn(_)));
@@ -978,9 +971,9 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("src")).unwrap();
-        let mut in_repo = hook("gemini", "g-1", Said::Busy, None);
+        let mut in_repo = hook("antigravity", "g-1", Said::Busy, None);
         in_repo.cwd = repo.join("src");
-        let mut plain = hook("gemini", "g-2", Said::Busy, None);
+        let mut plain = hook("antigravity", "g-2", Said::Busy, None);
         plain.cwd = tmp.path().to_path_buf();
         let r = rows(&[], &[in_repo, plain], &[]);
         assert_eq!(r[0].repo.as_deref(), Some(repo.as_path()));
@@ -997,7 +990,7 @@ mod tests {
         let wt = repo.join(".claude/worktrees/foo");
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::write(wt.join(".git"), format!("gitdir: {}\n", entry.display())).unwrap();
-        let mut in_wt = hook("gemini", "g-1", Said::Busy, None);
+        let mut in_wt = hook("antigravity", "g-1", Said::Busy, None);
         in_wt.cwd = wt.clone();
         let r = rows(&[], &[in_wt], &[]);
         assert_eq!(r[0].repo.as_deref(), Some(repo.as_path()));

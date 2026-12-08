@@ -101,13 +101,13 @@ mod tests {
     fn what_you_typed_into_a_session_is_kept_by_its_time_past_the_attach() {
         let tmp = tempfile::tempdir().unwrap();
         let home = Home::at(tmp.path().to_path_buf());
-        assert_eq!(typed_at(&home, "gemini", "g1"), None);
-        let you = mark(&home, "gemini", "g1").unwrap();
-        typed(&typed_path(&home, "gemini", "g1"));
+        assert_eq!(typed_at(&home, "antigravity", "g1"), None);
+        let you = mark(&home, "antigravity", "g1").unwrap();
+        typed(&typed_path(&home, "antigravity", "g1"));
         drop(you);
-        let at = typed_at(&home, "gemini", "g1").unwrap();
+        let at = typed_at(&home, "antigravity", "g1").unwrap();
         assert!(at.elapsed().unwrap() < std::time::Duration::from_secs(5));
-        assert!(!is(&home, "gemini", "g1"), "the typing file is no mark");
-        assert_eq!(typed_at(&home, "gemini", "other"), None);
+        assert!(!is(&home, "antigravity", "g1"), "the typing file is no mark");
+        assert_eq!(typed_at(&home, "antigravity", "other"), None);
     }
 }
