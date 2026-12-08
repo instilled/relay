@@ -95,18 +95,14 @@ pub async fn run(home: &Home) -> Result<()> {
     result
 }
 
-/// SPIKE `rl edit`: the reader alone, on `reply`, its `s` writing the notes
-/// into `into` (the harness's prompt file) and done. `q` leaves `into` as it
-/// was.
-pub async fn edit(home: &Home, reply: &std::path::Path, into: &std::path::Path) -> Result<()> {
+/// `rl edit`: the reader alone, on `harness`'s last reply (`reply`), its
+/// `s` writing the notes into `into` (the harness's prompt file) and done.
+/// `q` leaves `into` as it was. The agent's folder is this one's: the
+/// harness starts its editor where it works.
+pub async fn edit(home: &Home, reply: &std::path::Path, into: &std::path::Path, harness: &str) -> Result<()> {
     home.ensure_store()?;
-    let mut app = App::new(home.clone())?;
-    app.edit_into = Some(into.to_path_buf());
-    let base = reply.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    app.open_file(reply.to_path_buf(), &base, None);
-    if app.reader.is_none() {
-        anyhow::bail!("the reply could not be opened");
-    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut app = App::editing(home.clone(), reply, into, harness, &cwd)?;
     guard_panics();
     let (mut terminal, settling) = take_screen();
     let mut title = String::new();

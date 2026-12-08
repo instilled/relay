@@ -86,13 +86,10 @@ enum Command {
     },
     /// The harnesses found, their versions, and what drift Relay noticed.
     Doctor,
-    /// SPIKE: the editor a harness's `ctrl+g` starts: annotate its last
-    /// reply into the prompt. `--record` is its `Stop` hook.
-    Edit {
-        #[arg(long)]
-        record: bool,
-        file: Option<PathBuf>,
-    },
+    /// The editor a harness's `ctrl+g` starts on its prompt: its last reply
+    /// in the reader, the notes on it put in the prompt; any other file in
+    /// your own editor.
+    Edit { file: PathBuf },
 }
 
 #[tokio::main]
@@ -184,12 +181,8 @@ async fn run(cli: Cli) -> Result<()> {
             )
         }
         Command::Doctor => rl::drift::doctor(&home, &mut std::io::stdout()),
-        Command::Edit { record: true, file } => {
-            rl::annotate::record(&home, file.as_deref().and_then(|f| f.to_str()));
-            Ok(())
-        }
-        Command::Edit { file: Some(file), .. } => rl::annotate::edit(&home, &file).await,
-        Command::Edit { .. } => anyhow::bail!("rl edit <file>"),
+        // Exits as your own editor does, where it is that.
+        Command::Edit { file } => rl::annotate::edit(&home, &file).await,
         // Blocks on stdin; the harnesses it asks block too.
         Command::Mcp { harness } => tokio::task::spawn_blocking(move || rl::mcp::run(&home, &harness)).await?,
     }

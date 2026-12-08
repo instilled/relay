@@ -583,7 +583,8 @@ pub fn agent_among(table: &HashMap<u32, (u32, String)>, me: u32, agent: &str) ->
 
 const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "fish", "ksh"];
 
-fn names(args: &str, agent: &str) -> bool {
+/// Whether the command line `args` names `agent` (`agent_among`'s rule).
+pub(crate) fn names(args: &str, agent: &str) -> bool {
     let mut words = args.split_whitespace();
     let Some(program) = words.next() else { return false };
     let base = |w: &str| w.rsplit('/').next().unwrap_or(w).trim_start_matches('-').to_string();

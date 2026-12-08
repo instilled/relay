@@ -741,3 +741,139 @@ async fn a_project_without_markdown_says_so() {
     press(&mut app, KeyCode::Enter);
     assert!(app.reader.is_none(), "nothing to open");
 }
+
+/// The reader as `rl edit` opens it: claude's last reply (the fixture's
+/// doc) kept as a file to read, the prompt's file holding `typed`, the
+/// agent working in the fixture's repo.
+fn editing(f: &Fixture) -> (App, PathBuf) {
+    let reply = crate::annotate::reply_copy(&f.home, "claude", &doc()).unwrap();
+    let into = f.repo.parent().unwrap().join("claude-prompt-1.md");
+    if !into.exists() {
+        std::fs::write(&into, "typed").unwrap();
+    }
+    let app = App::editing(f.home.clone(), &reply, &into, "claude", &f.repo).unwrap();
+    screen(&app, 100, 30);
+    (app, into)
+}
+
+fn reply_notes(f: &Fixture, app: &App) -> Vec<notes::Note> {
+    notes::load(&f.home, &app.reader.as_ref().unwrap().path).unwrap()
+}
+
+/// A note on the block at the top: `text`.
+fn draft(app: &mut App, text: &str) {
+    press(app, KeyCode::Char('v'));
+    press(app, KeyCode::Char('c'));
+    typed(app, text);
+    press(app, KeyCode::Enter);
+}
+
+/// `q` until the reader is shut (it lets go of a selection first).
+fn leave(app: &mut App) {
+    for _ in 0..3 {
+        if app.reader.is_none() {
+            return;
+        }
+        press(app, KeyCode::Char('q'));
+    }
+    assert!(app.reader.is_none(), "q leaves");
+}
+
+#[tokio::test]
+async fn edit_s_writes_prompt_and_quits() {
+    let f = fixture();
+    checkout(&f);
+    let (mut app, into) = editing(&f);
+    let s = shown(&app);
+    let mut head = s.lines();
+    let first = head.next().unwrap();
+    assert!(first.contains("claude · last reply · shop ⎇ trunk"), "{s}");
+    let age = first.split_whitespace().last().unwrap();
+    assert!(
+        age.ends_with('s') && age.starts_with(|c: char| c.is_ascii_digit()),
+        "its age: {s}"
+    );
+    assert!(
+        head.next()
+            .unwrap()
+            .contains("s puts notes in the prompt · q leaves it as it was"),
+        "{s}"
+    );
+    draft(&mut app, "why early?");
+    let drafts = reply_notes(&f, &app);
+    assert_eq!(drafts.len(), 1);
+    press(&mut app, KeyCode::Char('s'));
+    assert!(app.quit, "s is done");
+    let written = std::fs::read_to_string(&into).unwrap();
+    assert_eq!(written, crate::annotate::prompt_text("typed", &drafts));
+    assert_eq!(written, "> # Plan\n\nwhy early?\n\ntyped");
+    let after = reply_notes(&f, &app);
+    assert!(after.iter().all(|n| n.state == notes::State::Sent), "{after:?}");
+}
+
+#[tokio::test]
+async fn edit_q_leaves_prompt() {
+    let f = fixture();
+    let (mut app, into) = editing(&f);
+    draft(&mut app, "later");
+    leave(&mut app);
+    assert_eq!(std::fs::read_to_string(&into).unwrap(), "typed", "as it was");
+    assert!(!app.quit, "only the reader is left");
+}
+
+#[tokio::test]
+async fn edit_s_without_drafts_stays() {
+    let f = fixture();
+    let (mut app, into) = editing(&f);
+    press(&mut app, KeyCode::Char('s'));
+    assert!(!app.quit && app.reader.is_some());
+    assert_eq!(
+        app.flashing(),
+        Some("no notes yet · v or a drag picks, c writes a note")
+    );
+    assert_eq!(std::fs::read_to_string(&into).unwrap(), "typed");
+}
+
+#[tokio::test]
+async fn edit_t_is_refused() {
+    let f = fixture();
+    let (mut app, _) = editing(&f);
+    let not_here = Some("not here: ctrl+g annotates the last reply");
+    press(&mut app, KeyCode::Char('t'));
+    assert!(app.reader.as_ref().unwrap().to.is_none());
+    assert_eq!(app.flashing(), not_here);
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.flashing(), not_here);
+    app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    assert!(app.picker.is_none());
+    assert_eq!(app.flashing(), not_here);
+    // `/open`, with or without a file.
+    app.open_reader("docs/plan.md");
+    assert_eq!(app.flashing(), not_here);
+    app.open_picker();
+    assert!(app.picker.is_none());
+    assert_eq!(app.flashing(), not_here);
+    assert!(
+        app.reader.as_ref().unwrap().path.starts_with(f.home.path()),
+        "still the reply"
+    );
+}
+
+#[tokio::test]
+async fn edit_drafts_kept_for_same_reply_path() {
+    let f = fixture();
+    let (mut app, _) = editing(&f);
+    let path = app.reader.as_ref().unwrap().path.clone();
+    draft(&mut app, "keep me");
+    leave(&mut app);
+    drop(app);
+    // ctrl+g again on the same reply: the same file, the draft on it.
+    let (app, _) = editing(&f);
+    assert_eq!(app.reader.as_ref().unwrap().path, path);
+    let n = reply_notes(&f, &app);
+    assert_eq!(n.len(), 1);
+    assert_eq!((n[0].text.as_str(), n[0].state), ("keep me", notes::State::Draft));
+    // Another reply is another file.
+    let other = crate::annotate::reply_copy(&f.home, "claude", "a new reply").unwrap();
+    assert_ne!(std::fs::canonicalize(other).unwrap(), path);
+}

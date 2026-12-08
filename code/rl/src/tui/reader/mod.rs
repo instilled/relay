@@ -570,6 +570,9 @@ impl App {
     /// `/open`: the file `arg` names in the reader, its notes going to the
     /// session under the cursor.
     pub(super) fn open_reader(&mut self, arg: &str) {
+        if self.edit_refuses() {
+            return;
+        }
         let base = self.reading_folder();
         let path = match file_of(arg, &base) {
             Ok(p) => p,
@@ -599,12 +602,7 @@ impl App {
                 let names = Names::new(&self.config.list.names);
                 let real = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
                 if top.is_some() {
-                    let project = crate::git::project(&dir).unwrap_or_else(|| real.clone());
-                    let branch = crate::git::checkout(&dir).map(|c| c.head().to_string());
-                    r.project = Some(match branch.filter(|b| !b.is_empty()) {
-                        Some(b) => format!("{} ⎇ {b}", names.workspace(&project)),
-                        None => names.workspace(&project),
-                    });
+                    r.project = self.project_words(&dir);
                 } else if path.starts_with(&real) {
                     r.project = Some(names.workspace(base));
                 }
@@ -617,6 +615,18 @@ impl App {
             }
             Err(why) => self.say(why),
         }
+    }
+
+    /// `<project> ⎇ <branch>` of the checkout `dir` is in, as the list
+    /// names the project; none outside a checkout.
+    fn project_words(&self, dir: &Path) -> Option<String> {
+        let project = crate::git::project(dir)?;
+        let name = Names::new(&self.config.list.names).workspace(&project);
+        let branch = crate::git::checkout(dir).map(|c| c.head().to_string());
+        Some(match branch.filter(|b| !b.is_empty()) {
+            Some(b) => format!("{name} ⎇ {b}"),
+            None => name,
+        })
     }
 
     /// What `git status` says of the reader's file, asked off the list's
@@ -795,11 +805,14 @@ impl App {
     pub fn send_notes(&mut self) {
         let Some(r) = self.reader.as_ref() else { return };
         let drafts = r.drafts_now();
+        if let Some(into) = self.edit_into.clone() {
+            if drafts.is_empty() {
+                return self.say("no notes yet · v or a drag picks, c writes a note");
+            }
+            return self.notes_into_prompt(&into, &drafts);
+        }
         if drafts.is_empty() {
             return self.say("no drafts to send · v or a click picks a block, c writes a note");
-        }
-        if let Some(into) = self.edit_into.clone() {
-            return self.notes_into_prompt(&into, &drafts);
         }
         let Some(row) = r.target.as_ref().and_then(|k| self.rows.iter().find(|x| &x.key == k)) else {
             self.open_targets();
@@ -837,22 +850,60 @@ impl App {
     }
 }
 
+/// What `rl edit` says of what only the list's reader does.
+pub const NOT_HERE: &str = "not here: ctrl+g annotates the last reply";
+
 impl App {
-    /// SPIKE `rl edit`: the drafts, quoted and commented as you would type
-    /// them, after what the prompt already held; the notes cleared, and the
-    /// editor done, so the harness puts the file back in its prompt.
+    /// `rl edit`'s reader: on `reply`, `harness`'s last reply, its notes
+    /// going into the prompt file `into`; the header names the project and
+    /// branch of `cwd`, where the agent works.
+    pub fn editing(home: Home, reply: &Path, into: &Path, harness: &str, cwd: &Path) -> anyhow::Result<App> {
+        let mut app = App::new(home)?;
+        app.edit_into = Some(into.to_path_buf());
+        app.edit_harness = harness.to_string();
+        let base = reply.parent().map(Path::to_path_buf).unwrap_or_default();
+        app.open_file(reply.to_path_buf(), &base, None);
+        let at = app.project_words(cwd);
+        let Some(r) = app.reader.as_mut() else {
+            anyhow::bail!("the reply could not be opened: {}", reply.display());
+        };
+        r.project = at;
+        Ok(app)
+    }
+
+    /// Whether this is `rl edit`'s reader, where only the reply is: then it
+    /// says so.
+    pub(in crate::tui) fn edit_refuses(&mut self) -> bool {
+        let refuses = self.edit_into.is_some();
+        if refuses {
+            self.say(NOT_HERE);
+        }
+        refuses
+    }
+
+    /// `rl edit`'s `s`: the drafts, quoted and commented as you would type
+    /// them, before what the prompt already held; the drafts marked sent
+    /// (to the harness), and the editor done, so the harness puts the file
+    /// back in its prompt.
     fn notes_into_prompt(&mut self, into: &Path, drafts: &[Note]) {
         let had = std::fs::read_to_string(into).unwrap_or_default();
         let text = crate::annotate::prompt_text(&had, drafts);
-        match std::fs::write(into, text) {
-            Ok(()) => {
-                if let Some(r) = self.reader.as_ref() {
-                    let _ = notes::change(&self.home, &r.path, |ns| ns.clear());
-                }
-                self.quit = true;
-            }
-            Err(e) => self.say(format!("not written to the prompt: {e}")),
+        if let Err(e) = std::fs::write(into, text) {
+            return self.say(format!("not written to the prompt: {e}"));
         }
+        if let Some(r) = self.reader.as_ref() {
+            let ids: Vec<&str> = drafts.iter().map(|n| n.id.as_str()).collect();
+            let now = jiff::Timestamp::now();
+            let to = self.edit_harness.clone();
+            let _ = notes::change(&self.home, &r.path, |ns| {
+                for n in ns.iter_mut().filter(|n| ids.contains(&n.id.as_str())) {
+                    n.state = State::Sent;
+                    n.sent_to = Some(to.clone());
+                    n.sent_at = Some(now);
+                }
+            });
+        }
+        self.quit = true;
     }
 }
 

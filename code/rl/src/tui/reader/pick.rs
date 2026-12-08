@@ -994,6 +994,9 @@ impl App {
     /// `ctrl+p`, or `/open` alone: the picker over the project of the row
     /// under the cursor, its files asked for off the list's thread.
     pub(in crate::tui) fn open_picker(&mut self) {
+        if self.edit_refuses() {
+            return;
+        }
         let folder = self.reading_folder();
         let (target, first) = match self.selected() {
             Some(crate::rows::Line::Session(r)) => (Some(r.key.clone()), written(r)),

@@ -270,9 +270,11 @@ pub struct App {
     pub flash: Option<(String, Instant)>,
     pub arm: Option<Arm>,
     pub quit: bool,
-    /// SPIKE `rl edit`: the editor file the reader's `s` writes the notes
-    /// into (quoted, for the harness's prompt), then quits.
+    /// `rl edit`: the harness's prompt file, which the reader's `s` writes
+    /// the notes into (quoted), then quits; the reader is all there is.
     pub edit_into: Option<std::path::PathBuf>,
+    /// `rl edit`: the harness whose last reply the reader is on.
+    pub edit_harness: String,
     /// The list as last built (`lines`); none once what it is built from
     /// changed (`rebuild`).
     built: RefCell<Option<Built>>,
@@ -338,6 +340,7 @@ impl App {
             arm: None,
             quit: false,
             edit_into: None,
+            edit_harness: String::new(),
             built: RefCell::new(None),
         };
         app.reload();
