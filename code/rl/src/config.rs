@@ -1,7 +1,7 @@
 //! `config.json` in the Relay home: the harnesses `new` offers, the header
 //! badges, the setup changes you declined, and how the list stands — its grouping, its toggles, and what you
 //! moved, hid, pinned, renamed and coloured, and the projects you added; the keys you set (`keys`) and what the
-//! reader never asks you to read (`reader.ignore`). Strict: a field this does not know is an error, not something to carry
+//! reader never asks you to read (`reader.ignore`) and the groups it puts the rest in (`reader.groups`). Strict: a field this does not know is an error, not something to carry
 //! along.
 
 use crate::keys::{Keys, KeysFile};
@@ -38,11 +38,63 @@ pub struct ReaderPrefs {
     /// passed over and said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignore: Option<Vec<String>>,
+    /// The groups the files to read fall in (`docs::Groups`), in order: a
+    /// file is the first's whose regex matches its path under its
+    /// checkout's root, else the implicit `rest`'s. None: one list, no tabs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupPrefs>,
 }
+
+/// One of `reader.groups`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupPrefs {
+    /// Its tab's name: unique, not empty, not `all`. `rest` names the
+    /// implicit group of what no other matches: it may set `quiet` only.
+    pub name: String,
+    /// Regexes over a path under its checkout's root; one that is no regex
+    /// is passed over and said, as `ignore`'s are.
+    #[serde(rename = "match", default, skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<String>,
+    /// Its files never want you: listed and marked, never counted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+}
+
+/// The implicit group of what no group of `reader.groups` matches.
+pub const REST: &str = "rest";
+/// The picker's tab of every group's files: no group's name.
+pub const ALL: &str = "all";
 
 impl ReaderPrefs {
     fn is_empty(&self) -> bool {
-        self.ignore.is_none()
+        self.ignore.is_none() && self.groups.is_empty()
+    }
+
+    /// What is wrong with `groups`: a name empty, taken twice, or `all`, or
+    /// a `match` on `rest`.
+    fn check(&self) -> std::result::Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for g in &self.groups {
+            let n = g.name.trim();
+            if n.is_empty() {
+                return Err("reader.groups: a group's name is empty".into());
+            }
+            if n == ALL {
+                return Err(format!(
+                    "reader.groups: {ALL:?} is the picker's tab of every file, not a group's name"
+                ));
+            }
+            if !seen.insert(n) {
+                return Err(format!("reader.groups: {n:?} is named twice"));
+            }
+            if n == REST && !g.matches.is_empty() {
+                return Err(format!(
+                    "reader.groups: {REST:?} is what no group matches: it takes \"quiet\" only, not \"match\""
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -238,6 +290,9 @@ impl Config {
             },
             Err(e) => return Err(e).with_context(|| format!("{}", path.display())),
         };
+        file.reader
+            .check()
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         let keys = Keys::parse(&file.keys).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         if let Some((k, v)) = file.list.colors.iter().find(|(_, v)| crate::colour::parse(v).is_none()) {
             anyhow::bail!(
@@ -445,6 +500,61 @@ mod tests {
         ] {
             std::fs::write(home.config_json(), text).unwrap();
             assert!(Config::load(&home).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn reader_groups_round_trip_and_a_bad_name_or_field_is_an_error() {
+        let (_t, home) = home();
+        std::fs::create_dir_all(home.path()).unwrap();
+        assert!(Config::load(&home).unwrap().reader.groups.is_empty(), "none: no tabs");
+        std::fs::write(
+            home.config_json(),
+            r#"{"reader": {"groups": [
+                {"name": "plans", "match": ["^docs/superpowers/", "(^|/)PLAN\\.md$"]},
+                {"name": "docs", "match": ["^docs/"], "quiet": true},
+                {"name": "rest", "quiet": true},
+                {"name": "odd", "match": ["("]}
+            ]}}"#,
+        )
+        .unwrap();
+        let c = Config::load(&home).expect("a bad regex is said, not refused");
+        let g = &c.reader.groups;
+        assert_eq!(
+            g.iter()
+                .map(|g| (g.name.as_str(), g.matches.len(), g.quiet))
+                .collect::<Vec<_>>(),
+            [
+                ("plans", 2, false),
+                ("docs", 1, true),
+                ("rest", 0, true),
+                ("odd", 1, false)
+            ]
+        );
+        assert_eq!(g[0].matches[1], r"(^|/)PLAN\.md$");
+        c.save(&home).unwrap();
+        assert_eq!(Config::load(&home).unwrap(), c);
+        let text = std::fs::read_to_string(home.config_json()).unwrap();
+        assert!(text.contains("\"match\"") && !text.contains("\"matches\""), "{text}");
+        for (bad, says) in [
+            (r#"[{"name": "a", "match": []}, {"name": "a"}]"#, "named twice"),
+            (r#"[{"name": "", "match": ["x"]}]"#, "empty"),
+            (r#"[{"name": "  "}]"#, "empty"),
+            (r#"[{"name": "all", "match": ["x"]}]"#, "\"all\""),
+            (r#"[{"name": "rest", "match": ["x"]}]"#, "\"rest\""),
+        ] {
+            std::fs::write(home.config_json(), format!(r#"{{"reader": {{"groups": {bad}}}}}"#)).unwrap();
+            let e = format!("{:#}", Config::load(&home).unwrap_err());
+            assert!(e.contains("reader.groups") && e.contains(says), "{bad}: {e}");
+        }
+        for bad in [
+            r#"[{"name": "a", "matches": ["x"]}]"#,
+            r#"[{"name": "a", "match": "x"}]"#,
+            r#"[{"match": ["x"]}]"#,
+            r#"{"plans": ["x"]}"#,
+        ] {
+            std::fs::write(home.config_json(), format!(r#"{{"reader": {{"groups": {bad}}}}}"#)).unwrap();
+            assert!(Config::load(&home).is_err(), "{bad}");
         }
     }
 

@@ -41,7 +41,7 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 | `notes/<project>-<hash>/<path>.json` | your notes on a file in the reader, by its path inside its checkout (every worktree of a repo shares them; outside git, `notes/<sha256 of path>.json`): draft, sent or resolved, each with the text it is on |
 | `wrote/<agent>/<id>.json`, `sessions/<name>/wrote.json` | the markdown a session wrote (its hooks) or asked you to read (`show`), newest first |
 | `read.json` | each file you have read in the reader, as it stood (its last change) then |
-| `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them). Strict: an unknown field (`reader.plans` too) is an error |
+| `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them), `reader.groups` (an ordered list of `{"name", "match": [regex], "quiet"}` over the same path: a file is the first group's whose regex matches, after `ignore`, else the implicit `rest`'s; names unique, not empty, not `all`; a `rest` entry takes `quiet` only, a `match` on it is an error; a bad regex is skipped and said as `ignore`'s are; none, or `rest` alone: one list, no tabs, no group named). Strict: an unknown field (`reader.plans`, or one in a group, too) is an error |
 | `detect/*.yaml`, `plugins/` | your profile overrides; badge scripts (`gh-pr`) |
 | `drift/` | what Relay noticed a harness change in |
 | `trace.log` | phase timings, only under `RL_TRACE=1` |
@@ -86,7 +86,11 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   what the branch added or changed since the default branch, `docs/branch.rs`, diffed once per
   HEAD, listed only and never to read), then what changed or is on the branch only in the
   project's other worktrees, with their branch; on no session, every checkout's together, newest first; one row per path inside the
-  checkout, its copies with other text under `→`; found off the UI thread) draws a markdown file (`md`: pulldown-cmark with source
+  checkout, its copies with other text under `→`; found off the UI thread; with `reader.groups`, its
+  title has a tab per group with files, `all 9 │ plans 3 │ docs 4 │ rest 2` (counts of what the
+  filter leaves, which searches the tab shown), `tab`/`shift+tab` or a click switch them, the last
+  one chosen kept for the next picker while the list runs, and on a narrow box the tabs lose their
+  counts, then all but the one shown, before the title does) draws a markdown file (`md`: pulldown-cmark with source
   offsets, syntect for code) over the whole screen, under a header that keeps its context in sight:
   project, branch and path inside the checkout (and the branches holding other text of it, `w`
   to switch), what `git status` says of it (asked off the UI thread with the file's check)
@@ -96,8 +100,8 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   changes (looked at every second), else shown as orphaned; notes live in `notes/`, never in the
   file. `s` sends the drafts as one mail from `you` to the row it was opened from, or the one `t`
   picks, through the same `mcp::deliver` as `send`; an agent answers with `resolve`. Where a
-  session wrote the file, the header says `by` it, then `to read` and how it stood when opened
-  (`read me`, `updated`, `✓ sent`).
+  session wrote the file, the header says `by` it, then `to read`, its group where there are
+  groups, and how it stood when opened (`to read · plans · read me`, `updated`, `✓ sent`).
 - **What a session wrote** (`docs.rs`, `store/wrote.rs`). Claude's `PostToolUse` (Write, Edit,
   MultiEdit; the profile's `wrote`) has `rl hook` keep each markdown file it wrote. Where a session
   works in a worktree of its own, `git --no-optional-locks status` there (`docs/sweep.rs`: off the
@@ -110,7 +114,10 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   unless its path from its checkout's root matches `reader.ignore` (defaults `^\.[^/]+/`, any
   hidden top folder, and `(^|/)CHANGELOG\.md$`; yours replace them; a bad regex is skipped and
   said in the footer and by `rl doctor`); MCP `show(path, note?)` makes one to read whatever its
-  path. Each stands as `read me` (never opened, or changed since you read it as it stood:
+  path. Each falls in a group of `reader.groups` (the first that matches, else `rest`), named
+  before it in the tag (`▤ plans · plan.md · read me`); a `quiet` group's files never want you
+  (not sorted, counted, `◌ hidden`, nor `ctrl+]`'s; still listed, `▤ read me` dim in the picker),
+  and name the tag, dimly, only where no other file has something to say. Each stands as `read me` (never opened, or changed since you read it as it stood:
   `read.json`), `N notes unsent`, `✓ sent`, `updated` (changed after the notes went), or quiet.
   The row's tag names the one with something to say, unread first: `▤ plan.md · read me` (rose;
   `· updated` too), `· 2 notes unsent` (amber), `· ✓ sent` (dim); several unread, `▤ 3 to read`;
