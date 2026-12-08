@@ -87,6 +87,10 @@ setup does:
   add --scope user`, Antigravity's through `agy mcp add`, so those CLIs must be on `PATH`).
 - for Claude, sets `leftArrowOpensAgents: false` in `~/.claude.json`, so `←` doesn't open Claude's
   agents view: Relay's list is that view.
+- writes `config.schema.json` and `config.md` beside `config.json` (the list rewrites them when
+  missing or stale): put `"$schema": "./config.schema.json"` in your config for an editor to check
+  it; `config.md` is the guide an agent reads to change your config for you (`/config` below).
+  Relay writes nothing into your agents' own skills or instructions for this.
 
 While a harness on `PATH` needs setting up (installed later, or `rl` moved), the list's footer says
 `setup needed: codex · /setup`. Without a terminal, or for scripts:
@@ -216,6 +220,7 @@ nothing.
 | `/agents` `/shells` `/hidden` | show agents, shells, hidden |
 | `/group` | by project or by state |
 | `/default <harness\|shell>` | what a line naming no harness starts (`list.default` in `config.json`) |
+| `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |
 | `/report [dismiss]` | report a harness change (below), or dismiss it |
 | `/help` | the keys |

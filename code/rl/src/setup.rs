@@ -63,6 +63,9 @@ pub fn run(
         config.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
         config.save(home)?;
     }
+    if !remove {
+        crate::schema::ensure(home)?;
+    }
     if lines.is_empty() {
         lines.push("nothing to change".into());
     }
@@ -351,7 +354,8 @@ pub fn remember(home: &Home, host: &Host) -> Result<()> {
     let harnesses = select(&registry, &[], false, &|p| (host.bin_of)(p))?;
     let mut config = Config::load(home)?;
     config.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
-    config.save(home)
+    config.save(home)?;
+    crate::schema::ensure(home).map(|_| ())
 }
 
 /// Writes `config.json` where there is none yet, so the first start's
@@ -649,6 +653,20 @@ mod tests {
         );
         assert_eq!(f.json(".claude.json")["leftArrowOpensAgents"], json!(false));
         assert!(lines.iter().any(|l| l.starts_with("codex: hooks installed")));
+        assert!(lines.iter().all(|l| !l.contains("skill")), "{lines:?}");
+        for dir in [".claude", ".codex", ".agents", ".gemini", ".gemini/config"] {
+            assert!(!f.dir.join(dir).join("skills").exists(), "no skill in {dir}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(crate::schema::path(&f.home)).unwrap(),
+            crate::schema::text(),
+            "the schema beside the config"
+        );
+        assert_eq!(
+            std::fs::read_to_string(crate::config_guide::path(&f.home)).unwrap(),
+            crate::config_guide::text(),
+            "and the guide"
+        );
         assert!(lines.iter().any(|l| l.contains(
             "gemini: hooks installed · mcp relay registered (~/.gemini/settings.json) (gemini mcp format unverified)"
         )));
@@ -848,6 +866,8 @@ mod tests {
         assert!(!f.home.config_json().exists());
         remember(&f.home, &host).unwrap();
         assert!(f.home.config_json().exists());
+        assert!(crate::schema::path(&f.home).exists(), "and the schema");
+        assert!(crate::config_guide::path(&f.home).exists(), "and the guide");
     }
 
     #[test]
