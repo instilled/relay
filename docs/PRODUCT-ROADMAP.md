@@ -38,4 +38,6 @@ socket paths kept under macOS's 104 bytes (`rl-core`, hashed when long). The mar
 or phrase go back to the session as mail, and every markdown file a session wrote is one to read
 until opened, unless `reader.ignore` says not or it lies outside the session's project; a cheap git sweep sees writes in a session's own
 worktree, and `ctrl+p` lists what its branch committed first (`▤ on branch`). `rl rm` waits out a
-closing holder's last write (#252). Git has the rest.
+closing holder's last write (#252). Markdown falls in groups you name (`reader.groups`, tabs in the picker, `quiet`)
+(#253); `~/.relay/config.md` and `config.schema.json` guide an agent through Relay's settings, and
+`/config <request>` asks the selected one to make a change (#254). Git has the rest.
