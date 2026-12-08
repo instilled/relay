@@ -284,6 +284,10 @@ impl Harness for StandIn {
         self.inner.caller(env)
     }
 
+    fn annotate(&self) -> Option<&rl_detect::registry::Annotate> {
+        self.inner.annotate()
+    }
+
     fn check(&self) -> rl_detect::harness::Compat {
         self.inner.check()
     }

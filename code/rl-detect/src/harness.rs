@@ -626,6 +626,9 @@ pub trait Harness: Send + Sync {
     /// How it stands against what Relay uses of it; what is off is drift,
     /// noticed as it is found.
     fn check(&self) -> Compat;
+    /// How ctrl+g in a session of it reaches its editor and its last reply,
+    /// as its profile says; none where Relay does not annotate it.
+    fn annotate(&self) -> Option<&crate::registry::Annotate>;
 }
 
 /// What Relay holds of a harness without a background of its own, or for
@@ -864,6 +867,10 @@ impl Harness for Held {
 
     fn caller(&self, _: &dyn Fn(&str) -> Option<String>) -> Option<String> {
         None
+    }
+
+    fn annotate(&self) -> Option<&crate::registry::Annotate> {
+        self.profile.annotate.as_ref()
     }
 
     fn check(&self) -> Compat {
@@ -1133,6 +1140,16 @@ pub fn said(e: anyhow::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_harness_has_the_annotate_its_profile_says() {
+        let r = crate::registry::Registry::builtin();
+        for name in ["claude", "codex", "antigravity", "sh", "gemini"] {
+            let p = r.profile(name).unwrap();
+            assert_eq!(of(p, None).annotate(), p.annotate.as_ref(), "{name}");
+        }
+        assert!(of(r.profile("claude").unwrap(), None).annotate().is_some());
+    }
 
     #[test]
     fn a_run_says_what_it_printed_and_why_it_did_not() {
