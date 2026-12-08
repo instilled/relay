@@ -9,7 +9,11 @@
 //! first, newest first; elsewhere the folder is walked a few levels down. The files the
 //! row's session wrote come before all of them, those you have not read
 //! first (`docs`). Found off the list's thread, so a big repository never holds a
-//! key up.
+//! key up, in two goes (`Phase`): its own checkout's shown as soon as they
+//! are in, then all of them, the other worktrees' taken from the sweeps where
+//! they asked lately (`docs::sweep::Sweeps::seen`) and asked `AT_ONCE` at a
+//! time where not. Opened again over the same folder, the list last found
+//! shows at once till the fresh one takes its place (`Picker::replace`).
 
 use crate::docs::{Groups, Ignore};
 use crate::md::width;
@@ -36,12 +40,9 @@ const DEPTH: usize = 4;
 /// Folders never walked into.
 const SKIP: [&str; 2] = ["node_modules", "target"];
 
-/// What `git status` says of a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Mark {
-    Changed,
-    New,
-}
+pub use crate::docs::Mark;
+use crate::docs::status_marks;
+use crate::docs::sweep::{self, Seen, Sweeps};
 
 /// A file that can be opened: its path under its checkout, where it is,
 /// what git says of it, and when it was last changed.
@@ -168,15 +169,51 @@ pub fn candidates(dir: &Path) -> Vec<Cand> {
 /// worktrees; newest first in each (`rank`). For no session in particular:
 /// every checkout's together, newest first. A file on a branch whose path
 /// `ignore` matches is listed as any other, not as on the branch.
+/// (The picker itself finds them in two goes: `App::open_picker_in`.)
+#[cfg(test)]
 pub fn found(dir: &Path, own: bool, ignore: &Ignore) -> Vec<Cand> {
+    merged(mine(dir, ignore), elsewhere(dir, ignore, None).0, own)
+}
+
+/// The files of the picker's own checkout (`dir`'s): `candidates`, those
+/// its branch added or changed marked so (`mark_branch`). What the picker
+/// shows first, before the other worktrees' are in.
+pub fn mine(dir: &Path, ignore: &Ignore) -> Vec<Cand> {
     let mut mine = candidates(dir);
     mark_branch(&mut mine, dir, ignore);
-    let mut out = fold(mine, elsewhere(dir, ignore));
+    mine
+}
+
+/// The picker's own checkout's files (`mine`) and the other worktrees'
+/// (`elsewhere`) as it lists them: folded by path (`fold`), in `rank`'s
+/// order for a session (`own`), else newest first; at most `MOST`.
+pub fn merged(mine: Vec<Cand>, others: Vec<Cand>, own: bool) -> Vec<Cand> {
+    let mut out = fold(mine, others);
+    sorted(&mut out, own);
+    out.truncate(MOST);
+    out
+}
+
+fn sorted(cands: &mut [Cand], own: bool) {
     if own {
-        rank_order(&mut out);
+        rank_order(cands);
     } else {
-        out.sort_by(|a, b| b.at.cmp(&a.at).then(a.rel.cmp(&b.rel)));
+        cands.sort_by(|a, b| b.at.cmp(&a.at).then(a.rel.cmp(&b.rel)));
     }
+}
+
+/// A list last found (`stale`) with its own checkout's files now found
+/// again (`mine`, as `merged` lists them alone): those, and what the stale
+/// list had only in the other worktrees, till those are found again too.
+pub fn over_stale(mine: Vec<Cand>, stale: &[Cand], own: bool) -> Vec<Cand> {
+    let mut out = mine;
+    let kept: Vec<Cand> = stale
+        .iter()
+        .filter(|c| c.branch.is_some() && !out.iter().any(|m| m.rel == c.rel))
+        .cloned()
+        .collect();
+    out.extend(kept);
+    sorted(&mut out, own);
     out.truncate(MOST);
     out
 }
@@ -244,26 +281,70 @@ fn one_of(own: Option<Cand>, others: Vec<Cand>) -> Cand {
     let mut all: Vec<Cand> = Vec::new();
     all.extend(own);
     all.extend(others);
-    let mut kept: Vec<Cand> = Vec::new();
+    if all.len() == 1 {
+        return all.remove(0);
+    }
+    // Each one's size once: only those of the same size are read.
+    let mut kept: Vec<(Cand, Option<u64>)> = Vec::new();
     for c in all {
-        if !kept.iter().any(|k| same(&k.full, &c.full)) {
-            kept.push(c);
+        let n = size(&c.full);
+        if !kept
+            .iter()
+            .any(|(k, m)| k.full == c.full || (n.is_some() && *m == n && same_bytes(&k.full, &c.full)))
+        {
+            kept.push((c, n));
         }
     }
-    let mut first = kept.remove(0);
-    first.copies = kept;
+    let mut kept = kept.into_iter().map(|(c, _)| c);
+    let mut first = kept.next().expect("one at least");
+    first.copies = kept.collect();
     first
 }
 
-/// Whether the files at `a` and `b` hold the same bytes.
+fn size(p: &Path) -> Option<u64> {
+    std::fs::metadata(p).map(|m| m.len()).ok()
+}
+
+/// Whether the files at `a` and `b` hold the same bytes: their sizes
+/// first, then their bytes a block at a time, up to the first that differs.
 pub fn same(a: &Path, b: &Path) -> bool {
-    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
     if a == b {
         return true;
     }
-    match (len(a), len(b)) {
-        (Some(x), Some(y)) if x == y => std::fs::read(a).ok() == std::fs::read(b).ok(),
+    match (size(a), size(b)) {
+        (Some(x), Some(y)) if x == y => same_bytes(a, b),
         _ => false,
+    }
+}
+
+/// Whether two files of the same size hold the same bytes, read a block at
+/// a time.
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let (mut ba, mut bb) = ([0u8; 16 * 1024], [0u8; 16 * 1024]);
+    loop {
+        let Ok(n) = fill(&mut fa, &mut ba) else { return false };
+        let Ok(m) = fill(&mut fb, &mut bb) else { return false };
+        if n != m || ba[..n] != bb[..m] {
+            return false;
+        }
+        if n == 0 {
+            return true;
+        }
+    }
+    /// As much of `buf` as `f` has left, filled.
+    fn fill(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut at = 0;
+        while at < buf.len() {
+            match f.read(&mut buf[at..])? {
+                0 => break,
+                n => at += n,
+            }
+        }
+        Ok(at)
     }
 }
 
@@ -305,54 +386,126 @@ pub fn copies_of(path: &Path) -> Vec<(PathBuf, String)> {
 /// The most files taken from the other worktrees together.
 const MOST_ELSEWHERE: usize = 200;
 
+/// How many of the other worktrees git is asked of at once.
+pub const AT_ONCE: usize = 8;
+
+/// How the other worktrees' files were come by: how many worktrees the
+/// sweeps had lately (`Sweeps::seen`, no git asked), and how many git was
+/// asked of.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    pub cached: usize,
+    pub asked: usize,
+}
+
 /// The changed and new markdown files of the worktrees of `dir`'s project
 /// other than `dir`'s own, and those their branches added or changed
-/// (`on_branch`), newest first, each with its branch.
-pub fn elsewhere(dir: &Path, ignore: &Ignore) -> Vec<Cand> {
+/// (`on_branch`), newest first, each with its branch. A worktree the
+/// `sweeps` asked lately (`sweep::FRESH`) is taken as they had it; the
+/// rest are asked, `AT_ONCE` at a time.
+pub fn elsewhere(dir: &Path, ignore: &Ignore, sweeps: Option<&Sweeps>) -> (Vec<Cand>, Asked) {
+    elsewhere_by(dir, ignore, sweeps, AT_ONCE)
+}
+
+/// `elsewhere`, git asked of `at_once` worktrees at a time.
+pub fn elsewhere_by(dir: &Path, ignore: &Ignore, sweeps: Option<&Sweeps>, at_once: usize) -> (Vec<Cand>, Asked) {
     let Some(own) = crate::git::toplevel(dir) else {
-        return Vec::new();
+        return Default::default();
     };
     let own = std::fs::canonicalize(&own).unwrap_or(own);
     let list = git(dir, &["worktree", "list", "--porcelain", "-z"]).unwrap_or_default();
+    let trees: Vec<(PathBuf, String)> = worktrees(&list)
+        .into_iter()
+        .map(|(p, b)| (std::fs::canonicalize(&p).unwrap_or(p), b))
+        .filter(|(p, _)| *p != own && p.is_dir())
+        .collect();
+    let mut said: Vec<Option<Seen>> = trees
+        .iter()
+        .map(|(p, _)| sweeps.and_then(|s| s.seen(p, sweep::FRESH)))
+        .collect();
+    let cold: Vec<usize> = (0..trees.len()).filter(|&i| said[i].is_none()).collect();
+    let asked = Asked {
+        cached: trees.len() - cold.len(),
+        asked: cold.len(),
+    };
+    let looked = in_parallel(&cold, at_once, |&i| sweep::look(&trees[i].0));
+    for (i, seen) in cold.into_iter().zip(looked) {
+        said[i] = Some(seen);
+    }
     let mut out = Vec::new();
-    for (path, branch) in worktrees(&list) {
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
-        if path == own || !path.is_dir() {
-            continue;
-        }
-        let status = git(&path, &["status", "--porcelain", "-z", "--untracked-files=all"]).unwrap_or_default();
-        let committed = on_branch(&path, ignore);
-        let marked: Vec<(String, Option<Mark>)> = status_marks(&status)
-            .into_iter()
-            .map(|(rel, mark)| (rel, Some(mark)))
-            .collect();
-        let rest: Vec<(String, Option<Mark>)> = committed
-            .iter()
-            .filter_map(|full| full.strip_prefix(&path).ok())
-            .map(|rel| (rel.to_string_lossy().into_owned(), None))
-            .filter(|(rel, _)| !marked.iter().any(|(m, _)| m == rel))
-            .collect();
-        for (rel, mark) in marked.into_iter().chain(rest) {
-            let full = path.join(&rel);
-            if !markdown(&rel) || !full.is_file() {
-                continue;
-            }
-            out.push(Cand {
-                at: std::fs::metadata(&full).and_then(|m| m.modified()).ok(),
-                on_branch: committed.contains(&full),
-                rel,
-                full,
-                mark,
-                wrote: None,
-                branch: Some(branch.clone()),
-                copies: Vec::new(),
-                tab: 0,
-                quiet: false,
-            });
-        }
+    for ((path, branch), seen) in trees.iter().zip(said) {
+        out.extend(listed_in(path, branch, seen.unwrap_or_default(), ignore));
     }
     out.sort_by(|a, b| b.at.cmp(&a.at).then(a.rel.cmp(&b.rel)));
     out.truncate(MOST_ELSEWHERE);
+    (out, asked)
+}
+
+/// `f` of each of `items`, `at_once` at a time on threads of their own, in
+/// `items`' order.
+pub fn in_parallel<T: Sync, R: Send + Default>(items: &[T], at_once: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    if at_once <= 1 || items.len() <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let out: Vec<Mutex<R>> = items.iter().map(|_| Mutex::new(R::default())).collect();
+    std::thread::scope(|s| {
+        for _ in 0..at_once.min(items.len()) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let r = f(item);
+                    *out[i].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = r;
+                }
+            });
+        }
+    });
+    out.into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner))
+        .collect()
+}
+
+/// The markdown of the worktree at `path` (on `branch`) to list, from what
+/// git said of it (`seen`): what it marks changed or new, then what the
+/// branch added or changed (unless `ignore` matches it); each there still.
+fn listed_in(path: &Path, branch: &str, seen: Seen, ignore: &Ignore) -> Vec<Cand> {
+    let committed: Vec<String> = seen
+        .branch
+        .into_iter()
+        .filter(|rel| markdown(rel) && !ignore.is_ignored(rel))
+        .collect();
+    let marked: Vec<(String, Option<Mark>)> = seen.marks.into_iter().map(|(rel, m)| (rel, Some(m))).collect();
+    let rest: Vec<(String, Option<Mark>)> = committed
+        .iter()
+        .filter(|rel| !marked.iter().any(|(m, _)| m == *rel))
+        .map(|rel| (rel.clone(), None))
+        .collect();
+    let mut out = Vec::new();
+    for (rel, mark) in marked.into_iter().chain(rest) {
+        let full = path.join(&rel);
+        if !markdown(&rel) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&full) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        out.push(Cand {
+            at: meta.modified().ok(),
+            on_branch: committed.contains(&rel),
+            rel,
+            full,
+            mark,
+            wrote: None,
+            branch: Some(branch.to_string()),
+            copies: Vec::new(),
+            tab: 0,
+            quiet: false,
+        });
+    }
     out
 }
 
@@ -382,26 +535,6 @@ pub fn worktrees(list: &[u8]) -> Vec<(PathBuf, String)> {
         out.push((p, branch));
     }
     out
-}
-
-/// What `git status --porcelain -z` says of each path: changed or new.
-fn status_marks(status: &[u8]) -> Vec<(String, Mark)> {
-    let mut marks = Vec::new();
-    let mut parts = status.split(|b| *b == 0);
-    while let Some(entry) = parts.next() {
-        if entry.len() < 4 {
-            continue;
-        }
-        let code = &entry[..2];
-        let path = String::from_utf8_lossy(&entry[3..]).into_owned();
-        // A rename names where it came from next.
-        if code.contains(&b'R') || code.contains(&b'C') {
-            parts.next();
-        }
-        let mark = if code == b"??" { Mark::New } else { Mark::Changed };
-        marks.push((path, mark));
-    }
-    marks
 }
 
 /// Changed first, then new, then the newest; by path where those tie.
@@ -465,8 +598,10 @@ fn in_git(dir: &Path, root: &Path) -> Vec<(String, Option<Mark>)> {
         ],
     )
     .unwrap_or_default();
-    let status = git(dir, &["status", "--porcelain", "-z", "--untracked-files=all"]).unwrap_or_default();
-    let marks = status_marks(&status);
+    // As the sweeps ask it (`sweep::STATUS_ARGS`): markdown only, and no
+    // `index.lock` the agents' own git may want meanwhile.
+    let status = git(dir, &sweep::STATUS_ARGS).unwrap_or_default();
+    let marks: std::collections::HashMap<String, Mark> = status_marks(&status).into_iter().collect();
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut seen = std::collections::HashSet::new();
@@ -476,7 +611,7 @@ fn in_git(dir: &Path, root: &Path) -> Vec<(String, Option<Mark>)> {
         .filter_map(|p| {
             let full = String::from_utf8_lossy(p).into_owned();
             let rel = root.join(&full).strip_prefix(&dir).ok()?.to_string_lossy().into_owned();
-            let mark = marks.iter().find(|(m, _)| *m == full).map(|(_, k)| *k);
+            let mark = marks.get(&full).copied();
             seen.insert(rel.clone()).then_some((rel, mark))
         })
         .filter(|(rel, _)| markdown(rel) && dir.join(rel).is_file())
@@ -630,6 +765,26 @@ pub struct Picker {
     /// Where the tabs were drawn on the title's line, for the mouse: its
     /// row, and each tab's columns.
     pub tab_hit: RefCell<(u16, Vec<TabAt<u16>>)>,
+    /// What its files are: none yet, the list last found over the folder,
+    /// its own checkout's alone, or all (`Phase`).
+    pub phase: Option<Phase>,
+    /// The list last found, as found, while it is shown in place of a
+    /// fresh one (`over_stale`).
+    pub stale: Option<Vec<Cand>>,
+    /// The cursor was moved since the files came: what it is on stays so
+    /// when more of them come (`replace`); else it stays at the top.
+    pub moved: bool,
+}
+
+/// What a search for the picker's files came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phase {
+    /// The list last found over the folder, shown at once on opening.
+    Stale,
+    /// Its own checkout's files, before the other worktrees' are in.
+    Own,
+    /// All of them.
+    All,
 }
 
 /// Each file of `cands` (found under `dir`), and its copies, put in its
@@ -707,6 +862,7 @@ impl Picker {
     pub fn choose(&mut self, t: Option<usize>) {
         self.tab = t;
         self.at = 0;
+        self.moved = false;
         self.top.set(0);
     }
 
@@ -755,6 +911,7 @@ impl Picker {
         let Some(&(i, j)) = self.shown().get(self.at) else {
             return;
         };
+        self.moved = true;
         if open {
             if j.is_none() && self.cand((i, None)).is_some_and(|c| !c.copies.is_empty()) {
                 self.open.insert(i);
@@ -764,14 +921,64 @@ impl Picker {
         }
     }
 
-    fn step(&mut self, by: isize) {
+    pub fn step(&mut self, by: isize) {
         let n = self.shown().len();
         self.at = self.at.saturating_add_signed(by).min(n.saturating_sub(1));
+        self.moved = true;
+    }
+
+    /// `cands` the files now, in place of those shown: the filter and the
+    /// tab as they were; the file (or copy) under the cursor still under it,
+    /// as far from the top of the box as it was, where the cursor was moved
+    /// (`moved`), else the cursor at the top; those listed open still open.
+    pub fn replace(&mut self, cands: Vec<Cand>) {
+        let full = |p: &Self, s: (usize, Option<usize>)| p.cand(s).map(|c| c.full.clone());
+        let was = self.shown().get(self.at).copied();
+        let on = was.and_then(|(i, j)| Some((full(self, (i, None))?, j.and_then(|j| full(self, (i, Some(j)))))));
+        let from_top = self.at.saturating_sub(self.top.get());
+        let open: Vec<PathBuf> = self.open.iter().filter_map(|&i| full(self, (i, None))).collect();
+        self.open = cands
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.copies.is_empty() && open.contains(&c.full))
+            .map(|(i, _)| i)
+            .collect();
+        self.cands = Some(cands);
+        let shown = self.shown();
+        let found = on.filter(|_| self.moved).and_then(|(main, copy)| {
+            let cands = self.cands.as_deref().unwrap_or_default();
+            let at_main = |&(i, j): &(usize, Option<usize>)| j.is_none() && cands[i].full == main;
+            let at_copy = |&(i, j): &(usize, Option<usize>)| {
+                j.is_some_and(|j| cands[i].full == main && Some(&cands[i].copies[j].full) == copy.as_ref())
+            };
+            shown
+                .iter()
+                .position(at_copy)
+                .or_else(|| shown.iter().position(at_main))
+        });
+        match found {
+            Some(at) => {
+                self.at = at;
+                self.top.set(at.saturating_sub(from_top));
+            }
+            None if self.moved => self.at = self.at.min(shown.len().saturating_sub(1)),
+            None => {
+                self.at = 0;
+                self.top.set(0);
+            }
+        }
     }
 }
 
-/// What a search for files came to: the folder, and the files.
-pub type Found = (PathBuf, Vec<Cand>);
+/// What a search for files came to: the folder, whether for no session in
+/// particular (`Picker::mixed`), which of its lists, and the files.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub folder: PathBuf,
+    pub mixed: bool,
+    pub phase: Phase,
+    pub cands: Vec<Cand>,
+}
 
 /// What a row's session wrote, unread first, each with whether it is, for
 /// the picker to put first.
@@ -832,26 +1039,102 @@ impl App {
             groups,
             tab,
             tab_hit: RefCell::default(),
+            phase: None,
+            stale: None,
+            moved: false,
         });
-        let ignore = self.ignore.clone();
+        // The list last found over it, at once, till the fresh one is in.
+        if let Some(last) = self.pick_last.get(&(folder.clone(), mixed)).cloned() {
+            if let Some(p) = self.picker.as_mut() {
+                p.stale = Some(last.clone());
+            }
+            self.picked(Found {
+                folder: folder.clone(),
+                mixed,
+                phase: Phase::Stale,
+                cands: last,
+            });
+        }
+        // Its own checkout's files, shown as soon as they are found; the
+        // other worktrees' asked meanwhile, then all of them together.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (f, ignore) = (folder.clone(), self.ignore.clone());
         self.picks.spawn_blocking(move || {
-            let c = found(&folder, !mixed, &ignore);
-            (folder, c)
+            let at = std::time::Instant::now();
+            let m = mine(&f, &ignore);
+            let _ = tx.send((m.clone(), at.elapsed()));
+            Found {
+                folder: f,
+                mixed,
+                phase: Phase::Own,
+                cands: merged(m, Vec::new(), !mixed),
+            }
+        });
+        let (ignore, sweeps) = (self.ignore.clone(), self.sweeps.clone());
+        self.picks.spawn_blocking(move || {
+            let at = std::time::Instant::now();
+            let (others, asked) = elsewhere(&folder, &ignore, Some(&sweeps));
+            let took = at.elapsed();
+            let (m, own_took) = rx.recv().unwrap_or_else(|_| {
+                let at = std::time::Instant::now();
+                (mine(&folder, &ignore), at.elapsed())
+            });
+            if crate::trace::on() {
+                crate::trace::note(format_args!(
+                    "pick own {} in {:.1} ms, others {} (cached {}, asked {}) in {:.1} ms",
+                    m.len(),
+                    own_took.as_secs_f64() * 1000.0,
+                    others.len(),
+                    asked.cached,
+                    asked.asked,
+                    took.as_secs_f64() * 1000.0,
+                ));
+            }
+            Found {
+                folder,
+                mixed,
+                phase: Phase::All,
+                cands: merged(m, others, !mixed),
+            }
         });
     }
 
-    /// Files found: the picker's, where it is still open on that folder.
-    pub(in crate::tui) fn picked(&mut self, (folder, cands): Found) {
-        if let Some(p) = self.picker.as_mut().filter(|p| p.folder == folder) {
-            let mut cands = cands;
-            put_first(&mut cands, &p.first, &folder);
-            place(&mut cands, &p.groups, &folder);
-            if !p.mixed {
-                rank_order(&mut cands);
-            }
-            p.cands = Some(cands);
-            p.at = 0;
+    /// Files found: the picker's, where it is still open on that folder,
+    /// in place of what it shows (`Picker::replace`), unless it has more
+    /// already. All of them kept as the list last found over the folder.
+    pub(in crate::tui) fn picked(&mut self, f: Found) {
+        if f.phase == Phase::All {
+            self.pick_last.insert((f.folder.clone(), f.mixed), f.cands.clone());
         }
+        let Some(p) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.folder == f.folder && p.mixed == f.mixed)
+        else {
+            return;
+        };
+        if p.phase.is_some_and(|now| now > f.phase) {
+            return;
+        }
+        let folder = f.folder;
+        let mut cands = match f.phase {
+            Phase::Own => match &p.stale {
+                Some(stale) => over_stale(f.cands, stale, !p.mixed),
+                None => f.cands,
+            },
+            Phase::All => {
+                p.stale = None;
+                f.cands
+            }
+            Phase::Stale => f.cands,
+        };
+        p.phase = Some(f.phase);
+        put_first(&mut cands, &p.first, &folder);
+        place(&mut cands, &p.groups, &folder);
+        if !p.mixed {
+            rank_order(&mut cands);
+        }
+        p.replace(cands);
     }
 
     /// Waits for the files asked for, and takes them.
@@ -904,6 +1187,7 @@ impl App {
             _ => {
                 if p.line.key(&k) == line::Act::Typing {
                     p.at = 0;
+                    p.moved = false;
                 }
             }
         }
@@ -943,6 +1227,7 @@ impl App {
                                 p.open.insert(i);
                             }
                             p.at = at;
+                            p.moved = true;
                         }
                         _ => self.pick_open(at),
                     }
@@ -1251,6 +1536,60 @@ mod tests {
         // From a folder inside the checkout, under it.
         let sub = candidates(&dir.join("docs"));
         assert_eq!(sub.iter().map(|c| c.rel.as_str()).collect::<Vec<_>>(), ["edited.md"]);
+        assert_eq!(sub[0].mark, Some(Mark::Changed));
+    }
+
+    #[test]
+    fn the_other_worktrees_asked_at_once_say_what_they_say_one_by_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let main = root.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        git_in(&main, &["init", "-q", "-b", "trunk"]);
+        git_in(&main, &["config", "user.email", "t@example.com"]);
+        git_in(&main, &["config", "user.name", "t"]);
+        git_in(&main, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(main.join("README.md"), "x").unwrap();
+        git_in(&main, &["add", "."]);
+        git_in(&main, &["commit", "-q", "-m", "one"]);
+        for i in 0..10 {
+            let wt = root.join(format!("wt{i}"));
+            git_in(
+                &main,
+                &["worktree", "add", "-q", "-b", &format!("b{i}"), wt.to_str().unwrap()],
+            );
+            std::fs::write(wt.join(format!("spec{i}.md")), "new").unwrap();
+            std::fs::write(wt.join("README.md"), format!("changed {}", i % 3)).unwrap();
+            touch(&wt.join(format!("spec{i}.md")), 10 + i as u64);
+        }
+        let view = |cs: Vec<Cand>| -> Vec<(String, PathBuf, Option<Mark>, Option<String>)> {
+            cs.into_iter().map(|c| (c.rel, c.full, c.mark, c.branch)).collect()
+        };
+        let ignore = Ignore::default();
+        let (one, asked) = elsewhere_by(&main, &ignore, None, 1);
+        assert_eq!(asked, Asked { cached: 0, asked: 10 });
+        let (eight, _) = elsewhere_by(&main, &ignore, None, AT_ONCE);
+        assert_eq!(one.len(), 20);
+        assert_eq!(view(one), view(eight));
+        assert_eq!(in_parallel(&[1, 2, 3, 4, 5], 3, |n| n * 10), [10, 20, 30, 40, 50]);
+    }
+
+    #[test]
+    fn two_files_are_the_same_where_their_bytes_are() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        let big: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut other = big.clone();
+        *other.last_mut().unwrap() ^= 1;
+        std::fs::write(d.join("a"), &big).unwrap();
+        std::fs::write(d.join("b"), &big).unwrap();
+        std::fs::write(d.join("c"), &other).unwrap();
+        std::fs::write(d.join("d"), &big[..10]).unwrap();
+        assert!(same(&d.join("a"), &d.join("b")));
+        assert!(!same(&d.join("a"), &d.join("c")), "the last byte differs");
+        assert!(!same(&d.join("a"), &d.join("d")), "sizes differ");
+        assert!(!same(&d.join("a"), &d.join("gone")));
+        assert!(same(&d.join("gone"), &d.join("gone")), "the same path");
     }
 
     #[test]
@@ -1431,6 +1770,9 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             groups: Groups::default(),
             tab: None,
             tab_hit: RefCell::default(),
+            phase: None,
+            stale: None,
+            moved: false,
         };
         p.unfold(true);
         assert_eq!(p.shown(), [(0, None), (1, None), (1, Some(0)), (2, None)]);
@@ -1491,6 +1833,9 @@ worktree /r/wt\0HEAD fedcba9876543210\0detached\0\0";
             groups: Groups::default(),
             tab: None,
             tab_hit: RefCell::default(),
+            phase: None,
+            stale: None,
+            moved: false,
         };
         assert_eq!(p.shown(), [(0, None), (1, None)], "no filter: as found");
         for ch in "plan".chars() {

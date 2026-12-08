@@ -478,6 +478,33 @@ pub fn parse_status(out: &[u8]) -> Vec<String> {
     paths
 }
 
+/// What `git status` says of a file: changed or new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mark {
+    Changed,
+    New,
+}
+
+/// What `git status --porcelain -z` says of each path: changed or new.
+pub fn status_marks(status: &[u8]) -> Vec<(String, Mark)> {
+    let mut marks = Vec::new();
+    let mut parts = status.split(|b| *b == 0);
+    while let Some(entry) = parts.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let code = &entry[..2];
+        let path = String::from_utf8_lossy(&entry[3..]).into_owned();
+        // A rename names where it came from next.
+        if code.contains(&b'R') || code.contains(&b'C') {
+            parts.next();
+        }
+        let mark = if code == b"??" { Mark::New } else { Mark::Changed };
+        marks.push((path, mark));
+    }
+    marks
+}
+
 /// Each row's files and tag, read from `home` and from what `git status`
 /// last said of the sessions' own worktrees (`changed`, by checkout:
 /// `sweep::Sweeps::changed`), set on the rows. The list's read does this,

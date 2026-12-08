@@ -16,7 +16,10 @@
 //! (`screen.settled`), so what came in a handover can be read off; and each
 //! sweep of the sessions' worktrees for changed markdown (`docs::sweep`):
 //! `sweep asked <n> of <m> checkouts, <d> branch diffs, in <ms> ms` (`d`:
-//! the checkouts whose HEAD moved, `docs::branch`).
+//! the checkouts whose HEAD moved, `docs::branch`); and each time the picker's
+//! files are found (`tui::reader::pick`): `pick own <n> in <ms> ms, others
+//! <m> (cached <c>, asked <a>) in <ms> ms` (its own checkout's, then the other
+//! worktrees': `c` taken from the sweeps, `a` asked of git).
 
 use rl_core::Home;
 use std::io::Write;
