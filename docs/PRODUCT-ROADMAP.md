@@ -40,4 +40,5 @@ until opened, unless `reader.ignore` says not or it lies outside the session's p
 worktree, and `ctrl+p` lists what its branch committed first (`▤ on branch`). `rl rm` waits out a
 closing holder's last write (#252). Markdown falls in groups you name (`reader.groups`, tabs in the picker, `quiet`)
 (#253); `~/.relay/config.md` and `config.schema.json` guide an agent through Relay's settings, and
-`/config <request>` asks the selected one to make a change (#254). Git has the rest.
+`/config <request>` asks the selected one to make a change (#254). `ctrl+p` opens at once: own checkout first, other worktrees
+from the sweep's cache or asked in parallel, the last list shown while it refreshes (#255). Git has the rest.
