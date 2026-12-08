@@ -569,3 +569,23 @@ fn antigravity_is_told_at_a_turns_first_call_and_continued_once_at_its_stop() {
     );
     assert_eq!(read(&e.state("antigravity", "c1"))["state"], "idle");
 }
+
+#[test]
+fn stop_hook_keeps_the_last_reply() {
+    let e = Env::new();
+    // No harness gives a deterministic agent pid (`ps` finds an ancestor named
+    // for it), so the session is already known, with this process as its agent.
+    let now = jiff::Timestamp::now();
+    let state = json!({
+        "agent": "claude", "session_id": "s1", "cwd": e.work(), "state": "busy",
+        "pid": std::process::id(), "started": now, "at": now,
+    });
+    let path = e.home().join("state/claude/s1.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, state.to_string()).unwrap();
+    let mut payload = e.payload("s1");
+    payload["last_assistant_message"] = json!("the last reply");
+    e.hook(&["claude", "Stop", "--user"], payload, &[]);
+    let kept = e.home().join(format!("replies/claude/{}.md", std::process::id()));
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "the last reply");
+}

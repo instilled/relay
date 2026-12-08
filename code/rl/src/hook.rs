@@ -228,13 +228,14 @@ async fn hook_event(home: &Home, words: &Words) {
             } else {
                 None
             };
-        let agent_pid = known.as_ref().and_then(|k| k.pid).or(pid);
-        if let Some(agent_pid) = agent_pid {
+        // Ended forgets only with a known pid; sweep covers the rest.
+        let kept_pid = known.as_ref().and_then(|k| k.pid).or(pid);
+        if let Some(kept_pid) = kept_pid {
             if let Some(a) = annotate {
-                let _ = replies::record(home, &words.agent, agent_pid, a, &payload);
+                let _ = replies::record(home, &words.agent, kept_pid, a, &payload);
                 replies::sweep(home, &words.agent, alive);
             } else if hooks.told(&words.event, word.detail.as_deref()) == Told::Ended {
-                replies::forget(home, &words.agent, agent_pid);
+                replies::forget(home, &words.agent, kept_pid);
             }
         }
         let heard = hear(hooks, &words.event, word, known, pid, Timestamp::now());
