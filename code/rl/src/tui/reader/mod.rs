@@ -798,6 +798,9 @@ impl App {
         if drafts.is_empty() {
             return self.say("no drafts to send · v or a click picks a block, c writes a note");
         }
+        if let Some(into) = self.edit_into.clone() {
+            return self.notes_into_prompt(&into, &drafts);
+        }
         let Some(row) = r.target.as_ref().and_then(|k| self.rows.iter().find(|x| &x.key == k)) else {
             self.open_targets();
             return self.say("send the notes to whom? · pick a session, then s");
@@ -831,6 +834,25 @@ impl App {
                 Err(e) => Done::said(format!("notes not sent: {e}")),
             }
         });
+    }
+}
+
+impl App {
+    /// SPIKE `rl edit`: the drafts, quoted and commented as you would type
+    /// them, after what the prompt already held; the notes cleared, and the
+    /// editor done, so the harness puts the file back in its prompt.
+    fn notes_into_prompt(&mut self, into: &Path, drafts: &[Note]) {
+        let had = std::fs::read_to_string(into).unwrap_or_default();
+        let text = crate::annotate::prompt_text(&had, drafts);
+        match std::fs::write(into, text) {
+            Ok(()) => {
+                if let Some(r) = self.reader.as_ref() {
+                    let _ = notes::change(&self.home, &r.path, |ns| ns.clear());
+                }
+                self.quit = true;
+            }
+            Err(e) => self.say(format!("not written to the prompt: {e}")),
+        }
     }
 }
 

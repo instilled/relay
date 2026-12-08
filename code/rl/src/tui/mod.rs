@@ -95,6 +95,43 @@ pub async fn run(home: &Home) -> Result<()> {
     result
 }
 
+/// SPIKE `rl edit`: the reader alone, on `reply`, its `s` writing the notes
+/// into `into` (the harness's prompt file) and done. `q` leaves `into` as it
+/// was.
+pub async fn edit(home: &Home, reply: &std::path::Path, into: &std::path::Path) -> Result<()> {
+    home.ensure_store()?;
+    let mut app = App::new(home.clone())?;
+    app.edit_into = Some(into.to_path_buf());
+    let base = reply.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    app.open_file(reply.to_path_buf(), &base, None);
+    if app.reader.is_none() {
+        anyhow::bail!("the reply could not be opened");
+    }
+    guard_panics();
+    let (mut terminal, settling) = take_screen();
+    let mut title = String::new();
+    app.frame(&mut terminal, &mut title)?;
+    settling.done();
+    let mut input = EventStream::new();
+    let result: Result<()> = async {
+        while !app.quit && app.reader.is_some() {
+            app.frame(&mut terminal, &mut title)?;
+            tokio::select! {
+                ev = input.next() => app.events(ev, &mut input).await?,
+                Some(done) = app.work.join_next(), if !app.work.is_empty() => {
+                    if let Ok(d) = done {
+                        app.done(d);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+    leave_screen();
+    result
+}
+
 impl App {
     /// Runs until `^c ^c` or a signal in `stop`; whether the screen is ours
     /// still (it is not where a stop came during an attach).
