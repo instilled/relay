@@ -196,9 +196,9 @@
 <text x="417.2 425.6 434.0" y="521" opacity="0.55">pin</text>
 <text x="450.8 459.2" y="521" opacity="0.55">to</text>
 <text x="476.0 484.4 492.8" y="521" opacity="0.55">top</text>
-<text x="635.6 644.0 652.4 660.8 669.2 677.6" y="521">ctrl+g</text>
-<text x="694.4 702.8" y="521" opacity="0.55">to</text>
-<text x="719.6 728.0 736.4 744.8 753.2 761.6" y="521" opacity="0.55">colour</text>
+<text x="635.6 644.0 652.4 660.8 669.2 677.6 686.0" y="521">/colour</text>
+<text x="702.8 711.2" y="521" opacity="0.55">to</text>
+<text x="728.0 736.4 744.8 753.2 761.6 770.0" y="521" opacity="0.55">colour</text>
 <text x="30.8 39.2 47.6 56.0 64.4 72.8" y="539">ctrl+x</text>
 <text x="89.6 98.0 106.4 114.8 123.2" y="539">twice</text>
 <text x="140.0 148.4" y="539" opacity="0.55">to</text>

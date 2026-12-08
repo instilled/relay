@@ -1,6 +1,7 @@
 //! The reader as drawn on a test terminal, driven by keys and the mouse,
 //! over a temp home: nothing is run, nothing is opened.
 
+use crate::config::Config;
 use crate::sources::{NativeRow, NativeState};
 use crate::store::{mail, notes};
 use crate::tui::App;
@@ -877,4 +878,117 @@ async fn edit_drafts_kept_for_same_reply_path() {
     // Another reply is another file.
     let other = crate::annotate::reply_copy(&f.home, "claude", std::process::id(), "a new reply").unwrap();
     assert_ne!(std::fs::canonicalize(other).unwrap(), path);
+}
+
+/// The row's key in `list`.
+const ROW: &str = "n:claude:ab12cd34";
+
+/// `setup.annotate` on or off; the row's session's hooks said its agent is
+/// this process, and kept `reply` as its last where there is one.
+fn kept_reply(f: &Fixture, annotate: bool, reply: Option<&str>) {
+    std::fs::write(
+        f.home.config_json(),
+        format!(r#"{{"badges": [], "setup": {{"annotate": {annotate}}}}}"#),
+    )
+    .unwrap();
+    let pid = std::process::id();
+    let now = Timestamp::now();
+    let state = crate::store::state::HookState {
+        agent: "claude".into(),
+        session_id: "s-1".into(),
+        cwd: f.repo.clone(),
+        state: crate::store::state::Said::Idle,
+        detail: None,
+        pid: Some(pid),
+        transcript_path: None,
+        started: now,
+        at: now,
+    };
+    crate::store::state::write(&crate::store::state::path(&f.home, "claude", "s-1").unwrap(), &state).unwrap();
+    if let Some(text) = reply {
+        let a = crate::rows::registry()
+            .profile("claude")
+            .unwrap()
+            .annotate
+            .clone()
+            .unwrap();
+        let payload = serde_json::json!({ "last_assistant_message": text });
+        assert!(crate::store::replies::record(&f.home, "claude", pid, &a, &payload).unwrap());
+    }
+}
+
+fn ctrl(app: &mut App, c: char) {
+    app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+}
+
+#[tokio::test]
+async fn ctrl_g_on_a_row_reads_its_last_reply_and_s_mails_the_notes_to_it() {
+    let f = fixture();
+    checkout(&f);
+    kept_reply(&f, true, Some("# Done\n\nThe login is fixed.\n"));
+    let mut app = list(&f);
+    app.select(Some(ROW.into()));
+    assert_eq!(app.rows[0].pid, Some(std::process::id()), "its hooks' pid");
+    ctrl(&mut app, 'g');
+    let r = app.reader.as_ref().expect("the reader");
+    assert!(
+        r.path
+            .starts_with(std::fs::canonicalize(crate::store::replies::read_dir(&f.home)).unwrap()),
+        "{}",
+        r.path.display()
+    );
+    assert_eq!(r.target.as_deref(), Some(ROW));
+    assert!(Config::load(&f.home).unwrap().list.colors.is_empty(), "no colour");
+    let s = shown(&app);
+    let first = s.lines().next().unwrap();
+    assert!(first.contains("claude · last reply · shop ⎇ trunk"), "{s}");
+    assert!(s.contains("The login is fixed."), "{s}");
+    assert!(s.lines().last().unwrap().contains("s sends the notes to it"), "{s}");
+    // No one else to send them to, no copy to switch to.
+    let only = Some(super::REPLY_ONLY);
+    press(&mut app, KeyCode::Char('t'));
+    assert_eq!(app.flashing(), only);
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.flashing(), only);
+    draft(&mut app, "and the logout?");
+    press(&mut app, KeyCode::Char('s'));
+    app.finish().await;
+    let got = mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1, "sent as mail");
+    assert!(
+        got[0]
+            .text
+            .starts_with("Notes on your last reply (1), from the reader in Relay:"),
+        "{}",
+        got[0].text
+    );
+    assert!(got[0].text.contains("and the logout?"));
+    assert!(app.edit_into.is_none() && !app.quit, "nothing typed into a prompt");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.reader.is_none() && !app.on_reply, "back to the list");
+}
+
+#[tokio::test]
+async fn ctrl_g_says_why_there_is_no_reply_to_read() {
+    let f = fixture();
+    kept_reply(&f, false, None);
+    let mut app = list(&f);
+    app.select(Some(ROW.into()));
+    ctrl(&mut app, 'g');
+    assert!(app.reader.is_none());
+    assert_eq!(app.flashing(), Some(super::ANNOTATE_OFF));
+    kept_reply(&f, true, None);
+    let mut app = list(&f);
+    app.select(Some(ROW.into()));
+    ctrl(&mut app, 'g');
+    assert_eq!(app.flashing(), Some(super::NONE_KEPT));
+    // A row that is no session's.
+    press(&mut app, KeyCode::Up);
+    assert_ne!(app.sel.as_deref(), Some(ROW));
+    ctrl(&mut app, 'g');
+    assert_eq!(app.flashing(), Some(super::NO_REPLIES));
+    assert!(
+        Config::load(&f.home).unwrap().list.colors.is_empty(),
+        "ctrl+g colours nothing"
+    );
 }

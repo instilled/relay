@@ -27,6 +27,7 @@ use crate::md::anchor::{self, Anchor};
 use crate::md::{self, Doc};
 use crate::rows::{Line as ListLine, Names};
 use crate::store::notes::{self, Note, State};
+use crate::store::replies::{self, Unread};
 use rl_core::Home;
 use std::cell::{Cell, Ref, RefCell};
 use std::path::{Path, PathBuf};
@@ -681,6 +682,7 @@ impl App {
 
     /// The reader shut: back to the list as it was.
     pub fn close_reader(&mut self) {
+        self.on_reply = false;
         // The worktree it is in asked again at once, so a hint of it
         // changed goes as soon as it can.
         if let Some(r) = self.reader.take()
@@ -821,8 +823,11 @@ impl App {
         };
         let address = Names::new(&self.config.list.names).title(row).to_string();
         let to = Recipient::of_row(&self.home, &self.rows, row, &address);
-        let shown = shown_path(&r.path, &row.cwd);
-        let text = notes::mail_text(&shown, &drafts);
+        let text = if self.on_reply {
+            notes::reply_mail_text(&drafts)
+        } else {
+            notes::mail_text(&shown_path(&r.path, &row.cwd), &drafts)
+        };
         let ids: Vec<String> = drafts.iter().map(|n| n.id.clone()).collect();
         let (home, doc, harnesses) = (self.home.clone(), r.path.clone(), self.harnesses);
         self.say(format!("sending {} note{} to {address}…", ids.len(), plural(ids.len())));
@@ -854,6 +859,72 @@ impl App {
 /// What `rl edit` says of what only the list's reader does.
 pub const NOT_HERE: &str = "not here: ctrl+g annotates the last reply";
 
+/// What the reader on a row's last reply says of what only a file's does.
+pub const REPLY_ONLY: &str = "not here: the notes on its last reply go to its session";
+
+/// What `ctrl+g` on a row says where it has no replies: no agent, or a
+/// harness that keeps none (no `annotate` in its profile).
+pub const NO_REPLIES: &str = "no replies for this row";
+/// ... where none is kept because Relay keeps none.
+pub const ANNOTATE_OFF: &str = "annotate is off · /setup turns it on";
+/// ... where none is kept for it yet.
+pub const NONE_KEPT: &str = "no reply kept for it yet: one shows once a turn ends";
+
+impl App {
+    /// `ctrl+g` on a row: its agent's last reply in the reader, found as
+    /// `rl edit` finds it (`store::replies`, by its profile's `annotate`
+    /// and its agent's pid, one older than that process none), shown as
+    /// `rl edit` shows it; the notes on it go to the row's session as mail
+    /// (`send_notes`), nothing typed into its prompt.
+    pub(in crate::tui) fn open_last_reply(&mut self) {
+        let row = match self.selected() {
+            Some(ListLine::Session(r)) => r.clone(),
+            _ => return self.say(NO_REPLIES),
+        };
+        let annotate = crate::rows::registry()
+            .profile(&row.harness)
+            .filter(|_| row.kind == rl_core::state::RunKind::Agent)
+            .and_then(|p| p.annotate.clone());
+        let Some(a) = annotate else {
+            return self.say(NO_REPLIES);
+        };
+        let none = if self.config.setup.annotate {
+            NONE_KEPT
+        } else {
+            ANNOTATE_OFF
+        };
+        let Some(pid) = row.pid else {
+            return self.say(none);
+        };
+        let text = match replies::reply(&self.home, &row.harness, pid, &a, crate::annotate::started(pid)) {
+            Ok(t) => t,
+            Err(Unread::None) => return self.say(none),
+            Err(Unread::Drift(why)) => {
+                let said = format!("its last reply does not read: {why}");
+                rl_detect::drift::notice(rl_detect::drift::Noticed::new(
+                    &row.harness,
+                    None,
+                    crate::annotate::CHECK,
+                    why,
+                ));
+                return self.say(said);
+            }
+        };
+        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, pid, &text) {
+            Ok(c) => c,
+            Err(e) => return self.say(format!("its last reply could not be kept to read: {e:#}")),
+        };
+        let at = self.project_words(&row.cwd);
+        let base = copy.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.open_file(copy, &base, Some(row.key.clone()));
+        if let Some(r) = self.reader.as_mut() {
+            r.project = at;
+            self.on_reply = true;
+            self.edit_harness = row.harness;
+        }
+    }
+}
+
 impl App {
     /// `rl edit`'s reader: on `reply`, `harness`'s last reply, its notes
     /// going into the prompt file `into`; the header names the project and
@@ -875,6 +946,10 @@ impl App {
     /// Whether this is `rl edit`'s reader, where only the reply is: then it
     /// says so.
     pub(in crate::tui) fn edit_refuses(&mut self) -> bool {
+        if self.on_reply {
+            self.say(REPLY_ONLY);
+            return true;
+        }
         let refuses = self.edit_into.is_some();
         if refuses {
             self.say(NOT_HERE);

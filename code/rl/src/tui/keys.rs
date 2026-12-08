@@ -278,7 +278,7 @@ impl App {
             (KeyCode::Char('x'), KeyModifiers::CONTROL) => self.key_x(armed),
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => self.rename_here("ctrl+r"),
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_pin("ctrl+t"),
-            (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.cycle_colour(),
+            (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.open_last_reply(),
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                 if armed == Some(Arm::Quit) {
                     self.quit = true;

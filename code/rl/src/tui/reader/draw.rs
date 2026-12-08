@@ -146,7 +146,8 @@ impl App {
     fn reader_path(&self, r: &Reader, w: usize) -> Line<'static> {
         let mut right = Vec::new();
         // What git says of a kept reply is nothing to `rl edit`.
-        match r.git.filter(|_| self.edit_into.is_none()) {
+        let reply = self.edit_into.is_some() || self.on_reply;
+        match r.git.filter(|_| !reply) {
             Some(Git::Changed) => right.push(Span::styled("● changed", theme::needs())),
             Some(Git::New) => right.push(Span::styled("● new", theme::accent())),
             Some(Git::Committed) => right.push(Span::styled("committed", theme::dim())),
@@ -158,8 +159,9 @@ impl App {
             }
             right.push(Span::styled(rl_core::time::fmt_age(t, Timestamp::now()), theme::dim()));
         }
-        // `rl edit`: whose reply it is, and where the agent works.
-        if self.edit_into.is_some() {
+        // `rl edit` (or `ctrl+g` on a row): whose reply it is, and where
+        // the agent works.
+        if reply {
             let mut left = vec![
                 Span::styled(self.edit_harness.clone(), theme::name()),
                 Span::styled(" · last reply", theme::dim()),
@@ -376,11 +378,13 @@ impl App {
         let back = self.config.keys.back.label();
         let drafts = r.drafts();
         let editing = self.edit_into.is_some();
-        let send = match (editing, drafts) {
-            (true, 0) => "s to prompt".into(),
-            (true, d) => format!("s to prompt ({d})"),
-            (false, 0) => "s send".into(),
-            (false, d) => format!("s send ({d})"),
+        let send = match (editing, self.on_reply, drafts) {
+            (true, _, 0) => "s to prompt".into(),
+            (true, _, d) => format!("s to prompt ({d})"),
+            (false, true, 0) => "s sends the notes to it".into(),
+            (false, true, d) => format!("s sends the notes to it ({d})"),
+            (false, false, 0) => "s send".into(),
+            (false, false, d) => format!("s send ({d})"),
         };
         let hints: Vec<String> = if r.input.is_some() {
             vec![
@@ -440,6 +444,9 @@ impl App {
                     }
                 })
                 .collect()
+        } else if self.on_reply {
+            // A row's last reply: its session is who the notes go to.
+            hints.into_iter().filter(|h| h != "t to" && h != "w copy").collect()
         } else {
             hints
         };

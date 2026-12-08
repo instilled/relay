@@ -283,9 +283,8 @@ impl App {
             Arg::Words(words) if !arg.is_empty() && !words.contains(&arg) => {
                 return self.say(format!("/{} takes nothing, or {}", c.name, words.join(" or ")));
             }
-            Arg::Colour if arg.is_empty() => return self.say(format!("/{} takes {COLOURS}", c.name)),
             Arg::Text if arg.is_empty() => return self.say(CONFIG),
-            Arg::Colour if arg != "none" && crate::colour::parse(arg).is_none() => {
+            Arg::Colour if !arg.is_empty() && arg != "none" && crate::colour::parse(arg).is_none() => {
                 return self.say(format!("not a colour: {arg} ({COLOURS})"));
             }
             _ => {}
@@ -308,6 +307,8 @@ impl App {
         self.cmd.clear();
         let by = format!("/{}", c.name);
         match c.verb {
+            // No colour: the next one, as each `/colour` cycles once.
+            Verb::Colour if arg.is_empty() => self.cycle_colour(&by),
             Verb::Colour => match self.colour_target(&by) {
                 Ok((key, harness)) => self.set_colour(key, harness, (arg != "none").then_some(arg)),
                 Err(why) => self.say(why),

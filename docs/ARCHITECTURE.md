@@ -93,7 +93,11 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   others' variable in the terminals Relay starts or attaches (`annotate_env`). A file that matches a
   profile's `annotate.prompt`, given alone, and whose agent has a recorded reply no older than the agent
   process (`ps -o etime=`, against pid reuse) opens that reply in the reader alone (`tui::edit`); `s`
-  writes `> quote` and the notes into the file, `q` leaves it. Anything else (`+12 file`, two files,
+  writes `> quote` and the notes into the file, `q` leaves it. On the list, `ctrl+g` on a row opens
+  the same reply (`App::open_last_reply`): its agent's pid is what its hooks last said
+  (`HookState::pid`, `Row::pid`), its reply found by its profile's `annotate` as `rl edit` finds it,
+  the pid-reuse guard included; the header is `rl edit`'s, `t`/`w` are refused, and `s` mails the
+  notes to the row's session (`notes::reply_mail_text`), nothing typed into its prompt. Anything else (`+12 file`, two files,
   `-x`) goes to your own editor with every argument, its exit status `rl edit`'s: `$RL_EDITOR`, the
   `VISUAL` setup replaced (`setup.editor_was`), the shell editor setup found where there was none
   (`setup.editor_found`: Claude's settings hide your shell's `VISUAL`), `$VISUAL`, `$EDITOR`, `vi`,

@@ -276,8 +276,12 @@ pub struct App {
     /// `rl edit`: the harness's prompt file, which the reader's `s` writes
     /// the notes into (quoted), then quits; the reader is all there is.
     pub edit_into: Option<std::path::PathBuf>,
-    /// `rl edit`: the harness whose last reply the reader is on.
+    /// `rl edit`, or `ctrl+g` on a row: the harness whose last reply the
+    /// reader is on.
     pub edit_harness: String,
+    /// `ctrl+g` on a row: the reader is on its session's last reply, and
+    /// the notes on it go to that session as mail.
+    pub on_reply: bool,
     /// The list as last built (`lines`); none once what it is built from
     /// changed (`rebuild`).
     built: RefCell<Option<Built>>,
@@ -343,6 +347,7 @@ impl App {
             arm: None,
             quit: false,
             edit_into: None,
+            on_reply: false,
             edit_harness: String::new(),
             built: RefCell::new(None),
         };

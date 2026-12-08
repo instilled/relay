@@ -860,7 +860,7 @@ async fn ctrl_x_twice_then_r_removes_an_ended_held_session_and_what_was_kept_for
     let mut app = list(&f).await;
     on(&mut app, HELD);
     ctrl(&mut app, 't');
-    ctrl(&mut app, 'g');
+    run(&mut app, "/colour");
     assert_eq!(Config::load(&f.home).unwrap().list.colors.len(), 1);
     ctrl(&mut app, 'x');
     assert!(shown(&app).contains("press ctrl+x again to remove shop-sh"));
@@ -2139,7 +2139,7 @@ async fn a_claude_session_keeps_its_colour_on_the_list_but_not_under_the_cursor(
 }
 
 #[tokio::test]
-async fn ctrl_g_cycles_a_rows_own_colour_through_the_palette_and_keeps_it() {
+async fn slash_colour_alone_cycles_a_rows_own_colour_through_the_palette_and_keeps_it() {
     use crate::tui::theme;
     let f = fixture();
     let mut app = list(&f).await;
@@ -2147,14 +2147,14 @@ async fn ctrl_g_cycles_a_rows_own_colour_through_the_palette_and_keeps_it() {
         on(&mut app, key);
         let mut seen = vec![];
         for _ in 0..theme::PALETTE.len() {
-            ctrl(&mut app, 'g');
+            run(&mut app, "/colour");
             let c = Config::load(&f.home).unwrap().list.colors.get(key).cloned();
             seen.push(c.expect("set"));
             assert!(shown(&app).contains(&format!("colour: {}", seen.last().unwrap())));
             assert_eq!(app.sel.as_deref(), Some(key), "the cursor stays");
         }
         assert_eq!(seen, theme::PALETTE);
-        ctrl(&mut app, 'g');
+        run(&mut app, "/colour");
         assert!(!Config::load(&f.home).unwrap().list.colors.contains_key(key));
         assert!(shown(&app).contains("colour: none"));
     }
@@ -2165,7 +2165,7 @@ async fn your_colour_is_the_names_swatch_and_a_harnesss_own_wins_with_a_word_abo
     let f = fixture();
     let mut app = list(&f).await;
     on(&mut app, NATIVE);
-    ctrl(&mut app, 'g');
+    run(&mut app, "/colour");
     on(&mut app, HELD);
     let (buf, x, y) = cells_of(&app, "fix the login");
     assert_eq!(buf[(x, y)].bg, crate::tui::theme::picked("red").unwrap(), "yours");
@@ -2176,7 +2176,7 @@ async fn your_colour_is_the_names_swatch_and_a_harnesss_own_wins_with_a_word_abo
         p
     }]);
     on(&mut app, NATIVE);
-    ctrl(&mut app, 'g');
+    run(&mut app, "/colour");
     assert!(
         shown(&app).contains("pink's colour wins · yours: blue"),
         "{}",
@@ -2201,13 +2201,13 @@ async fn your_colour_is_the_names_swatch_and_a_harnesss_own_wins_with_a_word_abo
 }
 
 #[tokio::test]
-async fn ctrl_g_on_a_project_header_does_nothing_but_say_so() {
+async fn slash_colour_alone_on_a_project_header_does_nothing_but_say_so() {
     let f = fixture();
     let mut app = list(&f).await;
     let head = format!("g:{}", f.repo.display());
     on(&mut app, &head);
-    ctrl(&mut app, 'g');
-    assert!(shown(&app).contains("ctrl+g colours a session"));
+    run(&mut app, "/colour");
+    assert!(shown(&app).contains("/colour colours a session"));
     assert!(Config::load(&f.home).unwrap().list.colors.is_empty());
 }
 

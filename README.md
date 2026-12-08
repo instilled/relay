@@ -192,7 +192,7 @@ own keys are ctrl keys, the arrows, `enter` and `space`.
 | `ctrl+f` | find |
 | `ctrl+r` | rename: the name stands selected, type over it or edit it; `enter` keeps, `esc` cancels |
 | `ctrl+t` | pin |
-| `ctrl+g` | your colour for the row (a colour the harness set wins on screen) |
+| `ctrl+g` | answer the row's last reply: it opens in the reader, and `s` sends your notes on it to the session as a message (nothing is typed into its prompt). Needs annotate on (`rl setup`); otherwise, or before a turn has ended, it says why |
 | `ctrl+x ctrl+x` | on a session: `s` stop (while it runs) or `r` remove for good; on anything else, hide (or bring back) |
 | `ctrl+a` `ctrl+l` `ctrl+o` | show agents, shells, hidden (`ctrl+a` goes to the start of a line with text instead, as in a shell). Hidden rows stay off the list until `ctrl+o`, even when one needs you: the header counts those (`◌ hidden 2`), and shown, a hidden row or project says `◌ hidden` |
 | `ctrl+s` | group by project or by state |
@@ -219,7 +219,7 @@ nothing.
 
 | command | does |
 | --- | --- |
-| `/colour <name\|#rrggbb\|none>` (`/color`) | your colour for the row, as `ctrl+g` |
+| `/colour [name\|#rrggbb\|none]` (`/color`) | your colour for the row (a colour the harness set wins on screen); alone, the next colour of the palette, each `/colour` once |
 | `/rename [name]` | rename the row or project; with no name, as `ctrl+r` |
 | `/pin` | pin or unpin |
 | `/hide` | hide the row or project, or bring it back; an empty project you added comes off the list |
