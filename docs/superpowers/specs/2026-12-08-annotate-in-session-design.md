@@ -15,7 +15,7 @@ Codex 0.174.0 and agy 1.5.26.
 ## Goals
 
 - `ctrl+g` in every Claude session, wherever it runs, and in every Codex
-  session Relay starts or attaches.
+  and agy session Relay starts or attaches.
 - Through stable contracts only (the harness rule): the harness's own
   external-editor key and its documented end-of-turn hook. Relay never
   reads the screen and never types into the session.
@@ -24,10 +24,7 @@ Codex 0.174.0 and agy 1.5.26.
 
 ## Non-goals
 
-- agy: it documents no way to get the reply (`Stop` carries no response
-  text; the transcript format is internal). It is left out until it does.
-- Gemini CLI: its `/editor` picks from a preset list, which is unverified.
-  It is left out.
+- Gemini CLI: not supported (agy replaced it).
 - Earlier replies: no harness documents a source for them. Only the last
   reply is offered.
 - Mail: the notes go into the prompt, not to the session as relay mail.
@@ -47,6 +44,11 @@ Codex 0.174.0 and agy 1.5.26.
 
 - What the editor saves goes back into the input box, unsent. With no
   changes, the draft stays as it was.
+| agy | `$EDITOR` only | `$TMPDIR/jetski-prompt-*.txt` | none documented: `Stop` has no response text, but it does carry `transcriptPath` (documented); the transcript's lines are not |
+
+- agy (spike): the last `"source":"MODEL","type":"PLANNER_RESPONSE"` line's
+  `content` in the transcript is the reply. The spike guessed the newest
+  transcript; the design takes this session's from its own `Stop` hook.
 - `codex -c …` makes Codex run without its shared background server, so
   Codex's reply must come from Relay's `Stop` hook, not `notify`.
 - Claude's "Show last response in external editor" setting did nothing.
@@ -90,6 +92,22 @@ Codex: `prompt: [".codex/editor/*"]`, `via: attach-env`.
   prints.
 - A session that ends (`Heard::Ended`) loses its reply file. Each write also
   removes reply files whose pid is no longer running.
+
+**agy: an exception to the harness rule (pending your OK).** agy's `Stop`
+hook gives no reply, but it does give this conversation's `transcriptPath`.
+The hook keeps that path as `replies/agy/<pid>.path`, and `rl edit` reads
+the reply from that transcript:
+- Only the last line that has exactly `source: "MODEL"`,
+  `type: "PLANNER_RESPONSE"` and a non-empty string `content` counts.
+- Anything else (no such line, a line that doesn't parse, a missing file)
+  falls back to your own editor and is noted as drift, so `rl doctor` and
+  `rl report` show it. A new agy version can only switch annotate off, never
+  show the wrong text. Like the nudge exception, it stays behind
+  `Harness::annotate()`.
+- The profile says `reply: {transcript: ..., source: MODEL, type:
+  PLANNER_RESPONSE, field: content}`, `editor: EDITOR`,
+  `prompt: ["jetski-prompt-*"]`, `via: attach-env`. agy has no settings
+  `env`, so it only gets annotate in sessions Relay starts or attaches.
 
 ### `rl edit <file>` (the editor)
 
@@ -149,10 +167,10 @@ Its text:
 >   Claude session, and the commands Claude runs, sees that `VISUAL`. Any
 >   file that isn't a Claude or Codex prompt opens in your own editor
 >   (`<what Relay found>`).
-> - Codex: Relay sets `VISUAL` for the Codex sessions it starts or attaches.
->   Nothing is written.
-> - Claude's and Codex's last reply is kept by Relay's hooks under
->   `~/.relay/replies/`, until the session ends.
+> - Codex and agy: Relay sets their editor variable (`VISUAL`, `EDITOR`) for
+>   the sessions it starts or attaches. Nothing is written.
+> - Each session's last reply (agy: where its transcript is) is kept by
+>   Relay's hooks under `~/.relay/replies/`, until the session ends.
 >
 > **To undo:** run `rl setup` and untick this step, or `rl setup --remove`.
 > Either one takes `env.VISUAL` back out of `~/.claude/settings.json`, or
