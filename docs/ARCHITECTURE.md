@@ -88,7 +88,11 @@ Folders are the truth: liveness is read from files and sockets; every write is `
   what the branch added or changed since the default branch, `docs/branch.rs`, diffed once per
   HEAD, listed only and never to read), then what changed or is on the branch only in the
   project's other worktrees, with their branch; on no session, every checkout's together, newest first; one row per path inside the
-  checkout, its copies with other text under `→`; found off the UI thread; with `reader.groups`, its
+  checkout, its copies with other text under `→`; found off the UI thread in two goes, its own
+  checkout's shown as soon as they are in and the other worktrees' merged in after (the cursor
+  stays on its file once moved, the filter stays), those the sweep asked lately taken from it
+  without asking git (`Sweeps::seen`) and the rest asked 8 at a time; reopened over the same
+  folder, the list last found shows at once and the fresh one takes its place; with `reader.groups`, its
   title has a tab per group with files, `all 9 │ plans 3 │ docs 4 │ rest 2` (counts of what the
   filter leaves, which searches the tab shown), `tab`/`shift+tab` or a click switch them, the last
   one chosen kept for the next picker while the list runs, and on a narrow box the tabs lose their
