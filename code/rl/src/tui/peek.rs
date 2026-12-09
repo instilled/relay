@@ -130,7 +130,8 @@ impl App {
     /// list's.
     pub fn scroll_peek(&mut self, up: bool) -> bool {
         let page = self.peek_h.get() as usize;
-        let Some(p) = self.peek.as_mut().filter(|_| page > 0) else {
+        let drawn = page > 0 && self.peek_row().is_some();
+        let Some(p) = self.peek.as_mut().filter(|_| drawn) else {
             return false;
         };
         let most = match &p.shown {

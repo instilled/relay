@@ -3077,6 +3077,21 @@ async fn pgup_and_pgdn_scroll_the_peek_and_moving_on_starts_at_the_bottom() {
 }
 
 #[tokio::test]
+async fn pgdn_pages_the_list_where_the_peek_is_open_on_no_pane() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    let _ = screen(&app, 100, 30);
+    let header = app.keys()[0].clone();
+    on(&mut app, &header);
+    let _ = screen(&app, 100, 30);
+    assert!(app.peek.is_some() && pane(&app).is_empty());
+    press(&mut app, KeyCode::PageDown);
+    assert_ne!(app.sel.as_ref(), Some(&header), "the list paged");
+}
+
+#[tokio::test]
 async fn a_slow_peek_never_holds_a_key_up() {
     let f = fixture();
     let mut app = list(&f).await;

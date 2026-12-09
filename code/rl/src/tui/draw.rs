@@ -420,6 +420,8 @@ impl App {
         self.draw_list(f, list, &lines);
         if pane > 0 {
             self.draw_peek(f, peek);
+        } else {
+            self.peek_h.set(0);
         }
         if self.picker.is_some() {
             self.draw_picker(f, a.list);
