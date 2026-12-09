@@ -362,9 +362,13 @@ impl App {
                         Some(Row::Doc(i)) => {
                             let link = r.shown().doc.link_at(*i, col).map(str::to_string);
                             if let Some(url) = link {
-                                let said = match (r.opener)(&url) {
-                                    Ok(()) => format!("opened {url}"),
-                                    Err(e) => format!("could not open {url}: {e}"),
+                                let said = if !super::web_link(&url) {
+                                    format!("not opened: only web links open ({url})")
+                                } else {
+                                    match (r.opener)(&url) {
+                                        Ok(()) => format!("opened {url}"),
+                                        Err(e) => format!("could not open {url}: {e}"),
+                                    }
                                 };
                                 return self.say(said);
                             }

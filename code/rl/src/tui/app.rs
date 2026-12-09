@@ -229,6 +229,14 @@ pub struct App {
     /// `/report` asked for the report: the terminal goes to it next
     /// (`main_loop`).
     pub reporting: bool,
+    /// The `rl` this list was started from, kept to see a new build put
+    /// there (`rebuilt`); none where it could not be read.
+    pub rebuilt: Option<crate::rebuilt::Watch>,
+    /// How that file stood at the last tick.
+    pub rebuilt_seen: crate::rebuilt::Seen,
+    /// `/restart` asked to carry the list on in the build there now
+    /// (`main_loop`).
+    pub restarting: bool,
     /// The drift notice as last read, and when its file was last written.
     pub drift: RefCell<(Option<std::time::SystemTime>, Option<String>)>,
     /// The line under the cursor, by key.
@@ -327,6 +335,9 @@ impl App {
             setup: None,
             wizard: false,
             reporting: false,
+            rebuilt: crate::rebuilt::Watch::own(),
+            rebuilt_seen: crate::rebuilt::Seen::Same,
+            restarting: false,
             drift: RefCell::default(),
             sel: None,
             moved: Instant::now(),

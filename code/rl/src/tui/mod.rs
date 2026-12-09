@@ -26,6 +26,7 @@ mod peek;
 mod reader;
 mod remove;
 mod report;
+mod restart;
 mod select;
 mod slash;
 pub(crate) mod theme;
@@ -76,6 +77,10 @@ pub async fn run(home: &Home) -> Result<()> {
     drop(store);
     let made = trace::span("start.app");
     let mut app = App::new(home.clone())?;
+    // A `/restart`'s view, carried on.
+    if let Some(blob) = crate::rebuilt::list_resume() {
+        app.resume_from(blob);
+    }
     drop(made);
     // Listened for before the screen is taken: a signal that comes while the
     // terminal is being set up waits for the loop, which gives it back.
@@ -206,6 +211,7 @@ impl App {
                 }
                 _ = tick.tick() => {
                     woke = Some(("frame.tick", trace::now()));
+                    self.look_rebuilt();
                     self.regit();
                     reads.ask(self);
                     sweeper.ask(self);
@@ -348,6 +354,30 @@ impl App {
                 self.frame(terminal, &mut title)?;
                 settling.done();
                 input = EventStream::new();
+            }
+            // `/restart`: the terminal given back as on a quit, and the
+            // list carried on in the build there now; where that fails,
+            // the list again, and why.
+            if std::mem::take(&mut self.restarting) {
+                match self.restart_command(std::env::args_os().collect()) {
+                    Err(why) => self.say(why),
+                    Ok(mut cmd) => {
+                        drop(input);
+                        leave_screen();
+                        let _ = write!(std::io::stdout(), "{}", crate::attach::title(""));
+                        let _ = std::io::stdout().flush();
+                        // Returns only where it failed, SIGPIPE ignored
+                        // again.
+                        let e = crate::rebuilt::exec_command(&mut cmd);
+                        let (t, settling) = take_screen();
+                        *terminal = t;
+                        title.clear();
+                        self.say(format!("/restart: {e}"));
+                        self.frame(terminal, &mut title)?;
+                        settling.done();
+                        input = EventStream::new();
+                    }
+                }
             }
             // `/report`: the report has the terminal, as the wizard does.
             if std::mem::take(&mut self.reporting) {

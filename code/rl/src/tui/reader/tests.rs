@@ -992,3 +992,32 @@ async fn ctrl_g_says_why_there_is_no_reply_to_read() {
         "ctrl+g colours nothing"
     );
 }
+
+/// A clicked link is handed to `open` (macOS) / `xdg-open` (Linux) only
+/// when it is a web or mail address: a path or `file:` there would run
+/// what a cloned repo ships.
+#[test]
+fn only_web_and_mail_links_are_handed_to_open() {
+    use crate::tui::reader::web_link;
+    for ok in [
+        "https://example.com/docs",
+        "http://x.io",
+        "HTTPS://X.IO",
+        "mailto:a@b.c",
+    ] {
+        assert!(web_link(ok), "{ok}");
+    }
+    for no in [
+        "docs/setup.command",
+        "./run.sh",
+        "/Applications/Evil.app",
+        "file:///tmp/x.command",
+        "-a Terminal",
+        "javascript:alert(1)",
+        "https://",
+        "https://x.io/\u{1b}[2J",
+        "ssh://host",
+    ] {
+        assert!(!web_link(no), "{no}");
+    }
+}

@@ -36,12 +36,16 @@ case $profile in
 esac
 bindir="$root/target/$profile"
 bin="$bindir/$name"
+# When the last build here was done: a source newer than it means build.
+# Touched instead of rl itself, whose mtime a running rl reads as a new
+# build (`rebuilt.rs`).
+stamp="$bindir/.rl.built"
 
 if [ -z "$RELAY_DEV_NOBUILD" ]; then
   stale=1
-  if [ -x "$bin" ] && [ -x "$bindir/rl-session" ]; then
+  if [ -x "$bin" ] && [ -x "$bindir/rl-session" ] && [ -f "$stamp" ]; then
     newer=$(find "$root/code" "$root/detect" "$root/vendor" "$root/Cargo.toml" "$root/Cargo.lock" \
-      -type f -newer "$bin" 2>/dev/null | head -n 1)
+      -type f -newer "$stamp" 2>/dev/null | head -n 1)
     [ -z "$newer" ] && stale=0
   fi
   if [ "$stale" = 1 ]; then
@@ -59,8 +63,9 @@ if [ -z "$RELAY_DEV_NOBUILD" ]; then
         echo "relay-dev: the build failed (above); rl was not run" >&2; exit 1; }
     fi
     # Cargo leaves a binary untouched when only a file it ignores changed
-    # (a test, a fixture); touch it so the next run does not build again.
-    touch "$bin"
+    # (a test, a fixture); the stamp says the build was done, so the next
+    # run does not build again.
+    touch "$stamp"
   fi
 fi
 

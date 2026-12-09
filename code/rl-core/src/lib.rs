@@ -124,24 +124,25 @@ impl Home {
         self.0.join("config.json")
     }
     /// `sessions/<name>/sock`, unless that is too long for `sockaddr_un`:
-    /// then `<short socket dir>/<name>.sock` (the directory is created, 0700).
-    pub fn session_socket_for(&self, name: &str) -> PathBuf {
+    /// then `<short socket dir>/<name>.sock`. That directory sits in a temp
+    /// dir other users can write to and its name is theirs to work out, so
+    /// it is made 0700 and used only while it is a real directory of this
+    /// user's that no one else can enter: one another user made first would
+    /// let them swap the holder's socket for theirs.
+    pub fn session_socket_for(&self, name: &str) -> std::io::Result<PathBuf> {
         let inline = self.session_dir(name).join("sock");
         if inline.as_os_str().len() < SOCKET_PATH_LIMIT {
-            return inline;
+            return Ok(inline);
         }
         let dir = self.short_socket_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        }
-        dir.join(format!("{name}.sock"))
+        private_dir(&dir)?;
+        Ok(dir.join(format!("{name}.sock")))
     }
-    /// Creates `sessions/`, `state/` and `mail/` (0700). Idempotent.
+    /// Creates the home itself, `sessions/`, `state/` and `mail/`, all 0700:
+    /// what is kept under the home (notes quoting replies, the files a
+    /// session wrote) is the user's alone. Idempotent.
     pub fn ensure_store(&self) -> std::io::Result<()> {
-        for d in [self.sessions_dir(), self.state_dir(), self.mail_dir()] {
+        for d in [self.0.clone(), self.sessions_dir(), self.state_dir(), self.mail_dir()] {
             std::fs::create_dir_all(&d)?;
             #[cfg(unix)]
             {
@@ -151,15 +152,60 @@ impl Home {
         }
         Ok(())
     }
+    /// The home made 0700 when it is there; nothing is created. For what
+    /// must write nothing it need not (a hook).
+    pub fn close_if_there(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::symlink_metadata(&self.0).is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
 }
 
-/// Finds a sibling Relay binary: `$<env_var>`, else next to this executable,
-/// else bare `name` for `PATH` lookup.
+/// Makes `dir` (0700) or takes the one there, but only when it is a
+/// directory, not a link, owned by this user and closed to everyone else.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let m = std::fs::symlink_metadata(dir)?;
+    let uid = unsafe { libc_getuid() };
+    if !m.file_type().is_dir() || m.uid() != uid || m.mode() & 0o077 != 0 {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a private directory of this user (owner {}, mode {:o}); remove it",
+                dir.display(),
+                m.uid(),
+                m.mode() & 0o7777
+            ),
+        ));
+    }
+    Ok(())
+}
+
+static OWN_EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// This process's executable, as it was when the process started: read
+/// once, the first time it is asked (`main` asks first thing), and kept.
+/// Asked again later, `current_exe` can be wrong: on Linux it reads
+/// `/proc/self/exe`, which is `<path> (deleted)` once a new build was
+/// renamed over the file. The path is what an `exec` of a new build takes.
+pub fn own_exe() -> Option<&'static Path> {
+    OWN_EXE.get_or_init(|| std::env::current_exe().ok()).as_deref()
+}
+
+/// Finds a sibling Relay binary: `$<env_var>`, else next to this executable
+/// (`own_exe`), else bare `name` for `PATH` lookup.
 pub fn locate_bin(name: &str, env_var: &str) -> PathBuf {
     if let Some(p) = std::env::var_os(env_var) {
         return PathBuf::from(p);
     }
-    if let Ok(me) = std::env::current_exe() {
+    if let Some(me) = own_exe() {
         let sibling = me.with_file_name(name);
         if sibling.is_file() {
             return sibling;
@@ -190,33 +236,74 @@ mod tests {
         assert_eq!(home.mail_dir(), Path::new("/h/mail"));
         assert_eq!(home.notes_dir(), Path::new("/h/notes"));
         assert_eq!(home.config_json(), Path::new("/h/config.json"));
-        assert_eq!(home.session_socket_for("a"), Path::new("/h/sessions/a/sock"));
+        assert_eq!(home.session_socket_for("a").unwrap(), Path::new("/h/sessions/a/sock"));
     }
 
     #[test]
     fn a_long_home_gets_a_short_socket_under_the_fallback_dir() {
+        use std::os::unix::fs::PermissionsExt;
         let long = PathBuf::from("/tmp").join("z".repeat(120));
         let home = Home::at(&long);
-        let sock = home.session_socket_for("a");
+        let sock = home.session_socket_for("a").unwrap();
         assert!(sock.as_os_str().len() < SUN_PATH_MAX, "{}", sock.display());
         assert!(sock.starts_with(home.short_socket_dir()));
         assert_eq!(sock.file_name().unwrap(), "a.sock");
-        assert!(sock.parent().unwrap().is_dir());
-        assert_eq!(sock, Home::at(&long).session_socket_for("a"), "must be deterministic");
-        let other = Home::at(long.join("y")).session_socket_for("a");
+        let dir = sock.parent().unwrap();
+        assert!(dir.is_dir());
+        assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            sock,
+            Home::at(&long).session_socket_for("a").unwrap(),
+            "must be deterministic"
+        );
+        let other = Home::at(long.join("y")).session_socket_for("a").unwrap();
         assert_ne!(sock.parent(), other.parent(), "must differ per home");
         let _ = std::fs::remove_dir(sock.parent().unwrap());
         let _ = std::fs::remove_dir(other.parent().unwrap());
     }
 
     #[test]
-    fn ensure_store_makes_the_three_dirs() {
+    fn a_socket_dir_others_can_enter_or_a_link_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let fresh = tmp.path().join("fresh");
+        private_dir(&fresh).unwrap();
+        private_dir(&fresh).unwrap();
+        let open = tmp.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let e = private_dir(&open).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&fresh, &link).unwrap();
+        assert!(private_dir(&link).is_err(), "a link is not taken");
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(private_dir(&file).is_err(), "a file is not taken");
+    }
+
+    #[test]
+    fn ensure_store_makes_the_home_and_three_dirs_private() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let home = Home::at(tmp.path().join("relay"));
+        std::fs::create_dir(home.path()).unwrap();
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         home.ensure_store().unwrap();
         home.ensure_store().unwrap();
-        for d in [home.sessions_dir(), home.state_dir(), home.mail_dir()] {
+        for d in [
+            home.path().to_path_buf(),
+            home.sessions_dir(),
+            home.state_dir(),
+            home.mail_dir(),
+        ] {
             assert!(d.is_dir());
+            assert_eq!(
+                std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "{}",
+                d.display()
+            );
         }
     }
 }

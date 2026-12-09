@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use rl::{cmd, hook};
 use rl_core::Home;
@@ -95,14 +95,30 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     rl::trace::born();
+    // Before any thread: where this build is, kept for a new one put there
+    // (`rebuilt`), and what an older one carried on with, out of the
+    // environment.
+    let _ = rl_core::own_exe();
+    rl::rebuilt::take_env();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build();
+    match runtime {
+        Ok(rt) => rt.block_on(start()),
+        Err(e) => {
+            eprintln!("rl: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn start() {
     // `rl hook` is read before clap reads anything: a hook never fails the
     // agent that called it, nor prints.
     if let Some(words) = hook::args() {
         if let (Some(words), Ok(home)) = (hook::words(&words), Home::resolve()) {
             let code = hook::hook(&home, &words).await;
+            home.close_if_there();
             if code != 0 {
                 std::process::exit(code);
             }
@@ -117,6 +133,10 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     let home = Home::resolve()?;
+    // The home and what it keeps are the user's alone, made so before
+    // anything is written there.
+    home.ensure_store()
+        .with_context(|| format!("making {} private", home.path().display()))?;
     rl::trace::open(&home);
     rl::drift::install(&home);
     let Some(command) = cli.command else {
