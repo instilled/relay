@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use rl::{cmd, hook};
 use rl_core::Home;
@@ -118,6 +118,7 @@ async fn start() {
     if let Some(words) = hook::args() {
         if let (Some(words), Ok(home)) = (hook::words(&words), Home::resolve()) {
             let code = hook::hook(&home, &words).await;
+            home.close_if_there();
             if code != 0 {
                 std::process::exit(code);
             }
@@ -132,6 +133,10 @@ async fn start() {
 
 async fn run(cli: Cli) -> Result<()> {
     let home = Home::resolve()?;
+    // The home and what it keeps are the user's alone, made so before
+    // anything is written there.
+    home.ensure_store()
+        .with_context(|| format!("making {} private", home.path().display()))?;
     rl::trace::open(&home);
     rl::drift::install(&home);
     let Some(command) = cli.command else {

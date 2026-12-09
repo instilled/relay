@@ -130,7 +130,13 @@ pub async fn start(home: &Home, start: Start) -> Result<Meta> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let (name, dir) = sessions::claim(home, &sessions::base_name(&folder, &plan.harness))?;
-    let socket = home.session_socket_for(&name);
+    let socket = match home.session_socket_for(&name) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(anyhow::Error::from(e).context("the session's socket"));
+        }
+    };
     // Written before the holder starts, so a session mid-spawn is a Lost one
     // with a start time (`sweep` leaves it a minute), never an unknown folder.
     let meta = Meta {
