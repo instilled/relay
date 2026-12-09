@@ -30,19 +30,25 @@ Folders are the truth: liveness is read from files and sockets; every write is `
 (`rl_core::own_exe`: on Linux a later `current_exe` reads `<path> (deleted)`), and its identity
 (device, inode, mtime, length). Another identity at that path is a new build: a `cargo build`, or a
 release update (`install-release`: copy beside, `rm`, `mv`, so a moment with no file, which counts
-as "not yet"). It is taken once settled (mtime 2s old, the `rl-session` beside it too) and once
+as "not yet"). It is taken once settled (mtime 2s old), with the `rl-session` beside it new and
+settled too (or, where a build left it alone, once `rl` has been settled 10s), and once
 `<path> --version` exits 0 within 2s; then the process `exec`s it in place with its own arguments,
-keeping the pid, stdin and stdout. What it carries goes in one variable, taken out of the
-environment first thing in `main` so no child inherits it, and read strictly (no fallbacks):
+keeping the pid, stdin and stdout. An `exec` that returns puts SIGPIPE back to ignored and the
+signal mask back (std resets both before it tries). The dev shim (`scripts/relay-dev`) and
+`scripts/install` touch a stamp (`target/<profile>/.rl.built`), never `rl`, so a no-op build is no
+new build. What it carries goes in one variable, taken out of the environment first thing in
+`main` so no child inherits it, and read strictly: no unknown field, none missing (`null` where
+empty), no fallbacks:
 - `rl mcp` looks between requests only: it reads stdin through its own buffer, and looks when that
   buffer is empty and `poll` says nothing came for 1s. Mail an `inbox` claimed is delivered or put
   back before the next read, so nothing is held over the swap. `RL_MCP_RESUME` carries what
-  `initialize` negotiated and the caller; the new build answers the next request without a new
-  `initialize`. A build that fails the check or the `exec` is logged once and not tried again; one
-  whose blob doesn't read says so on stderr and exits.
+  `initialize` negotiated and the caller, and the new build answers the next request as the old
+  one would. A build that fails the check or the `exec` is logged once and not tried again (one
+  that only timed out, up to 3 times); one whose blob doesn't read says so on stderr and exits.
 - The list looks on its 3s tick and says `rl was rebuilt · /restart`. `/restart` (also with no
-  new build) gives the terminal back as a quit does and `exec`s; `RL_RESUME` carries the row under
-  the cursor, grouping, toggles, search and line (`tui/restart.rs`). One that doesn't read is
+  new build; not while a stop or start is under way) gives the terminal back as a quit does and
+  `exec`s; `RL_RESUME` carries the row under the cursor, grouping, toggles and search
+  (`tui/restart.rs`). One that doesn't read is
   passed over with a footer line. Holders are not restarted: they keep their `rl-session`; the new
   list attaches to them and starts new ones from the `rl-session` beside it.
 

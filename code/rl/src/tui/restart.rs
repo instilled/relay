@@ -3,8 +3,10 @@
 //! `rl was rebuilt · /restart`. `/restart` gives the terminal back as a quit
 //! does and `exec`s the build there now — the same one where none came —
 //! with the list's arguments, its view in `RL_RESUME` (`Resume`): the row
-//! under the cursor, the grouping, what is shown, the search and the
-//! command line. Held sessions' holders are not restarted: they keep the
+//! under the cursor, the grouping, what is shown and the search (the
+//! command line held `/restart` itself). Not while a stop or a start is
+//! under way: it would be cut off. Held sessions' holders are not
+//! restarted: they keep the
 //! `rl-session` they were started with, and the new list attaches to them
 //! as before; it starts new ones from the `rl-session` beside it.
 
@@ -17,11 +19,13 @@ use std::process::Command;
 use std::time::SystemTime;
 
 /// The list's view, carried on by `/restart`. Read strictly: a field this
-/// build does not know, or one missing, and none of it is taken.
+/// build does not know, or one missing (`null` where there is none), and
+/// none of it is taken.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resume {
     /// The line under the cursor, by key.
+    #[serde(deserialize_with = "rebuilt::required")]
     pub selected: Option<String>,
     pub grouping: Grouping,
     pub show_agents: bool,
@@ -29,8 +33,6 @@ pub struct Resume {
     pub show_hidden: bool,
     /// What the list is narrowed to.
     pub filter: String,
-    /// What the command line holds.
-    pub line: String,
 }
 
 impl App {
@@ -56,7 +58,6 @@ impl App {
             show_shells: p.show_shells,
             show_hidden: p.show_hidden,
             filter: self.filter.clone(),
-            line: self.cmd.line.text().to_string(),
         }
     }
 
@@ -74,8 +75,6 @@ impl App {
         list.show_shells = r.show_shells;
         list.show_hidden = r.show_hidden;
         self.filter = r.filter;
-        let at = r.line.len();
-        self.cmd.line.set_with_cursor(r.line, at);
         self.rebuild();
         if let Some(k) = r.selected {
             if self.keys().contains(&k) {
@@ -88,8 +87,12 @@ impl App {
 
     /// `/restart`: the list carried on in the build there now, once the
     /// terminal is given back (`main_loop`); not while one is still being
-    /// put there.
+    /// put there, nor while work is under way (a stop, a start), which the
+    /// exec would cut off.
     pub(super) fn restart_now(&mut self) {
+        if !self.work.is_empty() {
+            return self.say("busy · try again in a moment");
+        }
         let Some(w) = &self.rebuilt else {
             return self.say("/restart: where this rl is is not known");
         };

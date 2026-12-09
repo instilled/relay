@@ -362,12 +362,13 @@ impl App {
                 match self.restart_command(std::env::args_os().collect()) {
                     Err(why) => self.say(why),
                     Ok(mut cmd) => {
-                        use std::os::unix::process::CommandExt;
                         drop(input);
                         leave_screen();
                         let _ = write!(std::io::stdout(), "{}", crate::attach::title(""));
                         let _ = std::io::stdout().flush();
-                        let e = cmd.exec();
+                        // Returns only where it failed, SIGPIPE ignored
+                        // again.
+                        let e = crate::rebuilt::exec_command(&mut cmd);
                         let (t, settling) = take_screen();
                         *terminal = t;
                         title.clear();

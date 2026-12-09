@@ -3239,7 +3239,7 @@ async fn slash_restart_runs_the_build_there_with_the_lists_arguments_and_its_vie
 }
 
 #[tokio::test]
-async fn the_view_carried_over_puts_back_the_row_grouping_toggles_search_and_line() {
+async fn the_view_carried_over_puts_back_the_row_grouping_toggles_and_search() {
     let f = fixture();
     let mut app = list(&f).await;
     let key = app
@@ -3252,7 +3252,6 @@ async fn the_view_carried_over_puts_back_the_row_grouping_toggles_search_and_lin
     app.config.list.show_shells = false;
     app.config.list.show_hidden = true;
     app.filter = "sh".into();
-    app.cmd.line.set_with_cursor("make test", 9);
     let blob = serde_json::to_string(&app.resume()).unwrap();
 
     let mut again = list(&f).await;
@@ -3263,7 +3262,6 @@ async fn the_view_carried_over_puts_back_the_row_grouping_toggles_search_and_lin
     assert!(!again.prefs().show_shells);
     assert!(again.prefs().show_hidden);
     assert_eq!(again.filter, "sh");
-    assert_eq!(again.cmd.line.text(), "make test");
     assert!(again.flashing().is_none());
 
     // A row not on the list yet is gone to once it is.
@@ -3274,13 +3272,42 @@ async fn the_view_carried_over_puts_back_the_row_grouping_toggles_search_and_lin
     assert_eq!(later.awaiting.as_deref(), Some("n:claude:later"));
 
     // One that does not read: the list as it starts, and a line saying so.
-    let mut bad = list(&f).await;
-    bad.resume_from(r#"{"selected":null,"what":1}"#);
-    assert_eq!(bad.filter, "");
-    assert_eq!(bad.prefs().grouping, Grouping::Project);
-    assert!(
-        bad.flashing().is_some_and(|s| s.contains("does not read")),
-        "{:?}",
-        bad.flashing()
-    );
+    // A field missing is as bad as one not known (`null` where none).
+    let whole = r#""grouping":"state","show_agents":true,"show_shells":true,"show_hidden":false,"filter":"x""#;
+    assert!(serde_json::from_str::<super::restart::Resume>(&format!(r#"{{"selected":null,{whole}}}"#)).is_ok());
+    for blob in [
+        r#"{"selected":null,"what":1}"#.to_string(),
+        format!("{{{whole}}}"),
+        format!(r#"{{"selected":null,{whole},"line":""}}"#),
+    ] {
+        let mut bad = list(&f).await;
+        bad.resume_from(&blob);
+        assert_eq!(bad.filter, "", "{blob}");
+        assert_eq!(bad.prefs().grouping, Grouping::Project);
+        assert!(
+            bad.flashing().is_some_and(|s| s.contains("does not read")),
+            "{:?}",
+            bad.flashing()
+        );
+    }
+}
+
+#[tokio::test]
+async fn slash_restart_waits_while_work_is_under_way() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.rebuilt = Some(stand_in_rl(&f).1);
+    // A stop or a start under way: the exec would cut it off.
+    app.work.spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        super::app::Done::said("done")
+    });
+    typed(&mut app, "/restart");
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.restarting);
+    assert_eq!(app.flashing(), Some("busy · try again in a moment"));
+    app.finish().await;
+    typed(&mut app, "/restart");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.restarting, "once it is done");
 }

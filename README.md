@@ -241,7 +241,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |
 | `/report [dismiss]` | report a harness change (below), or dismiss it |
-| `/restart` | run `rl` anew in place, the new build where one came (`rl was rebuilt · /restart`), keeping the row, view, search and line |
+| `/restart` | run `rl` anew in place, the new build where one came (`rl was rebuilt · /restart`), keeping the row, view and search; not while a stop or start is under way |
 | `/help` | the keys |
 | `/quit` | quit |
 

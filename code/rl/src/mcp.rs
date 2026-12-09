@@ -62,10 +62,12 @@ pub struct Caller {
     /// The held session this server is the agent of: `RL_SESSION`, where
     /// the session runs this harness (`RL_SESSION_AGENT`). An agent
     /// started inside a held shell is not that shell.
+    #[serde(deserialize_with = "crate::rebuilt::required")]
     pub relay_session: Option<String>,
     /// The conversation id the harness sets for its sessions, where it does
     /// (`Harness::caller`: Claude's `CLAUDE_CODE_SESSION_ID`), the same one
     /// its hooks report.
+    #[serde(deserialize_with = "crate::rebuilt::required")]
     pub session_id: Option<String>,
 }
 
@@ -118,6 +120,7 @@ pub struct Negotiated {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resume {
+    #[serde(deserialize_with = "crate::rebuilt::required")]
     pub negotiated: Option<Negotiated>,
     pub caller: Caller,
 }
@@ -238,21 +241,21 @@ impl Server {
     fn carry_on(&self, w: &mut crate::rebuilt::Watch) {
         use crate::rebuilt;
         let path = w.path().to_path_buf();
+        let not = |w: &mut rebuilt::Watch, why: rebuilt::NotRun| {
+            eprintln!("rl mcp: staying on this build: {why}");
+            w.failed(&why);
+        };
         if let Err(e) = rebuilt::runs(&path, rebuilt::VERSION_WAIT) {
-            eprintln!("rl mcp: staying on this build: {e}");
-            return w.failed();
+            return not(w, e);
         }
         let blob = match serde_json::to_string(&self.resume()) {
             Ok(b) => b,
-            Err(e) => {
-                eprintln!("rl mcp: staying on this build: {e}");
-                return w.failed();
-            }
+            Err(e) => return not(w, rebuilt::NotRun::failed(e.to_string())),
         };
         eprintln!("rl mcp: {} was rebuilt; carrying on in it", path.display());
+        // Returns only where the exec failed, SIGPIPE ignored again.
         let e = rebuilt::exec(&path, rebuilt::MCP_RESUME_ENV, &blob);
-        eprintln!("rl mcp: staying on this build: exec {}: {e}", path.display());
-        w.failed();
+        not(w, rebuilt::NotRun::failed(format!("exec {}: {e}", path.display())));
     }
 
     /// The same, waiting `wait` for the harnesses' listings.
@@ -2178,9 +2181,13 @@ mod resume_tests {
         for bad in [
             "",
             "not json",
-            r#"{"caller":{"harness":"codex","relay_session":null,"session_id":null},"extra":1}"#,
+            r#"{"negotiated":null,"caller":{"harness":"codex","relay_session":null,"session_id":null},"extra":1}"#,
             r#"{"negotiated":null,"caller":{"harness":"codex","relay_session":null,"session_id":null,"who":1}}"#,
             r#"{"negotiated":null}"#,
+            // A field missing is an error, an absent value is `null`.
+            r#"{"caller":{"harness":"codex","relay_session":null,"session_id":null}}"#,
+            r#"{"negotiated":null,"caller":{"harness":"codex","session_id":null}}"#,
+            r#"{"negotiated":null,"caller":{"harness":"codex","relay_session":null}}"#,
         ] {
             assert!(Resume::parse(bad).is_err(), "{bad}");
         }
