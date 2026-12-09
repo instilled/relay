@@ -124,9 +124,10 @@ say "building relay ($profile) in ${root}…"
 for b in rl rl-session; do
   [ -x "$root/target/$profile/$b" ] || die "the build made no target/$profile/$b"
 done
-# The shim rebuilds when a source is newer than rl; a build cargo found
-# nothing to do for leaves rl as old as it was.
-touch "$root/target/$profile/rl"
+# The shim rebuilds when a source is newer than its stamp; a build cargo
+# found nothing to do for leaves rl as old as it was. The stamp is touched,
+# never rl: a running rl takes a new mtime for a new build.
+touch "$root/target/$profile/.rl.built"
 
 # --- link -----------------------------------------------------------------
 

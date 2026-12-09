@@ -62,6 +62,7 @@ pub enum Verb {
     Default,
     Setup,
     Report,
+    Restart,
     Help,
     Quit,
 }
@@ -90,7 +91,7 @@ const fn cmd(name: &'static str, arg: Arg, verb: Verb, about: &'static str) -> C
 /// Every command, in the order `tab` offers them (and the menu lists
 /// them); what each does in the words the keys' grid has where a key does
 /// it too (`help::KEYS`).
-pub const CMDS: [Cmd; 18] = [
+pub const CMDS: [Cmd; 19] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
@@ -113,6 +114,12 @@ pub const CMDS: [Cmd; 18] = [
     cmd("default", Arg::Harness, Verb::Default, "to set what a line starts"),
     cmd("setup", Arg::Nothing, Verb::Setup, "to set up relay"),
     cmd("report", Arg::Words(&["dismiss"]), Verb::Report, "to report drift"),
+    cmd(
+        "restart",
+        Arg::Nothing,
+        Verb::Restart,
+        "to run rl anew, a new build if one came",
+    ),
     cmd("help", Arg::Nothing, Verb::Help, "for the keys"),
     cmd("quit", Arg::Nothing, Verb::Quit, "to quit"),
 ];
@@ -373,6 +380,7 @@ impl App {
             Verb::Setup => self.setup_now(),
             Verb::Report if arg == "dismiss" => self.dismiss_drift(),
             Verb::Report => self.report_now(),
+            Verb::Restart => self.restart_now(),
             Verb::Help => self.help = true,
             Verb::Quit => self.quit = true,
         }
