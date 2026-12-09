@@ -624,8 +624,13 @@ impl App {
                 spans.push(Span::raw(seg.to_string()));
             } else {
                 match self.cmd.ghost.as_deref() {
-                    // A reply is offered no program or path after its caret.
-                    Some(g) if reply.is_none() && cur == text.len() && !g.is_empty() => {
+                    // A reply is offered no program or path after its caret;
+                    // a command typed in the box is, as `tab` completes it.
+                    Some(g)
+                        if reply.is_none_or(|r| self.reply_line(r) == ReplyLine::Command)
+                            && cur == text.len()
+                            && !g.is_empty() =>
+                    {
                         let mut chars = g.chars();
                         let first = chars.next().map(String::from).unwrap_or_default();
                         spans.push(Span::raw(seg.to_string()));

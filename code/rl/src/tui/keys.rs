@@ -342,8 +342,14 @@ impl App {
         }
     }
 
-    /// `tab` on the command line: the word under the cursor completed.
+    /// `tab` on the command line: the word under the cursor completed. Not
+    /// in a reply, which is words for a session: only a command typed there.
     fn complete_line(&mut self) {
+        if let Some(r) = self.reply_to()
+            && self.reply_line(r) != super::peek::ReplyLine::Command
+        {
+            return;
+        }
         let (folder, name) = (self.line_folder(), self.name_here());
         let cmds = super::app::commands_of(&self.commands, &self.scanning);
         self.cmd.complete(&super::cmdline::Ctx {

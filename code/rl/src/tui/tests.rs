@@ -3319,6 +3319,17 @@ async fn a_summary_that_only_mentions_a_permission_still_takes_a_reply() {
 }
 
 #[tokio::test]
+async fn tab_completes_nothing_in_a_reply() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "use cla");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.cmd.line.text(), "use cla", "words for a session, not a program");
+}
+
+#[tokio::test]
 async fn the_peek_box_wraps_the_prompt_while_it_takes_a_reply() {
     let f = fixture();
     let mut app = list(&f).await;
