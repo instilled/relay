@@ -1,0 +1,35 @@
+name: retry
+
+# A ci job GitHub cancelled (a macOS runner that never started, or one that
+# hit ci's timeout) is run again, up to twice, so a hung runner doesn't
+# block a merge on main's required checks. A job that failed its tests is
+# not retried: only a cancelled one.
+#
+# workflow_run only fires for this file as it is on main.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          cancelled=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled")] | length')
+          if [ "$cancelled" -gt 0 ]; then
+            echo "$cancelled job(s) cancelled: running them again"
+            gh run rerun "$RUN" --failed --repo "$REPO"
+          else
+            echo "nothing cancelled: a real failure, left as it is"
+          fi
