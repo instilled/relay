@@ -3088,7 +3088,7 @@ async fn slash_lists_every_command_and_typing_narrows_them() {
     assert_eq!(lit, Some("colour"), "what tab takes first");
     let s = screen(&app, 100, 40).join("\n");
     assert!(s.contains("/colour <colour>") && s.contains("to colour"), "{s}");
-    assert!(s.contains("… 11 more"), "{s}");
+    assert!(s.contains("… 12 more"), "{s}");
     typed(&mut app, "co");
     assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
     let s = shown(&app);
@@ -3144,4 +3144,170 @@ async fn on_a_small_terminal_the_menu_covers_no_row_under_the_cursor() {
             .count();
         assert!((1..=super::menu::MOST).contains(&menu_rows), "{}", s.join("\n"));
     }
+}
+
+/// A file standing in for the list's own `rl`, an hour old, and a watch on it.
+fn stand_in_rl(f: &Fixture) -> (PathBuf, crate::rebuilt::Watch) {
+    let rl = f.repo.parent().unwrap().join("rl");
+    aged(&rl, "old build");
+    let w = crate::rebuilt::Watch::of(&rl).unwrap();
+    (rl, w)
+}
+
+fn aged(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_new_build_of_rl_is_noticed_at_the_tick_and_the_footer_says_restart() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let (rl, w) = stand_in_rl(&f);
+    app.rebuilt = Some(w);
+    app.look_rebuilt();
+    assert!(!shown(&app).contains("rl was rebuilt"), "the same build");
+    // A release update: removed, for a moment nothing, then the new one.
+    std::fs::remove_file(&rl).unwrap();
+    app.look_rebuilt();
+    assert!(!shown(&app).contains("rl was rebuilt"), "nothing there yet");
+    aged(&rl, "new build!");
+    app.look_rebuilt();
+    let foot = shown(&app);
+    assert!(foot.contains("rl was rebuilt · /restart"), "{foot}");
+}
+
+#[tokio::test]
+async fn slash_restart_waits_for_a_build_still_being_written_and_otherwise_restarts() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let (rl, w) = stand_in_rl(&f);
+    app.rebuilt = Some(w);
+    // Written just now: not yet.
+    std::fs::write(&rl, "new build, half").unwrap();
+    typed(&mut app, "/restart");
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.restarting);
+    assert!(
+        app.flashing().is_some_and(|s| s.contains("still being written")),
+        "{:?}",
+        app.flashing()
+    );
+    // Settled: the list restarts (`main_loop` runs it).
+    aged(&rl, "new build, whole");
+    typed(&mut app, "/restart");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.restarting);
+    // No rebuild at all: /restart still runs this build anew.
+    let mut app = list(&f).await;
+    app.rebuilt = Some(stand_in_rl(&f).1);
+    typed(&mut app, "/restart");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.restarting);
+}
+
+#[tokio::test]
+async fn slash_restart_runs_the_build_there_with_the_lists_arguments_and_its_view() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    // A program that answers `--version`, standing in for rl.
+    let bin = Path::new("/usr/bin/true");
+    app.rebuilt = crate::rebuilt::Watch::of(bin);
+    app.filter = "shop".into();
+    let cmd = app.restart_command(vec!["rl".into()]).unwrap();
+    assert_eq!(cmd.get_program(), bin.as_os_str());
+    assert_eq!(cmd.get_args().count(), 0, "the list takes no arguments");
+    let envs: Vec<_> = cmd.get_envs().collect();
+    assert_eq!(envs.len(), 1);
+    assert_eq!(envs[0].0, crate::rebuilt::LIST_RESUME_ENV);
+    let blob = envs[0].1.unwrap().to_str().unwrap();
+    let r: super::restart::Resume = serde_json::from_str(blob).unwrap();
+    assert_eq!(r, app.resume());
+    assert_eq!(r.filter, "shop");
+    // One that does not answer `--version` is not run.
+    app.rebuilt = crate::rebuilt::Watch::of(Path::new("/usr/bin/false"));
+    assert!(
+        app.restart_command(vec!["rl".into()])
+            .unwrap_err()
+            .contains("--version")
+    );
+}
+
+#[tokio::test]
+async fn the_view_carried_over_puts_back_the_row_grouping_toggles_and_search() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let key = app
+        .keys()
+        .into_iter()
+        .find(|k| k.starts_with("r:"))
+        .expect("the held shell's row");
+    app.select(Some(key.clone()));
+    app.config.list.grouping = Grouping::State;
+    app.config.list.show_shells = false;
+    app.config.list.show_hidden = true;
+    app.filter = "sh".into();
+    let blob = serde_json::to_string(&app.resume()).unwrap();
+
+    let mut again = list(&f).await;
+    again.resume_from(&blob);
+    assert_eq!(again.sel.as_deref(), Some(key.as_str()));
+    assert_eq!(again.prefs().grouping, Grouping::State);
+    assert!(again.prefs().show_agents);
+    assert!(!again.prefs().show_shells);
+    assert!(again.prefs().show_hidden);
+    assert_eq!(again.filter, "sh");
+    assert!(again.flashing().is_none());
+
+    // A row not on the list yet is gone to once it is.
+    let mut r = app.resume();
+    r.selected = Some("n:claude:later".into());
+    let mut later = list(&f).await;
+    later.resume_from(&serde_json::to_string(&r).unwrap());
+    assert_eq!(later.awaiting.as_deref(), Some("n:claude:later"));
+
+    // One that does not read: the list as it starts, and a line saying so.
+    // A field missing is as bad as one not known (`null` where none).
+    let whole = r#""grouping":"state","show_agents":true,"show_shells":true,"show_hidden":false,"filter":"x""#;
+    assert!(serde_json::from_str::<super::restart::Resume>(&format!(r#"{{"selected":null,{whole}}}"#)).is_ok());
+    for blob in [
+        r#"{"selected":null,"what":1}"#.to_string(),
+        format!("{{{whole}}}"),
+        format!(r#"{{"selected":null,{whole},"line":""}}"#),
+    ] {
+        let mut bad = list(&f).await;
+        bad.resume_from(&blob);
+        assert_eq!(bad.filter, "", "{blob}");
+        assert_eq!(bad.prefs().grouping, Grouping::Project);
+        assert!(
+            bad.flashing().is_some_and(|s| s.contains("does not read")),
+            "{:?}",
+            bad.flashing()
+        );
+    }
+}
+
+#[tokio::test]
+async fn slash_restart_waits_while_work_is_under_way() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.rebuilt = Some(stand_in_rl(&f).1);
+    // A stop or a start under way: the exec would cut it off.
+    app.work.spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        super::app::Done::said("done")
+    });
+    typed(&mut app, "/restart");
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.restarting);
+    assert_eq!(app.flashing(), Some("busy · try again in a moment"));
+    app.finish().await;
+    typed(&mut app, "/restart");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.restarting, "once it is done");
 }

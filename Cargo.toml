@@ -26,7 +26,7 @@ rl-session = { path = "code/rl-session" }
 
 anyhow = "1"
 jiff = { version = "0.2", features = ["serde"] }
-nix = { version = "0.31", features = ["process", "signal", "fs", "hostname", "term"] }
+nix = { version = "0.31", features = ["process", "signal", "fs", "hostname", "term", "poll"] }
 # The list watches `sessions/` and `state/` while it is open.
 notify = "8.2"
 portable-pty = "0.9"

@@ -153,13 +153,24 @@ impl Home {
     }
 }
 
-/// Finds a sibling Relay binary: `$<env_var>`, else next to this executable,
-/// else bare `name` for `PATH` lookup.
+static OWN_EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// This process's executable, as it was when the process started: read
+/// once, the first time it is asked (`main` asks first thing), and kept.
+/// Asked again later, `current_exe` can be wrong: on Linux it reads
+/// `/proc/self/exe`, which is `<path> (deleted)` once a new build was
+/// renamed over the file. The path is what an `exec` of a new build takes.
+pub fn own_exe() -> Option<&'static Path> {
+    OWN_EXE.get_or_init(|| std::env::current_exe().ok()).as_deref()
+}
+
+/// Finds a sibling Relay binary: `$<env_var>`, else next to this executable
+/// (`own_exe`), else bare `name` for `PATH` lookup.
 pub fn locate_bin(name: &str, env_var: &str) -> PathBuf {
     if let Some(p) = std::env::var_os(env_var) {
         return PathBuf::from(p);
     }
-    if let Ok(me) = std::env::current_exe() {
+    if let Some(me) = own_exe() {
         let sibling = me.with_file_name(name);
         if sibling.is_file() {
             return sibling;

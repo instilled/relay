@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod md;
 pub mod query;
 pub mod rank;
+pub mod rebuilt;
 pub mod rows;
 pub mod schema;
 pub mod setup;
