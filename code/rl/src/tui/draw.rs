@@ -411,15 +411,19 @@ impl App {
         let lines = self.lines();
         let title = rows::headline(&lines, &self.filter);
         self.draw_head(f, a.head, &title);
-        for sep in a.seps {
+        // The peek pane, while it is open on a session, under the list; where
+        // it takes a reply its box runs on around the command line, so the
+        // pane, the rules and the line are told the same this frame.
+        let pane = self.peek_rows(a.list.height);
+        let reply = self.reply_where(pane > 0 && self.search.is_none());
+        let seps = if reply.is_some() { &a.seps[..1] } else { &a.seps[..] };
+        for &sep in seps {
             f.render_widget(Paragraph::new("─".repeat(sep.width as usize)).dim(), sep);
         }
-        // The peek pane, while it is open on a session, under the list.
-        let pane = self.peek_rows(a.list.height);
         let [list, peek] = Layout::vertical([Constraint::Fill(1), Constraint::Length(pane)]).areas(a.list);
         self.draw_list(f, list, &lines);
         if pane > 0 {
-            self.draw_peek(f, peek);
+            self.draw_peek(f, peek, reply.is_some());
         } else {
             self.peek_h.set(0);
         }
@@ -428,7 +432,18 @@ impl App {
         } else if !self.help {
             self.draw_command_menu(f, a.list, self.selected_y());
         }
-        f.render_widget(Paragraph::new(self.bottom_lines(a.line.width)), a.line);
+        match reply {
+            Some(r) => {
+                self.draw_reply_box(f, r, a.seps[1], a.line, a.seps[2]);
+                let inner = Rect {
+                    x: a.line.x + 1,
+                    width: a.line.width.saturating_sub(2),
+                    ..a.line
+                };
+                f.render_widget(Paragraph::new(self.bottom_lines(inner.width, Some(r))), inner);
+            }
+            None => f.render_widget(Paragraph::new(self.bottom_lines(a.line.width, None)), a.line),
+        }
         let footer = Rect {
             x: a.footer.x + TEXT_INDENT,
             width: a.footer.width.saturating_sub(TEXT_INDENT),
@@ -551,14 +566,18 @@ impl App {
     }
 
     /// The rows over the footer: the command line, with at the right of its
-    /// first row what it would start; or, while one is open, the search in
-    /// its place.
-    fn bottom_lines(&self, width: u16) -> Vec<Line<'static>> {
+    /// first row what it would start — or, where it is a reply to a session,
+    /// who it goes to; or, while one is open, the search in its place.
+    fn bottom_lines(&self, width: u16, reply: Option<&Row>) -> Vec<Line<'static>> {
         let width = width as usize;
         let Some(s) = &self.search else {
-            let label = self.detected().map(|d| d.label());
+            let label = match reply {
+                Some(r) if !self.cmd.line.text().trim().is_empty() => Some(self.reply_words(r)),
+                Some(_) => None,
+                None => self.detected().map(|d| d.label()),
+            };
             return self
-                .command_rows()
+                .command_rows(reply)
                 .into_iter()
                 .enumerate()
                 .map(|(i, row)| {
@@ -579,8 +598,11 @@ impl App {
     /// and the best completion dim after it — a row for each line typed,
     /// the prompt on the first only (`⋮` where lines above are out of
     /// sight: past `LINE_MOST` the rows follow the cursor). Empty, it says
-    /// what it is for, or the filter in force.
-    fn command_rows(&self) -> Vec<Vec<Span<'static>>> {
+    /// what it is for, or the filter in force. As a reply its prompt is in
+    /// the session's colour, and empty it says who it goes to — or, where
+    /// the session waits on a permission, that attaching is the way.
+    fn command_rows(&self, reply: Option<&Row>) -> Vec<Vec<Span<'static>>> {
+        let prompt = reply.map_or_else(theme::accent, super::peek::edge);
         let l = &self.cmd.line;
         let (text, cur) = (l.text(), l.cursor());
         let starts: Vec<usize> = std::iter::once(0)
@@ -593,7 +615,7 @@ impl App {
             let to = starts.get(i + 1).map_or(text.len(), |&n| n - 1);
             let seg = &text[from..to];
             let mut spans = match i {
-                0 => vec![Span::raw(" "), Span::styled("❯ ", theme::accent())],
+                0 => vec![Span::raw(" "), Span::styled("❯ ", prompt)],
                 _ if i == top => vec![Span::styled(" ⋮ ", theme::dim())],
                 _ => vec![Span::raw("   ")],
             };
@@ -614,7 +636,13 @@ impl App {
             out.push(spans);
         }
         if l.is_empty() {
-            let hint = if !self.filter.is_empty() {
+            let hint = if let Some(r) = reply {
+                if super::peek::waits_on_permission(r) {
+                    " attach to approve: it waits on a permission prompt".to_string()
+                } else {
+                    format!(" {}", self.reply_words(r))
+                }
+            } else if !self.filter.is_empty() {
                 format!(" ⌕ {} · esc clears", self.filter)
             } else if cmdline::default_agent(rows::registry(), &self.prefs().default).is_some() {
                 format!(
@@ -627,6 +655,11 @@ impl App {
             out[0].push(Span::styled(hint, theme::dim()));
         }
         out
+    }
+
+    /// Who a reply goes to: `reply to` and the session's name.
+    fn reply_words(&self, r: &Row) -> String {
+        format!("reply to {}", Names::new(&self.config.list.names).title(r))
     }
 
     /// The footer's rows at this width: the grid of keys where it is up,

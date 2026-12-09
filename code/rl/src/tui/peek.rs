@@ -135,8 +135,13 @@ impl App {
     /// cursor while its pane is drawn. A shell, a project or no pane has
     /// none, so the line is a new session's as ever.
     pub fn reply_to(&self) -> Option<&Row> {
-        self.peek_row()
-            .filter(|r| self.pane_drawn() && r.kind == RunKind::Agent)
+        self.reply_where(self.pane_drawn())
+    }
+
+    /// The agent session under the cursor where its pane is (or is about to
+    /// be) drawn: what a line typed now is a reply to.
+    pub(super) fn reply_where(&self, drawn: bool) -> Option<&Row> {
+        self.peek_row().filter(|r| drawn && r.kind == RunKind::Agent)
     }
 
     /// Mails `text` to the session under the cursor, from you; what came of
@@ -193,14 +198,16 @@ impl App {
     /// The pane in `area`: a box in the session's state colour. Its top edge
     /// carries the session's name, harness and how it stands; inside are its
     /// last lines as its harness gave them, or why there are none — or,
-    /// while the first answer is on its way, an ellipsis.
-    pub fn draw_peek(&self, f: &mut Frame, area: Rect) {
+    /// while the first answer is on its way, an ellipsis. While it takes a
+    /// reply (`open`) it has no bottom edge: the box runs on around the
+    /// command line (`draw_reply_box`).
+    pub fn draw_peek(&self, f: &mut Frame, area: Rect, open: bool) {
         let (Some(p), Some(r)) = (&self.peek, self.peek_row()) else {
             return;
         };
         let w = area.width as usize;
         let inner = w.saturating_sub(4);
-        let body_h = area.height.saturating_sub(2);
+        let body_h = area.height.saturating_sub(if open { 1 } else { 2 });
         self.peek_h.set(body_h);
         let edge = edge(r);
         let names = Names::new(&self.config.list.names);
@@ -266,8 +273,39 @@ impl App {
                 Span::styled(format!("{} │", " ".repeat(pad)), edge),
             ]));
         }
-        lines.push(bottom_edge(w, edge));
+        if !open {
+            lines.push(bottom_edge(w, edge));
+        }
         f.render_widget(Paragraph::new(lines), area);
+    }
+
+    /// The peek box's foot while it takes a reply for `r`: a joint across
+    /// the rule `over` the command line, a side at each end of the line's
+    /// rows (`line`), and the bottom edge in the rule `under` it, with the
+    /// keys there are: `enter` attaches on an empty line and sends a typed
+    /// one, `esc` closes the pane or clears the line.
+    pub(super) fn draw_reply_box(&self, f: &mut Frame, r: &Row, over: Rect, line: Rect, under: Rect) {
+        let edge = edge(r);
+        let joint = format!("├{}┤", "─".repeat((over.width as usize).saturating_sub(2)));
+        f.render_widget(Paragraph::new(Line::from(Span::styled(joint, edge))), over);
+        let side = vec![Line::from(Span::styled("│", edge)); line.height as usize];
+        for x in [line.x, (line.x + line.width).saturating_sub(1)] {
+            let col = Rect { x, width: 1, ..line };
+            f.render_widget(Paragraph::new(side.clone()), col);
+        }
+        let keys = if self.cmd.line.is_empty() {
+            "↑↓ session · pgup/pgdn scroll · enter attach · esc close"
+        } else {
+            "↑↓ session · pgup/pgdn scroll · enter send · esc clear"
+        };
+        let w = under.width as usize;
+        let used = Span::raw(keys).width() + 4;
+        let foot = if used + 2 > w {
+            bottom_edge(w, edge)
+        } else {
+            Line::from(Span::styled(format!("╰─ {keys} {}╯", "─".repeat(w - used - 1)), edge))
+        };
+        f.render_widget(Paragraph::new(foot), under);
     }
 }
 

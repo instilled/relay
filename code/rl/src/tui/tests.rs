@@ -2866,8 +2866,9 @@ async fn reads_asked_for_while_one_runs_are_one_more_after_it() {
 // ---- space: the peek pane --------------------------------------------
 
 /// The peek pane as drawn at 100 by 30: its box from the top edge through
-/// the bottom one, the sides of its lines taken off and the empty rows under them dropped. Empty where there is
-/// none.
+/// the bottom one — or, where it takes a reply, the joint over the command
+/// line — the sides of its lines taken off and the empty rows under them
+/// dropped. Empty where there is none.
 fn pane(app: &App) -> Vec<String> {
     let rows = screen(app, 100, 30);
     let Some(at) = rows.iter().position(|r| r.starts_with("╭─")) else {
@@ -2875,7 +2876,7 @@ fn pane(app: &App) -> Vec<String> {
     };
     let to = rows[at..]
         .iter()
-        .position(|r| r.starts_with("╰─"))
+        .position(|r| r.starts_with("╰─") || r.starts_with("├─"))
         .expect("a bottom edge")
         + at;
     let side = |r: &String| {
@@ -2937,8 +2938,8 @@ async fn space_peeks_at_the_session_and_the_cursor_moving_peeks_at_the_next() {
         "what `claude logs` printed, as its terminal showed it"
     );
     assert!(
-        p.last().unwrap().starts_with("╰─"),
-        "closed in the pane: no reply box yet"
+        p.last().unwrap().starts_with("├─"),
+        "it runs on around the command line: a reply goes to it"
     );
     let again = app
         .peek_due()
@@ -3296,6 +3297,94 @@ async fn a_permission_prompt_is_attached_to_not_mailed() {
         Some("it waits on a permission prompt · enter on an empty line attaches to approve")
     );
     assert_eq!(app.cmd.line.text(), "yes");
+}
+
+#[tokio::test]
+async fn the_peek_box_wraps_the_prompt_while_it_takes_a_reply() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    let line_at = |rows: &[String]| rows.iter().rposition(|r| r.contains('❯')).expect("the prompt");
+    let rows = screen(&app, 100, 30);
+    let at = line_at(&rows);
+    let (over, line, under) = (&rows[at - 1], &rows[at], rows[at + 1].trim_end());
+    assert!(over.starts_with("├─") && over.trim_end().ends_with('┤'), "{over}");
+    assert!(
+        !rows[..at - 1].iter().any(|r| r.starts_with("╰─")),
+        "the pane has no bottom edge of its own: {rows:#?}"
+    );
+    assert!(line.starts_with("│ ❯ ") && line.trim_end().ends_with('│'), "{line}");
+    assert!(line.contains("reply to fix the login"), "{line}");
+    assert!(
+        under.starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter attach · esc close ─") && under.ends_with('╯'),
+        "{under}"
+    );
+    typed(&mut app, "use 3000");
+    let rows = screen(&app, 100, 30);
+    let at = line_at(&rows);
+    let line = rows[at].trim_end();
+    assert!(line.contains("❯ use 3000"), "{line}");
+    assert!(line.ends_with("reply to fix the login │"), "{line}");
+    assert!(
+        rows[at + 1].starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter send · esc clear ─"),
+        "{}",
+        rows[at + 1]
+    );
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    t.draw(|fr| app.draw(fr)).unwrap();
+    let x = rows[at].chars().position(|c| c == '❯').unwrap() as u16;
+    assert_eq!(
+        t.backend().buffer()[(x, at as u16)].fg,
+        super::theme::NEEDS,
+        "the prompt in the box's colour"
+    );
+    key_with(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    typed(&mut app, "b");
+    let rows = screen(&app, 100, 30);
+    let at = line_at(&rows) + 1;
+    assert!(
+        rows[at].starts_with('│') && rows[at].trim_end().ends_with('│') && rows[at].contains("b"),
+        "each of its rows inside the box: {rows:#?}"
+    );
+    assert!(rows[at + 1].starts_with("╰─ "), "{}", rows[at + 1]);
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.peek_row().map(|r| r.key.as_str()), Some(HELD), "the row over it");
+    let rows = screen(&app, 100, 30);
+    assert!(
+        !rows.iter().any(|r| r.starts_with("├─") || r.starts_with("╰─ ↑↓")),
+        "a shell takes no reply: {rows:#?}"
+    );
+    let at = line_at(&rows);
+    assert!(rows[at].starts_with(" ❯ use 3000"), "{}", rows[at]);
+    assert!(!rows[at].contains("reply to"), "{}", rows[at]);
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    t.draw(|fr| app.draw(fr)).unwrap();
+    assert_eq!(
+        t.backend().buffer()[(1, at as u16)].fg,
+        super::theme::accent().fg.unwrap()
+    );
+    let label = app.detected().map(|d| d.label()).expect("what it would start");
+    assert!(rows[at].trim_end().ends_with(&label), "{}", rows[at]);
+}
+
+#[tokio::test]
+async fn the_reply_box_says_a_permission_prompt_is_attached_to() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    for r in app.rows.iter_mut().filter(|r| r.key == NATIVE) {
+        r.summary = Some("permission prompt".into());
+        r.state = RunState::NeedsInput;
+    }
+    peeking(&mut app, NATIVE);
+    let rows = screen(&app, 100, 30);
+    let line = rows.iter().rfind(|r| r.contains('❯')).expect("the prompt");
+    assert!(
+        line.contains("attach to approve: it waits on a permission prompt"),
+        "{line}"
+    );
 }
 
 /// The names the `/` menu lists, in order, and the one lit.
