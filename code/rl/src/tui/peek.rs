@@ -92,6 +92,7 @@ impl App {
             .find(|k| needs(k))
             .cloned();
         match next {
+            Some(k) if Some(&k) == self.sel.as_ref() => self.say("nothing else needs you"),
             Some(k) => self.select(Some(k)),
             None => self.say("nothing needs you"),
         }
@@ -198,7 +199,7 @@ impl App {
                 Ok(said) => super::app::Done::said(said),
                 Err(e) => super::app::Done {
                     unsent: Some(text),
-                    ..super::app::Done::said(format!("reply not sent: {e}"))
+                    ..super::app::Done::said(format!("reply to {address} not sent: {e}"))
                 },
             }
         });
@@ -365,11 +366,15 @@ impl App {
     }
 }
 
+/// What a session's hooks say it waits on while a permission prompt is up
+/// (`waiting_for` in its profile), as its row's summary carries it.
+const PERMISSION: &str = "permission prompt";
+
 /// Whether a session waits on a permission: a reply typed to it would not
-/// answer it, so attaching is the way.
+/// answer it, so attaching is the way. Only its hooks' words say so: a
+/// summary that only mentions a permission is a task's, not a prompt's.
 pub fn waits_on_permission(r: &Row) -> bool {
-    matches!(r.state, RunState::NeedsInput | RunState::Blocked)
-        && r.summary.as_deref().is_some_and(|s| s.contains("permission"))
+    matches!(r.state, RunState::NeedsInput | RunState::Blocked) && r.summary.as_deref() == Some(PERMISSION)
 }
 
 /// The colour of a session's box: its state's, in the foreground only; quiet

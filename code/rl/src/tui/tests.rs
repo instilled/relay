@@ -3301,6 +3301,24 @@ async fn a_permission_prompt_is_attached_to_not_mailed() {
 }
 
 #[tokio::test]
+async fn a_summary_that_only_mentions_a_permission_still_takes_a_reply() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    for r in app.rows.iter_mut().filter(|r| r.key == NATIVE) {
+        r.summary = Some("fix file permission checks".into());
+        r.state = rl_core::state::RunState::NeedsInput;
+    }
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "use 0644");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let got = crate::store::mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1, "a task's words, not a prompt: {:?}", app.flashing());
+    assert_eq!(got[0].text, "use 0644");
+}
+
+#[tokio::test]
 async fn the_peek_box_wraps_the_prompt_while_it_takes_a_reply() {
     let f = fixture();
     let mut app = list(&f).await;
@@ -3584,4 +3602,13 @@ async fn ctrl_n_goes_to_the_next_that_needs_you() {
     key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert_eq!(at(&app), c);
     assert_eq!(app.flashing(), Some("nothing needs you"));
+    // On the only one that does: it says so, and stays.
+    for r in app.rows.iter_mut().filter(|r| r.key == a) {
+        r.state = RunState::NeedsInput;
+    }
+    app.rebuild();
+    on(&mut app, &a);
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), a);
+    assert_eq!(app.flashing(), Some("nothing else needs you"));
 }

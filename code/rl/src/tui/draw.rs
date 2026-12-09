@@ -624,14 +624,22 @@ impl App {
                 spans.push(Span::raw(seg.to_string()));
             } else {
                 match self.cmd.ghost.as_deref() {
-                    Some(g) if cur == text.len() && !g.is_empty() => {
+                    // A reply is offered no program or path after its caret.
+                    Some(g) if reply.is_none() && cur == text.len() && !g.is_empty() => {
                         let mut chars = g.chars();
                         let first = chars.next().map(String::from).unwrap_or_default();
                         spans.push(Span::raw(seg.to_string()));
                         spans.push(Span::styled(first, theme::dim().add_modifier(Modifier::REVERSED)));
                         spans.push(Span::styled(chars.as_str().to_string(), theme::dim()));
                     }
-                    _ => spans.extend(theme::with_caret(seg, cur - from, Style::default())),
+                    _ => {
+                        let mut typed = theme::with_caret(seg, cur - from, Style::default());
+                        // As a reply the caret is in the session's colour too.
+                        if reply.is_some() {
+                            typed[1].style = prompt.add_modifier(Modifier::REVERSED);
+                        }
+                        spans.extend(typed);
+                    }
                 }
             }
             out.push(spans);
