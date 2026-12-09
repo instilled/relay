@@ -25,6 +25,7 @@ pub enum Id {
     Move,
     Page,
     PeekScroll,
+    NextNeeding,
     Reorder,
     Group,
     Rename,
@@ -61,7 +62,7 @@ const fn key(id: Id, keys: &'static str, does: &'static str) -> Key {
 
 /// Every key the list has, the ones used most first; the grid fills its
 /// rows in this order.
-pub const KEYS: [Key; 33] = [
+pub const KEYS: [Key; 34] = [
     key(Id::Enter, "enter", "to attach"),
     key(Id::Peek, "space", "to peek"),
     key(Id::Detach, "ctrl+\\", "to detach"),
@@ -74,6 +75,7 @@ pub const KEYS: [Key; 33] = [
     key(Id::Move, "↑↓ ctrl+j/k", "to move"),
     key(Id::Page, "pgup/pgdn/home/end", "to page"),
     key(Id::PeekScroll, "pgup/pgdn", "to scroll (peek)"),
+    key(Id::NextNeeding, "ctrl+n", "for who needs you"),
     key(Id::Reorder, "shift+↑↓", "to reorder"),
     key(Id::Group, "ctrl+s", "to switch views"),
     key(Id::Rename, "ctrl+r", "to rename"),

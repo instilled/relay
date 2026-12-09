@@ -3540,3 +3540,48 @@ async fn on_a_small_terminal_the_menu_covers_no_row_under_the_cursor() {
         assert!((1..=super::menu::MOST).contains(&menu_rows), "{}", s.join("\n"));
     }
 }
+
+#[tokio::test]
+async fn ctrl_n_goes_to_the_next_that_needs_you() {
+    use rl_core::state::RunState;
+    let f = fixture();
+    let mut app = list(&f).await;
+    let mut second = waiting(&f.repo);
+    second.id = "0a1b2c3d".into();
+    second.session_id = "s-2".into();
+    app.set_native(vec![waiting(&f.repo), second]);
+    let rows: Vec<String> = app.rows.iter().map(|r| r.key.clone()).collect();
+    assert!(rows.len() >= 3, "{rows:?}");
+    for r in app.rows.iter_mut() {
+        r.state = RunState::Working;
+    }
+    let order = app.keys();
+    let sessions: Vec<String> = order.iter().filter(|k| rows.contains(k)).cloned().collect();
+    let (a, b, c) = (sessions[0].clone(), sessions[1].clone(), sessions[2].clone());
+    for r in app.rows.iter_mut().filter(|r| r.key == a || r.key == c) {
+        r.state = RunState::NeedsInput;
+    }
+    app.rebuild();
+    let at = |app: &App| app.sel.clone().unwrap();
+    // From a working row, onto the one below that needs you; then the next;
+    // then round.
+    on(&mut app, &b);
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), c);
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), a);
+    // With text on the line it is still the list's key.
+    typed(&mut app, "hello");
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), c);
+    assert_eq!(app.cmd.line.text(), "hello");
+    // Nothing needs you: it says so and stays.
+    app.cmd.clear();
+    for r in app.rows.iter_mut() {
+        r.state = RunState::Working;
+    }
+    app.rebuild();
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), c);
+    assert_eq!(app.flashing(), Some("nothing needs you"));
+}

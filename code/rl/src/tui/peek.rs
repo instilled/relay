@@ -71,6 +71,32 @@ pub fn pane_h(h: u16) -> u16 {
 }
 
 impl App {
+    /// `ctrl+n`: the cursor on the next session after it that needs you,
+    /// round the list. None does, and the footer says so. The peek pane,
+    /// if open, follows as it does for any move.
+    pub fn next_needing(&mut self) {
+        let keys = self.keys();
+        let needs = |k: &String| {
+            matches!(
+                self.line_keyed(k),
+                Some(ListLine::Session(r)) if matches!(r.state, RunState::NeedsInput | RunState::Blocked)
+            )
+        };
+        let from = self
+            .sel
+            .as_ref()
+            .and_then(|s| keys.iter().position(|k| k == s))
+            .unwrap_or(keys.len().saturating_sub(1));
+        let next = (1..=keys.len())
+            .map(|i| &keys[(from + i) % keys.len()])
+            .find(|k| needs(k))
+            .cloned();
+        match next {
+            Some(k) => self.select(Some(k)),
+            None => self.say("nothing needs you"),
+        }
+    }
+
     /// `space`: the pane opened on the session under the cursor, or closed.
     /// On a header, or on nothing, it stays shut and the footer says why.
     pub fn toggle_peek(&mut self) {
