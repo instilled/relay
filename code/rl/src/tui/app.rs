@@ -107,6 +107,8 @@ pub struct Done {
     /// A row its harness carried on as a new one (the old key, the new):
     /// what the list keeps for the old is the new one's, the old hidden.
     pub carried: Option<(String, String)>,
+    /// A reply that did not go: put back in the line, if it is still empty.
+    pub unsent: Option<String>,
 }
 
 /// How setup stands, as `setup::check` last said: what needs setting up, or
@@ -128,6 +130,7 @@ impl Done {
             setup: None,
             renamed: None,
             carried: None,
+            unsent: None,
         }
     }
 

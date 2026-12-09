@@ -3237,9 +3237,33 @@ async fn no_pane_no_reply() {
     assert!(app.peek.is_some() && app.reply_to().is_none(), "no room for the pane");
     typed(&mut app, "hello");
     press(&mut app, KeyCode::Enter);
+    assert!(
+        app.flashing().is_some_and(|s| s.starts_with("starting")),
+        "{:?}",
+        app.flashing()
+    );
     app.finish().await;
     assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
     assert!(app.cmd.is_empty(), "the line went to start an agent");
+}
+
+#[tokio::test]
+async fn a_blank_reply_is_not_sent_and_a_failed_one_comes_back_to_the_line() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    app.cmd.line.insert("   ");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    assert_eq!(app.cmd.line.text(), "   ", "left as it was");
+    app.cmd.clear();
+    app.done(super::app::Done {
+        unsent: Some("use 3000".into()),
+        ..super::app::Done::said("reply not sent: no")
+    });
+    assert_eq!(app.cmd.line.text(), "use 3000");
 }
 
 #[tokio::test]

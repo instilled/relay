@@ -206,6 +206,9 @@ impl App {
                 return self.say("it waits on a permission prompt · enter on an empty line attaches to approve");
             }
             let reply = self.cmd.line.text().trim_matches(['\n', '\r']).to_string();
+            if reply.trim().is_empty() {
+                return;
+            }
             self.cmd.clear();
             return self.send_reply(reply);
         }
@@ -364,6 +367,9 @@ impl App {
         }
         if d.gave_up {
             self.awaiting = None;
+        }
+        if let Some(text) = d.unsent.filter(|_| self.cmd.is_empty()) {
+            self.cmd.line.insert(&text);
         }
         if d.ask_native {
             self.ask_native = true;

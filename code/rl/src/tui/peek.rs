@@ -146,11 +146,15 @@ impl App {
         let address = Names::new(&self.config.list.names).title(&row).to_string();
         let to = crate::mcp::Recipient::of_row(&self.home, &self.rows, &row, &address);
         let (home, harnesses) = (self.home.clone(), self.harnesses);
+        self.say(format!("replying to {address}…"));
         self.work.spawn_blocking(move || {
             let all: crate::mcp::Harnesses = Box::new(harnesses);
             match crate::mcp::deliver(&home, &all, to, crate::mcp::FROM_LIST, "relay", &text) {
                 Ok(said) => super::app::Done::said(said),
-                Err(e) => super::app::Done::said(format!("reply not sent: {e}")),
+                Err(e) => super::app::Done {
+                    unsent: Some(text),
+                    ..super::app::Done::said(format!("reply not sent: {e}"))
+                },
             }
         });
     }
