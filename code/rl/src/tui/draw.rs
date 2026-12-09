@@ -5,6 +5,7 @@
 //! on either theme (see `theme`). Nothing on screen is an id.
 
 use super::app::{App, Mode};
+use super::peek::ReplyLine;
 use super::remove::{self, Removal};
 use super::{cmdline, help, mark, theme};
 use crate::config::Grouping;
@@ -571,10 +572,10 @@ impl App {
     fn bottom_lines(&self, width: u16, reply: Option<&Row>) -> Vec<Line<'static>> {
         let width = width as usize;
         let Some(s) = &self.search else {
-            let label = match reply {
-                Some(r) if !self.cmd.line.text().trim().is_empty() => Some(self.reply_words(r)),
-                Some(_) => None,
-                None => self.detected().map(|d| d.label()),
+            let label = match reply.map(|r| (r, self.reply_line(r))) {
+                Some((r, ReplyLine::Reply)) => Some(self.reply_words(r)),
+                Some((_, ReplyLine::Blank | ReplyLine::Permission)) => None,
+                Some((_, ReplyLine::Command)) | None => self.detected().map(|d| d.label()),
             };
             return self
                 .command_rows(reply)
@@ -635,14 +636,17 @@ impl App {
             }
             out.push(spans);
         }
-        if l.is_empty() {
-            let hint = if let Some(r) = reply {
-                if super::peek::waits_on_permission(r) {
+        if let Some(r) = reply {
+            if self.reply_line(r) == ReplyLine::Blank {
+                let hint = if super::peek::waits_on_permission(r) {
                     " attach to approve: it waits on a permission prompt".to_string()
                 } else {
                     format!(" {}", self.reply_words(r))
-                }
-            } else if !self.filter.is_empty() {
+                };
+                out[0].push(Span::styled(hint, theme::dim()));
+            }
+        } else if l.is_empty() {
+            let hint = if !self.filter.is_empty() {
                 format!(" ⌕ {} · esc clears", self.filter)
             } else if cmdline::default_agent(rows::registry(), &self.prefs().default).is_some() {
                 format!(

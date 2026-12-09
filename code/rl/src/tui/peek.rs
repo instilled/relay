@@ -43,6 +43,20 @@ pub struct Peeking {
     pub back: usize,
 }
 
+/// What `enter` does with a line typed while peek takes a reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyLine {
+    /// Nothing but blanks: it attaches, as on an empty line.
+    Blank,
+    /// A `/` command: it runs.
+    Command,
+    /// Words for a session that waits on a permission: none are sent, it
+    /// says to attach.
+    Permission,
+    /// Words: they are mailed to the session.
+    Reply,
+}
+
 /// What a peek came to: the row's key, and what its harness said.
 pub type Peeked = (String, Peek);
 
@@ -279,6 +293,21 @@ impl App {
         f.render_widget(Paragraph::new(lines), area);
     }
 
+    /// What `enter` does with the line typed in the box for `r`, as
+    /// `run_line` decides it.
+    pub(super) fn reply_line(&self, r: &Row) -> ReplyLine {
+        let text = self.cmd.line.text().trim();
+        if text.is_empty() {
+            ReplyLine::Blank
+        } else if super::slash::is_command(text) {
+            ReplyLine::Command
+        } else if waits_on_permission(r) {
+            ReplyLine::Permission
+        } else {
+            ReplyLine::Reply
+        }
+    }
+
     /// The peek box's foot while it takes a reply for `r`: a joint across
     /// the rule `over` the command line, a side at each end of the line's
     /// rows (`line`), and the bottom edge in the rule `under` it, with the
@@ -293,10 +322,11 @@ impl App {
             let col = Rect { x, width: 1, ..line };
             f.render_widget(Paragraph::new(side.clone()), col);
         }
-        let keys = if self.cmd.line.is_empty() {
-            "↑↓ session · pgup/pgdn scroll · enter attach · esc close"
-        } else {
-            "↑↓ session · pgup/pgdn scroll · enter send · esc clear"
+        let keys = match self.reply_line(r) {
+            ReplyLine::Blank => "↑↓ session · pgup/pgdn scroll · enter attach · esc close",
+            ReplyLine::Command => "↑↓ session · pgup/pgdn scroll · enter run · esc clear",
+            ReplyLine::Permission => "↑↓ session · pgup/pgdn scroll · esc clear · enter on an empty line attaches",
+            ReplyLine::Reply => "↑↓ session · pgup/pgdn scroll · enter send · esc clear",
         };
         let w = under.width as usize;
         let used = Span::raw(keys).width() + 4;

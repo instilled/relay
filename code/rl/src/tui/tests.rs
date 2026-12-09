@@ -3258,8 +3258,9 @@ async fn a_blank_reply_is_not_sent_and_a_failed_one_comes_back_to_the_line() {
     press(&mut app, KeyCode::Enter);
     app.finish().await;
     assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
-    assert_eq!(app.cmd.line.text(), "   ", "left as it was");
-    app.cmd.clear();
+    assert!(app.cmd.is_empty(), "cleared");
+    let hand = app.hand.take().expect("attached, as on an empty line");
+    assert_eq!(hand.key, NATIVE);
     app.done(super::app::Done {
         unsent: Some("use 3000".into()),
         ..super::app::Done::said("reply not sent: no")
@@ -3384,6 +3385,83 @@ async fn the_reply_box_says_a_permission_prompt_is_attached_to() {
     assert!(
         line.contains("attach to approve: it waits on a permission prompt"),
         "{line}"
+    );
+    assert!(foot_edge(&app).starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter attach · esc close ─"));
+    typed(&mut app, "yes");
+    let rows = screen(&app, 100, 30);
+    let line = rows.iter().rfind(|r| r.contains('❯')).expect("the prompt");
+    assert!(!line.contains("reply to"), "nothing goes to it: {line}");
+    let edge = foot_edge(&app);
+    assert!(
+        edge.starts_with("╰─ ↑↓ session · pgup/pgdn scroll · esc clear · enter on an empty line attaches ─")
+            && edge.ends_with('╯'),
+        "{edge}"
+    );
+}
+
+/// The row under the command line, as drawn at 100 by 30.
+fn foot_edge(app: &App) -> String {
+    let rows = screen(app, 100, 30);
+    let at = rows.iter().rposition(|r| r.contains('❯')).expect("the prompt");
+    rows[at + app.line_h() as usize].trim_end().to_string()
+}
+
+#[tokio::test]
+async fn a_command_in_the_reply_box_says_it_runs() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "/colour red");
+    let label = app.detected().map(|d| d.label()).expect("what it would run");
+    let rows = screen(&app, 100, 30);
+    let line = rows.iter().rfind(|r| r.contains('❯')).expect("the prompt");
+    assert!(line.trim_end().ends_with(&format!("{label} │")), "{line}");
+    assert!(!line.contains("reply to"), "{line}");
+    assert!(
+        foot_edge(&app).starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter run · esc clear ─"),
+        "{}",
+        foot_edge(&app)
+    );
+}
+
+#[tokio::test]
+async fn a_blank_line_in_the_reply_box_reads_as_an_empty_one() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    peeking(&mut app, NATIVE);
+    app.cmd.line.insert("   ");
+    let rows = screen(&app, 100, 30);
+    let line = rows.iter().rfind(|r| r.contains('❯')).expect("the prompt");
+    assert!(line.contains("reply to fix the login"), "{line}");
+    assert!(
+        !line.trim_end().ends_with("reply to fix the login │"),
+        "no label: {line}"
+    );
+    assert!(
+        foot_edge(&app).starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter attach · esc close ─"),
+        "{}",
+        foot_edge(&app)
+    );
+}
+
+#[tokio::test]
+async fn the_reply_box_is_plain_where_its_keys_do_not_fit_and_gone_while_searching() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    peeking(&mut app, NATIVE);
+    let rows = screen(&app, 50, 30);
+    let at = rows.iter().rposition(|r| r.contains('❯')).expect("the prompt");
+    assert!(rows[at].starts_with("│ ❯ "), "still a reply: {}", rows[at]);
+    assert_eq!(rows[at + 1], format!("╰{}╯", "─".repeat(48)));
+    app.open_search();
+    let rows = screen(&app, 100, 30);
+    assert!(
+        !rows.iter().any(|r| r.starts_with("├─") || r.starts_with("╰─ ↑↓")),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.starts_with("╰─")),
+        "the pane closes its own box: {rows:#?}"
     );
 }
 
