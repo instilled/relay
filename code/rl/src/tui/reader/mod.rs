@@ -45,6 +45,17 @@ pub const WHEEL: usize = 3;
 /// stand-in in its place.
 pub type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send>;
 
+/// Whether a link may go to the opener: a web or mail address only. A
+/// relative path, `file:` or any other scheme is the document's to name
+/// and `open` would run it (a `.command` or `.app` a cloned repo ships).
+pub fn web_link(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|p| lower.starts_with(p) && lower.len() > p.len())
+        && !url.chars().any(char::is_control)
+}
+
 /// The link opened as the system opens it, not waited for.
 pub fn open_link(url: &str) -> Result<(), String> {
     let bin = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };

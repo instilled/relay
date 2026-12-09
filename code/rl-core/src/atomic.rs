@@ -17,7 +17,17 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        // 0600, the user's alone (`~/.relay` keeps notes quoting private
+        // replies); a file that is there keeps the mode it has.
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        if let Ok(was) = std::fs::metadata(path) {
+            f.set_permissions(std::fs::Permissions::from_mode(was.permissions().mode() & 0o7777))?;
+        }
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -86,6 +96,21 @@ mod tests {
         });
         let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().flatten().collect();
         assert_eq!(left.len(), 1, "no tmp left: {left:?}");
+    }
+
+    #[test]
+    fn a_new_file_is_private_and_a_rewrite_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let p = tmp.path().join("new");
+        write(&p, b"x").unwrap();
+        assert_eq!(mode(&p), 0o600);
+        let x = tmp.path().join("script");
+        write(&x, b"one").unwrap();
+        std::fs::set_permissions(&x, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write(&x, b"two").unwrap();
+        assert_eq!(mode(&x), 0o755);
     }
 
     #[test]
