@@ -67,6 +67,12 @@ run again, and takes `--bin-dir DIR` too. `RELAY_DEV_PROFILE=release` builds and
 binaries (keep it set where you run `rl`). `rl` runs from your clone and rebuilds itself when the
 source changes, so **update** with `git pull`.
 
+**After a rebuild or an update** there is nothing to kill. Each agent's `rl mcp` notices the new
+`rl` between two requests and carries on in it, so the agents keep their Relay tools (who, send,
+inbox, …) without a restart. The list says `rl was rebuilt · /restart` in its footer, and
+`/restart` runs the new build in place, keeping your row, view and search. Held sessions keep
+running on the `rl-session` they started with, and the new list attaches to them as before.
+
 **Releasing:** `gh workflow run release` on main. A release is its day and commit: `rl --version`
 says `2026.11-17-a1b2c3d4e`, which is also its tag (`dev-…` for a build of your own). The workflow
 builds the four targets with `scripts/package` and opens a draft release with the tarballs, their
@@ -235,6 +241,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |
 | `/report [dismiss]` | report a harness change (below), or dismiss it |
+| `/restart` | run `rl` anew in place, the new build where one came (`rl was rebuilt · /restart`), keeping the row, view, search and line |
 | `/help` | the keys |
 | `/quit` | quit |
 

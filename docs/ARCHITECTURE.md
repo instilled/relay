@@ -26,6 +26,26 @@ rl (list, commands) ──Unix socket──▶ rl-session (one per held session:
 
 Folders are the truth: liveness is read from files and sockets; every write is `rl_core::atomic`.
 
+**A new build** (`rebuilt.rs`). A process records its executable's path once, at start
+(`rl_core::own_exe`: on Linux a later `current_exe` reads `<path> (deleted)`), and its identity
+(device, inode, mtime, length). Another identity at that path is a new build: a `cargo build`, or a
+release update (`install-release`: copy beside, `rm`, `mv`, so a moment with no file, which counts
+as "not yet"). It is taken once settled (mtime 2s old, the `rl-session` beside it too) and once
+`<path> --version` exits 0 within 2s; then the process `exec`s it in place with its own arguments,
+keeping the pid, stdin and stdout. What it carries goes in one variable, taken out of the
+environment first thing in `main` so no child inherits it, and read strictly (no fallbacks):
+- `rl mcp` looks between requests only: it reads stdin through its own buffer, and looks when that
+  buffer is empty and `poll` says nothing came for 1s. Mail an `inbox` claimed is delivered or put
+  back before the next read, so nothing is held over the swap. `RL_MCP_RESUME` carries what
+  `initialize` negotiated and the caller; the new build answers the next request without a new
+  `initialize`. A build that fails the check or the `exec` is logged once and not tried again; one
+  whose blob doesn't read says so on stderr and exits.
+- The list looks on its 3s tick and says `rl was rebuilt · /restart`. `/restart` (also with no
+  new build) gives the terminal back as a quit does and `exec`s; `RL_RESUME` carries the row under
+  the cursor, grouping, toggles, search and line (`tui/restart.rs`). One that doesn't read is
+  passed over with a footer line. Holders are not restarted: they keep their `rl-session`; the new
+  list attaches to them and starts new ones from the `rl-session` beside it.
+
 | crate | holds |
 | --- | --- |
 | `rl-core` | home paths (`Home`), atomic writes, state words, time |
@@ -254,7 +274,8 @@ through its hooks, the only output `rl hook` writes, in its profile's way (`sess
 Claude's `UserPromptSubmit` context and `Stop` block, Antigravity's `PreInvocation` injected step
 and `Stop` continue; a turn's end tells once per mail (`.told`). An idle Claude is woken by its waiter (`rl hook claude Wait`: armed
 from `Stop`/`SessionStart`, disarmed by any event that says it works, waits on you or ended).
-`docs/messaging.md` has the table per harness.
+`docs/messaging.md` has the table per harness. A new `rl` build is taken between requests without
+a new `initialize` (see "A new build" under Processes).
 
 ## Setup and drift
 
