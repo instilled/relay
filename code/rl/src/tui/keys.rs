@@ -300,6 +300,8 @@ impl App {
             (KeyCode::Up, _) => self.step(-1),
             (KeyCode::Home, _) => self.step(isize::MIN),
             (KeyCode::End, _) => self.step(isize::MAX),
+            (KeyCode::PageDown, _) if self.scroll_peek(false) => {}
+            (KeyCode::PageUp, _) if self.scroll_peek(true) => {}
             (KeyCode::PageDown, _) => self.step(page),
             (KeyCode::PageUp, _) => self.step(-page),
             _ => {}

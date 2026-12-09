@@ -22,8 +22,9 @@ use std::time::{Duration, Instant};
 pub const SETTLE: Duration = Duration::from_millis(150);
 /// How often the row it rests on is asked again.
 pub const AGAIN: Duration = Duration::from_millis(1500);
-/// How many lines are asked for before the pane has been drawn.
-const ROWS: usize = 12;
+/// How many lines are asked of the harness: what the pane may be scrolled
+/// back through.
+const HISTORY: usize = 200;
 /// The most rows the pane takes, and the fewest the list keeps beside it.
 const PANE_MOST: u16 = 16;
 const LIST_LEAST: u16 = 4;
@@ -37,6 +38,8 @@ pub struct Peeking {
     pub at: Option<Instant>,
     /// The row last asked of, while its answer is on its way.
     pub asked: Option<String>,
+    /// How many lines it is scrolled up from the bottom.
+    pub back: usize,
 }
 
 /// What a peek came to: the row's key, and what its harness said.
@@ -96,10 +99,7 @@ impl App {
         let Some(r) = self.peek_row() else { return };
         let (key, session) = (r.key.clone(), r.session.clone());
         let harness = sources::harness_of(&r.harness);
-        let rows = match self.peek_h.get() {
-            0 => ROWS,
-            h => h as usize,
-        };
+        let rows = HISTORY.max(self.peek_h.get() as usize);
         let Some(p) = self.peek.as_mut() else { return };
         p.asked = Some(key.clone());
         self.peeks
@@ -115,9 +115,34 @@ impl App {
             p.asked = None;
         }
         if here.as_ref() == Some(&key) {
+            // The same row's answer again leaves the scroll where it was.
+            if p.shown.as_ref().is_none_or(|(k, _)| *k != key) {
+                p.back = 0;
+            }
             p.shown = Some((key, said));
             p.at = Some(Instant::now());
         }
+    }
+
+    /// `pgup`/`pgdn` while the pane is drawn: it scrolls a page back or
+    /// forward through what was asked, no further than its first line or its
+    /// last. False where there is no pane to scroll, so the keys are the
+    /// list's.
+    pub fn scroll_peek(&mut self, up: bool) -> bool {
+        let page = self.peek_h.get() as usize;
+        let Some(p) = self.peek.as_mut().filter(|_| page > 0) else {
+            return false;
+        };
+        let most = match &p.shown {
+            Some((_, Peek::Lines(l))) => l.len().saturating_sub(page),
+            _ => 0,
+        };
+        p.back = if up {
+            (p.back + page).min(most)
+        } else {
+            p.back.saturating_sub(page)
+        };
+        true
     }
 
     /// The pane's rows under a list area `h` tall: none while it is shut or
@@ -187,8 +212,9 @@ impl App {
             Some((k, answer)) if *k == r.key => match answer {
                 Peek::Lines(l) if l.is_empty() => vec![quiet("nothing on its screen yet")],
                 Peek::Lines(l) => {
-                    let from = l.len().saturating_sub(body_h as usize);
-                    l[from..].iter().map(|l| said(l)).collect()
+                    let to = l.len() - p.back.min(l.len().saturating_sub(body_h as usize));
+                    let from = to.saturating_sub(body_h as usize);
+                    l[from..to].iter().map(|l| said(l)).collect()
                 }
                 Peek::Nothing(why) => why.lines().take(body_h as usize).map(quiet).collect(),
             },

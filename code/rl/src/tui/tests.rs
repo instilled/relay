@@ -3040,6 +3040,43 @@ async fn on_a_header_space_opens_no_pane_and_the_footer_says_why() {
 }
 
 #[tokio::test]
+async fn pgup_and_pgdn_scroll_the_peek_and_moving_on_starts_at_the_bottom() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    std::fs::write(f.repo.join("peek-lines"), "40").unwrap();
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    peek_settles(&mut app).await;
+    let last = |app: &App| {
+        let p = pane(app);
+        p[p.len() - 2].clone()
+    };
+    assert_eq!(last(&app), "line 40");
+    let key = app.peek_row().unwrap().key.clone();
+    press(&mut app, KeyCode::PageUp);
+    assert_ne!(last(&app), "line 40", "scrolled up");
+    assert_eq!(app.peek_row().unwrap().key, key, "the cursor stayed");
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(last(&app), "line 40");
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(last(&app), "line 40", "no further down than the bottom");
+    for _ in 0..10 {
+        press(&mut app, KeyCode::PageUp);
+    }
+    assert_eq!(pane(&app)[1], "line 1", "no further up than the first line");
+    press(&mut app, KeyCode::PageDown);
+    assert_ne!(pane(&app)[1], "line 1", "one page back down at once");
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::Down);
+    if app.peek_row().is_none_or(|r| r.key == key) {
+        press(&mut app, KeyCode::Up);
+    }
+    assert_ne!(app.peek_row().unwrap().key, key, "the cursor moved on");
+    peek_settles(&mut app).await;
+    assert_eq!(app.peek.as_ref().unwrap().back, 0);
+}
+
+#[tokio::test]
 async fn a_slow_peek_never_holds_a_key_up() {
     let f = fixture();
     let mut app = list(&f).await;
