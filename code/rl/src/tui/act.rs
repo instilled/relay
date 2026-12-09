@@ -201,6 +201,14 @@ impl App {
         if slash::is_command(&text) {
             return self.run_command();
         }
+        if let Some(r) = self.reply_to() {
+            if super::peek::waits_on_permission(r) {
+                return self.say("it waits on a permission prompt · enter on an empty line attaches to approve");
+            }
+            let reply = self.cmd.line.text().trim_matches(['\n', '\r']).to_string();
+            self.cmd.clear();
+            return self.send_reply(reply);
+        }
         let cwd = self.line_folder();
         let Some(d) = self.detected() else {
             return;

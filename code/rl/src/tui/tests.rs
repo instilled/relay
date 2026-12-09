@@ -3171,6 +3171,109 @@ async fn slash_config_mails_the_agent_under_the_cursor_and_refuses_a_shell_or_no
     assert_eq!(app.flashing(), Some("sent to fix the login"));
 }
 
+/// The peek open on `key`, drawn once so the pane has its height.
+fn peeking(app: &mut App, key: &str) {
+    on(app, key);
+    press(app, KeyCode::Char(' '));
+    let _ = screen(app, 100, 30);
+}
+
+#[tokio::test]
+async fn a_line_typed_in_peek_is_mailed_to_the_session() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    let rows = app.rows.len();
+    typed(&mut app, "use 3000");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let got = crate::store::mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].from, "you");
+    assert_eq!(got[0].text, "use 3000");
+    assert!(app.cmd.is_empty());
+    assert_eq!(app.flashing(), Some("sent to fix the login"));
+    assert_eq!(app.rows.len(), rows, "no session started");
+}
+
+#[tokio::test]
+async fn a_reply_keeps_its_lines() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "a");
+    key_with(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    typed(&mut app, "b");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let got = crate::store::mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].text, "a\nb");
+}
+
+#[tokio::test]
+async fn a_command_in_peek_is_still_a_command() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    run(&mut app, "/colour red");
+    app.finish().await;
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    let colors = Config::load(&f.home).unwrap().list.colors;
+    assert_eq!(colors.get(NATIVE).map(String::as_str), Some("red"));
+}
+
+#[tokio::test]
+async fn no_pane_no_reply() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    let _ = screen(&app, 100, 12);
+    assert!(app.peek.is_some() && app.reply_to().is_none(), "no room for the pane");
+    typed(&mut app, "hello");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    assert!(app.cmd.is_empty(), "the line went to start an agent");
+}
+
+#[tokio::test]
+async fn enter_on_an_empty_line_in_peek_attaches() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    peeking(&mut app, NATIVE);
+    press(&mut app, KeyCode::Enter);
+    let hand = app.hand.take().expect("handed over");
+    assert_eq!(hand.key, NATIVE);
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+}
+
+#[tokio::test]
+async fn a_permission_prompt_is_attached_to_not_mailed() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    for r in app.rows.iter_mut().filter(|r| r.key == NATIVE) {
+        r.summary = Some("permission prompt".into());
+        r.state = rl_core::state::RunState::NeedsInput;
+    }
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "yes");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    assert_eq!(
+        app.flashing(),
+        Some("it waits on a permission prompt · enter on an empty line attaches to approve")
+    );
+    assert_eq!(app.cmd.line.text(), "yes");
+}
+
 /// The names the `/` menu lists, in order, and the one lit.
 fn menu_names(app: &App) -> (Vec<&'static str>, Option<&'static str>) {
     let (cmds, hi) = app.command_menu().expect("the menu");

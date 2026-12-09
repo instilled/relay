@@ -14,6 +14,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use rl_core::state::{RunKind, RunState};
 use rl_detect::harness::Peek;
 use std::time::{Duration, Instant};
 
@@ -124,13 +125,43 @@ impl App {
         }
     }
 
+    /// Whether the pane is on the screen as last drawn: open, on a session,
+    /// and with the room to be drawn at all.
+    fn pane_drawn(&self) -> bool {
+        self.peek.is_some() && self.peek_h.get() > 0 && self.peek_row().is_some()
+    }
+
+    /// The agent session a line typed now is a reply to: the one under the
+    /// cursor while its pane is drawn. A shell, a project or no pane has
+    /// none, so the line is a new session's as ever.
+    pub fn reply_to(&self) -> Option<&Row> {
+        self.peek_row()
+            .filter(|r| self.pane_drawn() && r.kind == RunKind::Agent)
+    }
+
+    /// Mails `text` to the session under the cursor, from you; what came of
+    /// it is said once it is delivered.
+    pub(super) fn send_reply(&mut self, text: String) {
+        let Some(row) = self.reply_to().cloned() else { return };
+        let address = Names::new(&self.config.list.names).title(&row).to_string();
+        let to = crate::mcp::Recipient::of_row(&self.home, &self.rows, &row, &address);
+        let (home, harnesses) = (self.home.clone(), self.harnesses);
+        self.work.spawn_blocking(move || {
+            let all: crate::mcp::Harnesses = Box::new(harnesses);
+            match crate::mcp::deliver(&home, &all, to, crate::mcp::FROM_LIST, "relay", &text) {
+                Ok(said) => super::app::Done::said(said),
+                Err(e) => super::app::Done::said(format!("reply not sent: {e}")),
+            }
+        });
+    }
+
     /// `pgup`/`pgdn` while the pane is drawn: it scrolls a page back or
     /// forward through what was asked, no further than its first line or its
     /// last. False where there is no pane to scroll, so the keys are the
     /// list's.
     pub fn scroll_peek(&mut self, up: bool) -> bool {
         let page = self.peek_h.get() as usize;
-        let drawn = page > 0 && self.peek_row().is_some();
+        let drawn = self.pane_drawn();
         let Some(p) = self.peek.as_mut().filter(|_| drawn) else {
             return false;
         };
@@ -234,6 +265,13 @@ impl App {
         lines.push(bottom_edge(w, edge));
         f.render_widget(Paragraph::new(lines), area);
     }
+}
+
+/// Whether a session waits on a permission: a reply typed to it would not
+/// answer it, so attaching is the way.
+pub fn waits_on_permission(r: &Row) -> bool {
+    matches!(r.state, RunState::NeedsInput | RunState::Blocked)
+        && r.summary.as_deref().is_some_and(|s| s.contains("permission"))
 }
 
 /// The colour of a session's box: its state's, in the foreground only; quiet
