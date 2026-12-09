@@ -2865,19 +2865,32 @@ async fn reads_asked_for_while_one_runs_are_one_more_after_it() {
 
 // ---- space: the peek pane --------------------------------------------
 
-/// The peek pane as drawn at 100 by 30: its rule, then its lines, up to the
-/// rule over the command line. Empty where there is none.
+/// The peek pane as drawn at 100 by 30: its box from the top edge through
+/// the bottom one, the sides of its lines taken off and the empty rows under them dropped. Empty where there is
+/// none.
 fn pane(app: &App) -> Vec<String> {
     let rows = screen(app, 100, 30);
-    let rule = |r: &String| r.trim_end().chars().all(|c| c == '─');
-    let Some(at) = rows.iter().position(|r| r.starts_with("─ ") && !rule(r)) else {
+    let Some(at) = rows.iter().position(|r| r.starts_with("╭─")) else {
         return Vec::new();
     };
-    rows[at..]
+    let to = rows[at..]
         .iter()
-        .take_while(|r| !rule(r))
-        .map(|r| r.trim_end().to_string())
-        .collect()
+        .position(|r| r.starts_with("╰─"))
+        .expect("a bottom edge")
+        + at;
+    let side = |r: &String| {
+        let r = r.trim_end();
+        let r = r.strip_prefix("│ ").or_else(|| r.strip_prefix('│')).unwrap_or(r);
+        r.strip_suffix('│').unwrap_or(r).trim_end().to_string()
+    };
+    let mut body: Vec<String> = rows[at + 1..to].iter().map(side).collect();
+    while body.last().is_some_and(|l| l.is_empty()) {
+        body.pop();
+    }
+    let mut out = vec![rows[at].trim_end().to_string()];
+    out.extend(body);
+    out.push(rows[to].trim_end().to_string());
+    out
 }
 
 /// Until the pane shows what the row under the cursor's harness said: each
@@ -2910,17 +2923,22 @@ async fn space_peeks_at_the_session_and_the_cursor_moving_peeks_at_the_next() {
     assert!(shown(&app).contains("space to peek"), "a session row's hint");
     assert!(pane(&app).is_empty(), "shut till asked");
     press(&mut app, KeyCode::Char(' '));
-    assert_eq!(pane(&app)[1..], ["  …"], "asked, not yet said");
+    assert_eq!(pane(&app)[1..2], ["…"], "asked, not yet said");
     peek_settles(&mut app).await;
     let p = pane(&app);
     assert!(
-        p[0].starts_with("─ fix the login · claude · needs input ──"),
+        p[0].starts_with("╭─ fix the login · claude · needs input ─"),
         "its name, harness and state: {p:?}"
     );
+    assert!(p[0].ends_with('╮'));
     assert_eq!(
-        p[1..],
-        ["  ab12cd34 is at work", "  step 2 of 3"],
+        p[1..p.len() - 1],
+        ["ab12cd34 is at work", "step 2 of 3"],
         "what `claude logs` printed, as its terminal showed it"
+    );
+    assert!(
+        p.last().unwrap().starts_with("╰─"),
+        "closed in the pane: no reply box yet"
     );
     let again = app
         .peek_due()
@@ -2938,18 +2956,18 @@ async fn space_peeks_at_the_session_and_the_cursor_moving_peeks_at_the_next() {
     // The cursor moved: the next row is peeked at once it settles, and what
     // the last said is not shown as its.
     on(&mut app, HELD);
-    assert!(pane(&app)[0].starts_with("─ shop-sh · sh"), "{:?}", pane(&app));
-    assert_eq!(pane(&app)[1..], ["  …"]);
+    assert!(pane(&app)[0].starts_with("╭─ shop-sh · sh"), "{:?}", pane(&app));
+    assert_eq!(pane(&app)[1..2], ["…"]);
     peek_settles(&mut app).await;
     let p = pane(&app);
     assert!(
-        p[1].starts_with("  shop-sh is not answering"),
+        p[1].starts_with("shop-sh is not answering"),
         "an ended one whose holder is gone: why, said {p:?}"
     );
     // Back, and asked again.
     on(&mut app, NATIVE);
     peek_settles(&mut app).await;
-    assert_eq!(pane(&app)[1..], ["  ab12cd34 is at work", "  step 2 of 3"]);
+    assert_eq!(pane(&app)[1..3], ["ab12cd34 is at work", "step 2 of 3"]);
     // Enter attaches as ever.
     press(&mut app, KeyCode::Enter);
     let hand = app.hand.take().expect("handed over");
@@ -2963,6 +2981,37 @@ async fn space_peeks_at_the_session_and_the_cursor_moving_peeks_at_the_next() {
     assert!(app.peek.is_some());
     press(&mut app, KeyCode::Char(' '));
     assert!(app.peek.is_none(), "space shuts it too");
+}
+
+#[tokio::test]
+async fn the_peek_box_is_coloured_by_state_and_its_lines_are_not_dim() {
+    use ratatui::style::Modifier;
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    let find = |app: &App, needle: &str| {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        t.draw(|fr| app.draw(fr)).unwrap();
+        let buf = t.backend().buffer().clone();
+        for y in 0..30 {
+            let row: Vec<&str> = (0..100).map(|x| buf[(x, y)].symbol()).collect();
+            let line = row.concat();
+            if let Some(i) = line.find(needle) {
+                let x = row.concat()[..i].chars().count() as u16;
+                return buf[(x, y)].clone();
+            }
+        }
+        panic!("no {needle} on screen");
+    };
+    let dots = find(&app, "…");
+    assert!(dots.modifier.contains(Modifier::DIM), "Relay's own words are quiet");
+    peek_settles(&mut app).await;
+    assert_eq!(find(&app, "╭").fg, super::theme::NEEDS, "the state's colour");
+    assert!(
+        !find(&app, "ab12cd34 is at work").modifier.contains(Modifier::DIM),
+        "the session's lines are not dim"
+    );
 }
 
 #[tokio::test]
@@ -3012,7 +3061,7 @@ async fn a_slow_peek_never_holds_a_key_up() {
     );
     // The row moved to is peeked at meanwhile, the slow one still on its way.
     peek_settles(&mut app).await;
-    assert!(pane(&app)[1].starts_with("  shop-sh is not answering"));
+    assert!(pane(&app)[1].starts_with("shop-sh is not answering"));
     assert!(
         at.elapsed() < std::time::Duration::from_millis(1500),
         "not after the slow one: {:?}",
@@ -3023,7 +3072,7 @@ async fn a_slow_peek_never_holds_a_key_up() {
     let late = app.peeks.join_next().await.unwrap().unwrap();
     assert_eq!(late.0, NATIVE);
     app.peeked(late);
-    assert!(pane(&app)[1].starts_with("  shop-sh is not answering"));
+    assert!(pane(&app)[1].starts_with("shop-sh is not answering"));
 }
 
 #[tokio::test]

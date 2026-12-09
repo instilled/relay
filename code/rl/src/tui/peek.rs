@@ -11,6 +11,7 @@ use crate::rows::{Line as ListLine, Names, fit};
 use crate::sources::{self, Row};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use rl_detect::harness::Peek;
@@ -128,19 +129,22 @@ impl App {
         }
     }
 
-    /// The pane in `area`: a rule with the session's name, harness and how
-    /// it stands, then its last lines as its harness gave them, or why there
-    /// are none — or, while the first answer is on its way, an ellipsis.
+    /// The pane in `area`: a box in the session's state colour. Its top edge
+    /// carries the session's name, harness and how it stands; inside are its
+    /// last lines as its harness gave them, or why there are none — or,
+    /// while the first answer is on its way, an ellipsis.
     pub fn draw_peek(&self, f: &mut Frame, area: Rect) {
         let (Some(p), Some(r)) = (&self.peek, self.peek_row()) else {
             return;
         };
         let w = area.width as usize;
-        let body_h = area.height.saturating_sub(1);
+        let inner = w.saturating_sub(4);
+        let body_h = area.height.saturating_sub(2);
         self.peek_h.set(body_h);
+        let edge = edge(r);
         let names = Names::new(&self.config.list.names);
         let mut head = vec![
-            Span::styled("─ ", theme::dim()),
+            Span::styled("╭─ ", edge),
             Span::styled(names.title(r).to_string(), theme::name()),
         ];
         let about: Vec<&str> = [r.harness.as_str(), r.words.as_str()]
@@ -148,7 +152,7 @@ impl App {
             .filter(|s| !s.is_empty())
             .collect();
         if !about.is_empty() {
-            head.push(Span::styled(format!(" · {}", about.join(" · ")), theme::dim()));
+            head.push(Span::styled(format!(" · {}", about.join(" · ")), edge));
         }
         // A file it wrote that waits for you: its first lines, not its screen.
         let unread = r.docs.as_ref().filter(|d| d.wants() && !d.head.is_empty());
@@ -160,46 +164,65 @@ impl App {
                 .unwrap_or_default();
             head.push(Span::styled(format!(" · to read {name}"), theme::tag(&d.tag)));
         }
-        head.push(Span::raw(" "));
+        head.push(Span::styled(" ", edge));
         let used: usize = head.iter().map(Span::width).sum();
-        if used > w {
+        if used + 1 > w {
             head = vec![Span::styled(
                 fit(names.title(r), w).trim_end().to_string(),
                 theme::name(),
             )];
         } else {
-            head.push(Span::styled("─".repeat(w - used), theme::dim()));
+            head.push(Span::styled("─".repeat(w - used - 1), edge));
+            head.push(Span::styled("╮", edge));
         }
-        let quiet = |s: &str| {
-            Line::from(Span::styled(
-                fit(&format!("  {s}"), w).trim_end().to_string(),
-                theme::dim(),
-            ))
-        };
-        let body: Vec<Line<'static>> = match &p.shown {
+        let quiet = |s: &str| (fit(s, inner).trim_end().to_string(), theme::dim());
+        let said = |l: &str| (fit(&plain(l), inner).trim_end().to_string(), Style::default());
+        let body: Vec<(String, Style)> = match &p.shown {
             _ if unread.is_some() => unread
                 .into_iter()
                 .flat_map(|d| d.head.iter())
                 .take(body_h as usize)
-                .map(|l| Line::raw(fit(&format!("  {}", plain(l)), w).trim_end().to_string()))
+                .map(|l| said(l))
                 .collect(),
-            Some((k, said)) if *k == r.key => match said {
+            Some((k, answer)) if *k == r.key => match answer {
                 Peek::Lines(l) if l.is_empty() => vec![quiet("nothing on its screen yet")],
                 Peek::Lines(l) => {
                     let from = l.len().saturating_sub(body_h as usize);
-                    l[from..]
-                        .iter()
-                        .map(|l| Line::raw(fit(&format!("  {}", plain(l)), w).trim_end().to_string()))
-                        .collect()
+                    l[from..].iter().map(|l| said(l)).collect()
                 }
                 Peek::Nothing(why) => why.lines().take(body_h as usize).map(quiet).collect(),
             },
             _ => vec![quiet("…")],
         };
         let mut lines = vec![Line::from(head)];
-        lines.extend(body);
+        for i in 0..body_h as usize {
+            let (text, style) = body.get(i).cloned().unwrap_or_default();
+            let pad = inner.saturating_sub(Span::raw(text.as_str()).width());
+            lines.push(Line::from(vec![
+                Span::styled("│ ", edge),
+                Span::styled(text, style),
+                Span::styled(format!("{} │", " ".repeat(pad)), edge),
+            ]));
+        }
+        lines.push(bottom_edge(w, edge));
         f.render_widget(Paragraph::new(lines), area);
     }
+}
+
+/// The colour of a session's box: its state's, in the foreground only; quiet
+/// where the session is idle, finished or stopped.
+pub fn edge(r: &Row) -> Style {
+    let s = theme::state(r.state);
+    match s.fg {
+        Some(c) => Style::default().fg(c),
+        None => theme::dim(),
+    }
+}
+
+/// The box's bottom edge, `w` columns wide.
+fn bottom_edge(w: usize, edge: Style) -> Line<'static> {
+    let rule = format!("╰{}╯", "─".repeat(w.saturating_sub(2)));
+    Line::from(Span::styled(rule, edge))
 }
 
 /// A line as it may be drawn: a tab or any other control character a
