@@ -403,9 +403,9 @@ impl App {
             ]
         } else if r.sel.is_some() {
             vec![
+                "↑↓ paragraph".into(),
                 "j/k extend".into(),
-                "c note".into(),
-                "e edit".into(),
+                if r.note_to_edit().is_some() { "c edit" } else { "c note" }.into(),
                 "x delete".into(),
                 send,
                 "t to".into(),

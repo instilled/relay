@@ -436,6 +436,15 @@ impl Reader {
         })
     }
 
+    /// The note `c` changes: the selection is one paragraph, and has one.
+    pub fn note_to_edit(&self) -> Option<usize> {
+        let one = self
+            .sel
+            .as_ref()
+            .is_some_and(|s| s.phrase.is_none() && s.anchor == s.cursor);
+        one.then(|| self.note_here()).flatten()
+    }
+
     /// The block at the top of the pane, where a selection by keys begins.
     pub fn block_on_top(&self) -> Option<usize> {
         let rows = self.rows();
@@ -991,6 +1000,34 @@ impl App {
             });
         }
         self.quit = true;
+    }
+
+    /// In `rl edit`: a note already put in the prompt was changed (`new`) or
+    /// deleted (none); the prompt follows it.
+    pub(super) fn prompt_swap_note(&mut self, old: &Note, new: Option<&Note>) {
+        let Some(into) = self.edit_into.clone() else { return };
+        // Only a note this prompt holds: notes mailed to a session share the
+        // reply's copy.
+        if old.state != State::Sent || old.sent_to.as_deref() != Some(self.edit_harness.as_str()) {
+            return;
+        }
+        let had = match std::fs::read_to_string(&into) {
+            Ok(t) => t,
+            Err(e) => return self.say(format!("not written to the prompt: {e}")),
+        };
+        let (text, said) = match (crate::annotate::prompt_swap(&had, old, new), new) {
+            (Some(t), Some(_)) => (t, "note changed in the prompt"),
+            (Some(t), None) => (t, "note deleted from the prompt"),
+            (None, Some(n)) => (
+                crate::annotate::prompt_text(&had, std::slice::from_ref(n)),
+                "note put in the prompt",
+            ),
+            (None, None) => return self.say("note deleted"),
+        };
+        match std::fs::write(&into, text) {
+            Ok(()) => self.say(said),
+            Err(e) => self.say(format!("not written to the prompt: {e}")),
+        }
     }
 }
 

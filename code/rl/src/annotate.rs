@@ -248,19 +248,47 @@ fn own_editor(args: &[OsString], was: Option<&str>, found: Option<&str>) -> Resu
     Ok(())
 }
 
+/// One note as you would type it in a prompt: each quote line, a blank line,
+/// what you said of it.
+pub fn prompt_block(n: &Note) -> String {
+    let mut out = String::new();
+    for l in n.quote.trim_end().lines() {
+        out.push_str("> ");
+        out.push_str(l.trim_end());
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(n.text.trim());
+    out
+}
+
+/// The prompt with `old`'s block replaced by `new`'s, or removed (with the
+/// blank line that separated it) when `new` is none. None when the block is
+/// no longer in the prompt.
+pub fn prompt_swap(had: &str, old: &Note, new: Option<&Note>) -> Option<String> {
+    let block = prompt_block(old);
+    // A match counts only where the block ends: a shorter text's block can
+    // sit inside a longer one's.
+    let (at, end) = had.match_indices(&block).find_map(|(at, _)| {
+        let end = at + block.len();
+        (end == had.len() || had[end..].starts_with('\n')).then_some((at, end))
+    })?;
+    let (from, to, with) = match new {
+        Some(n) => (at, end, prompt_block(n)),
+        None if had[end..].starts_with("\n\n") => (at, end + 2, String::new()),
+        None if had[..at].ends_with("\n\n") => (at - 2, end, String::new()),
+        None => (at, end, String::new()),
+    };
+    Some(format!("{}{}{}", &had[..from], with, &had[to..]))
+}
+
 /// The notes as you would type them in a prompt: each quote, then what you
 /// said of it; what the prompt already held, after them, its indent kept
 /// (only blank lines before it, and the space after it, dropped).
 pub fn prompt_text(had: &str, notes: &[Note]) -> String {
     let mut out = String::new();
     for n in notes {
-        for l in n.quote.trim_end().lines() {
-            out.push_str("> ");
-            out.push_str(l.trim_end());
-            out.push('\n');
-        }
-        out.push('\n');
-        out.push_str(n.text.trim());
+        out.push_str(&prompt_block(n));
         out.push_str("\n\n");
     }
     let blank: usize = had
@@ -317,6 +345,71 @@ mod tests {
             "> only Claude rows\n\nand codex\n\n    let x = 1;\n  done"
         );
         assert_eq!(prompt_text("\r\n  indented\r\n", &[]), "  indented");
+    }
+
+    #[test]
+    fn prompt_text_is_its_blocks() {
+        let (a, b) = (note("qa", "ta"), note("qb", "tb"));
+        assert_eq!(
+            prompt_text("typed", &[note("qa", "ta"), note("qb", "tb")]),
+            format!("{}\n\n{}\n\ntyped", prompt_block(&a), prompt_block(&b))
+        );
+    }
+
+    #[test]
+    fn prompt_swap_replaces_in_place() {
+        let had = prompt_text("typed", &[note("qa", "ta"), note("qb", "tb")]);
+        let new = note("qb", "changed");
+        assert_eq!(
+            prompt_swap(&had, &note("qb", "tb"), Some(&new)).unwrap(),
+            prompt_text("typed", &[note("qa", "ta"), note("qb", "changed")])
+        );
+    }
+
+    #[test]
+    fn prompt_swap_removes() {
+        let had = prompt_text("typed", &[note("qa", "ta"), note("qb", "tb")]);
+        assert_eq!(
+            prompt_swap(&had, &note("qa", "ta"), None).unwrap(),
+            prompt_text("typed", &[note("qb", "tb")])
+        );
+        assert_eq!(
+            prompt_swap(&had, &note("qb", "tb"), None).unwrap(),
+            prompt_text("typed", &[note("qa", "ta")])
+        );
+    }
+
+    #[test]
+    fn replace_finds_the_last_block() {
+        let had = prompt_text("", &[note("qa", "ta")]);
+        assert_eq!(
+            prompt_swap(&had, &note("qa", "ta"), Some(&note("qa", "new"))).unwrap(),
+            prompt_text("", &[note("qa", "new")])
+        );
+        assert_eq!(prompt_swap(&had, &note("qa", "ta"), None).unwrap(), "");
+    }
+
+    #[test]
+    fn replace_touches_only_the_matching_block() {
+        let had = prompt_text("", &[note("same", "one"), note("same", "two")]);
+        assert_eq!(
+            prompt_swap(&had, &note("same", "two"), Some(&note("same", "2"))).unwrap(),
+            prompt_text("", &[note("same", "one"), note("same", "2")])
+        );
+    }
+
+    #[test]
+    fn prompt_swap_skips_a_longer_texts_block() {
+        let had = prompt_text("", &[note("same", "foobar"), note("same", "foo")]);
+        assert_eq!(
+            prompt_swap(&had, &note("same", "foo"), Some(&note("same", "baz"))).unwrap(),
+            prompt_text("", &[note("same", "foobar"), note("same", "baz")])
+        );
+    }
+
+    #[test]
+    fn prompt_swap_none_when_reworded() {
+        assert_eq!(prompt_swap("hand-written", &note("qa", "ta"), None), None);
     }
 
     #[tokio::test]

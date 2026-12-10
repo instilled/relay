@@ -769,6 +769,131 @@ fn draft(app: &mut App, text: &str) {
     press(app, KeyCode::Enter);
 }
 
+/// A note in the prompt, as `rl edit` leaves it: the reader opened again
+/// on the same reply, the note on the block at the top.
+fn sent_again(f: &Fixture) -> (App, PathBuf) {
+    let (mut app, _) = editing(f);
+    draft(&mut app, "why early?");
+    press(&mut app, KeyCode::Char('s'));
+    assert!(app.quit);
+    editing(f)
+}
+
+#[tokio::test]
+async fn edit_changing_a_note_in_the_prompt_replaces_it() {
+    let f = fixture();
+    let (mut app, into) = sent_again(&f);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "!");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        std::fs::read_to_string(&into).unwrap(),
+        "> # Plan\n\nwhy early?!\n\ntyped"
+    );
+    assert_eq!(app.flashing(), Some("note changed in the prompt"));
+    assert!(!app.quit);
+    let after = reply_notes(&f, &app);
+    assert!(after.iter().all(|n| n.state == notes::State::Sent), "{after:?}");
+}
+
+#[tokio::test]
+async fn edit_deleting_a_note_in_the_prompt_takes_it_out() {
+    let f = fixture();
+    let (mut app, into) = sent_again(&f);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(std::fs::read_to_string(&into).unwrap(), "typed");
+    assert_eq!(app.flashing(), Some("note deleted from the prompt"));
+}
+
+#[tokio::test]
+async fn edit_a_reworded_note_goes_on_top() {
+    let f = fixture();
+    let (mut app, into) = sent_again(&f);
+    std::fs::write(&into, "hand-written").unwrap();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "!");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        std::fs::read_to_string(&into).unwrap(),
+        "> # Plan\n\nwhy early?!\n\nhand-written"
+    );
+    assert!(app.flashing().unwrap().contains("note put in the prompt"));
+}
+
+#[tokio::test]
+async fn edit_a_note_sent_to_another_session_leaves_the_prompt() {
+    let f = fixture();
+    let (mut app, into) = sent_again(&f);
+    let path = app.reader.as_ref().unwrap().path.clone();
+    notes::change(&f.home, &path, |ns| {
+        for n in ns.iter_mut() {
+            n.sent_to = Some("other".into());
+        }
+    })
+    .unwrap();
+    app.reader.as_mut().unwrap().notes_again(&f.home);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "!");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        std::fs::read_to_string(&into).unwrap(),
+        "> # Plan\n\nwhy early?\n\ntyped"
+    );
+    assert_eq!(app.flashing(), Some("note changed"));
+}
+
+#[tokio::test]
+async fn c_over_two_paragraphs_with_a_note_makes_a_new_note() {
+    let f = fixture();
+    let (mut app, _) = editing(&f);
+    draft(&mut app, "first");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "second");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(reply_notes(&f, &app).len(), 2);
+}
+
+#[tokio::test]
+async fn edit_changing_a_draft_leaves_the_prompt() {
+    let f = fixture();
+    let (mut app, into) = editing(&f);
+    draft(&mut app, "x");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "y");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(std::fs::read_to_string(&into).unwrap(), "typed");
+    assert_eq!(app.flashing(), Some("note changed"));
+}
+
+#[tokio::test]
+async fn a_sent_note_changed_in_the_list_reader_touches_no_prompt() {
+    let f = fixture();
+    let (mut app, _) = opened(&f);
+    draft(&mut app, "x");
+    let path = app.reader.as_ref().unwrap().path.clone();
+    notes::change(&f.home, &path, |ns| {
+        for n in ns.iter_mut() {
+            n.state = notes::State::Sent;
+        }
+    })
+    .unwrap();
+    app.reader.as_mut().unwrap().notes_again(&f.home);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "y");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(the_notes(&f)[0].text, "xy");
+    assert!(app.edit_into.is_none());
+    assert_eq!(app.flashing(), Some("note changed"));
+}
+
 /// `q` until the reader is shut (it lets go of a selection first).
 fn leave(app: &mut App) {
     for _ in 0..3 {
@@ -1020,4 +1145,42 @@ fn only_web_and_mail_links_are_handed_to_open() {
     ] {
         assert!(!web_link(no), "{no}");
     }
+}
+
+#[tokio::test]
+async fn down_picks_the_paragraph_on_top_then_moves_by_one() {
+    let f = fixture();
+    let (mut app, _) = opened(&f);
+    let on = |app: &App| app.reader.as_ref().unwrap().sel;
+    for _ in 0..40 {
+        if app.reader.as_ref().unwrap().block_on_top().unwrap_or(0) > 0 {
+            break;
+        }
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let b0 = app.reader.as_ref().unwrap().block_on_top().unwrap();
+    assert!(b0 > 0, "the fixture scrolls");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(on(&app), Some(super::Sel::on(b0)));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(on(&app), Some(super::Sel::on(b0 + 1)));
+    app.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert_eq!(on(&app), Some(super::Sel::on(b0)));
+    app.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+    assert_eq!(on(&app), Some(super::Sel::on(b0 + 1)));
+}
+
+#[tokio::test]
+async fn c_on_a_paragraph_with_a_note_edits_it() {
+    let f = fixture();
+    let (mut app, _) = opened(&f);
+    draft(&mut app, "first");
+    press(&mut app, KeyCode::Down);
+    assert!(shown(&app).contains("c edit"), "{}", shown(&app));
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "!");
+    press(&mut app, KeyCode::Enter);
+    let n = the_notes(&f);
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].text, "first!");
 }
