@@ -23,7 +23,7 @@ view grouped by topic shows each stack together.
   no topic · 2                                    (dim, always last)
    ● flaky e2e          claude  working       web  · 1m
   ```
-  Each row shows its project (its name as the project view's header would) before its age. Topic headers carry the topic's colour. Sessions with no topic sit last
+  Each row shows its project before its title, as the state view does (`api › fix the login`). Topic headers carry the topic's colour. Sessions with no topic sit last
   under a dim `no topic` header (the user's call).
 - **A badge in the other views** (the user's call). In the project and state views a session's
   topic stands as a badge where its PR's `#N` stands, before it, in the topic's colour, no
@@ -75,7 +75,7 @@ view grouped by topic shows each stack together.
 
 - **The view is built like the state view** (`by_state`), not the project view: hidden rows
   follow `ctrl+o` as everywhere; what the state view folds away (buried) is folded the same way,
-  counted under its topic's header. Pinned rows stand first in their topic.
+  counted under its topic's header. Pinned rows stand above everything, as in the other views.
 - **Rows within a topic** stand as the state view orders them (needs you first, then the rest
   by age). `shift+↑↓` on a row in this view moves nothing and says
   `rows move in the project view`; on a topic header it moves the topic.
@@ -97,8 +97,8 @@ view grouped by topic shows each stack together.
 - **Colours.** The next palette colour in rotation, wrapping once all are used. `/colour` on a
   topic header changes the topic's colour. Rows keep their own colours; the topic's is its
   header's only.
-- **The project on a row**, shells included: the project's name as its header in the project view
-  would show it, dim, before the age; cut first when the row is narrow.
+- **The project on a row**, shells included: as the state view already shows it, before the
+  title (`api › fix the login`).
 - **A search** in force narrows the topic view as it does the others; a topic with no row left
   shows no header.
 
