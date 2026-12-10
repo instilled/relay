@@ -3470,6 +3470,18 @@ async fn shift_arrows_move_topics_not_rows_in_the_topic_view() {
 const STARTED: &str = "n:claude:0a1b2c3d";
 
 #[tokio::test]
+async fn a_line_that_starts_nothing_says_no_topic_and_completion_skips_the_word() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    typed(&mut app, "agy hi topic:billing");
+    let row = line_row(&app);
+    assert!(row.contains("agy not found") && !row.contains(" in billing"), "{row}");
+    press(&mut app, KeyCode::Esc);
+    typed(&mut app, "topic:billing cla");
+    assert_eq!(app.cmd.ghost.as_deref(), Some("ude"), "the harness, as the first word");
+}
+
+#[tokio::test]
 async fn a_topic_word_anywhere_files_what_the_line_starts() {
     let f = fixture();
     let mut app = list(&f).await;

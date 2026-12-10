@@ -184,7 +184,8 @@ A `topic:<name>` word anywhere on the line files what it starts under that topic
 the prompt or the shell command (`claude fix the invoices topic:billing`). In the topic view, a line
 typed on a topic's header or on a row in it starts in that topic; on `no topic`, in none. A
 `topic:` word wins over the view. The right end says where it goes (`agent · claude · in
-billing`). A `/` command keeps its `topic:` words as typed.
+billing`). A `/` command keeps its `topic:` words as typed. A session that begins here in the
+terminal, with no id yet (a bare `codex`), is not filed: `/topic` files it once it is listed.
 
 ### Keys
 

@@ -239,7 +239,8 @@ impl App {
     /// a background of its own, not held by Relay; where it begins one only
     /// in a terminal (Codex with no prompt), here, handed the terminal as an
     /// attach is; else held by Relay. Once it is there, it is filed under
-    /// `topic`.
+    /// `topic` — not one begun here in the terminal (bare `codex`), which
+    /// has no id yet to file by: `/topic` files it once it is listed.
     fn start_agent(&mut self, profile: &Profile, prompt: &str, cwd: PathBuf, topic: Option<String>) {
         let what = profile.name.clone();
         self.say(format!("starting {what}…"));

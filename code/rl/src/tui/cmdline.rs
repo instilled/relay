@@ -221,6 +221,7 @@ pub fn defaults(reg: &Registry, cmds: &Commands) -> Vec<String> {
 /// the programs on `PATH` — only the harnesses where the default is an agent
 /// (a program would be its prompt), only the programs after a `!`; a later
 /// one: the paths under the folder (`~` is home), a folder's with its `/`.
+/// A `topic:<name>` word is not one of the words before.
 pub fn candidates(text: &str, cur: usize, ctx: &Ctx) -> (usize, Vec<String>) {
     if slash::is_command(text) {
         let found = defaults(ctx.reg, ctx.cmds);
@@ -229,7 +230,8 @@ pub fn candidates(text: &str, cur: usize, ctx: &Ctx) -> (usize, Vec<String>) {
     let (folder, reg, cmds) = (ctx.folder, ctx.reg, ctx.cmds);
     let start = word_start(text, cur);
     let word = &text[start..cur];
-    let before = text[..start].trim();
+    let before = crate::topics::take(&text[..start]).0;
+    let before = before.trim();
     let bang = before == "!";
     let first = before.is_empty() || bang;
     let mut out: Vec<String> = Vec::new();
@@ -505,6 +507,8 @@ mod tests {
         let c = |t: &str| candidates(t, t.len(), &ctx).1;
         assert_eq!(c("cl"), ["claude"], "clang would be the prompt");
         assert_eq!(c("! cl"), ["clang", "claude"], "after a !, the programs");
+        assert_eq!(c("topic:billing cl"), ["claude"], "a topic: word is not the first");
+        assert_eq!(c("! topic:billing cl"), ["clang", "claude"]);
         assert_eq!(c("/default c"), ["claude", "codex"]);
         assert_eq!(c("/default s"), ["shell"]);
     }
