@@ -124,7 +124,12 @@ pub const CMDS: [Cmd; 22] = [
     ),
     cmd("default", Arg::Harness, Verb::Default, "to set what a line starts"),
     cmd("setup", Arg::Nothing, Verb::Setup, "to set up relay"),
-    cmd("report", Arg::Words(&["dismiss"]), Verb::Report, "to report drift"),
+    cmd(
+        "report",
+        Arg::Words(&["dismiss"]),
+        Verb::Report,
+        "to report a bug or drift",
+    ),
     cmd("update", Arg::Nothing, Verb::Update, "to install the latest release"),
     cmd(
         "whatsnew",

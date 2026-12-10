@@ -111,14 +111,14 @@ pub fn newer(tag: &str, ours: &str) -> bool {
 /// repository's.
 fn releases() -> String {
     std::env::var("RELAY_RELEASE_URL")
-        .unwrap_or_else(|_| format!("https://github.com/{}/releases", crate::drift::repo()))
+        .unwrap_or_else(|_| format!("https://github.com/{}/releases", crate::report::repo()))
 }
 
 /// Where the latest release is asked for: `RELAY_RELEASE_API`, else
 /// GitHub's API.
 fn latest_api() -> String {
     std::env::var("RELAY_RELEASE_API")
-        .unwrap_or_else(|_| format!("https://api.github.com/repos/{}/releases/latest", crate::drift::repo()))
+        .unwrap_or_else(|_| format!("https://api.github.com/repos/{}/releases/latest", crate::report::repo()))
 }
 
 /// `curl` on `url`: what it said, or into `to`.

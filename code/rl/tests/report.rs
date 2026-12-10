@@ -303,3 +303,79 @@ fn a_dry_run_shows_the_issue_and_runs_nothing() {
     assert_eq!(out(&d), "dismissed 1\n");
     assert!(out(&e.rl(&["report"], "y\n")).contains("nothing to report"));
 }
+
+#[test]
+fn words_report_a_bug_with_what_doctor_says_home_written_tilde() {
+    let e = Env::new();
+    e.put("gh", GH);
+    e.put("claude", CLAUDE);
+    let o = e.rl(&["report", "the", "list", "froze"], "y\n");
+    assert!(o.status.success(), "{o:?}");
+    let said = out(&o);
+    assert!(
+        said.contains("── bug ──\n\nthe list froze\n\n### What happened\n\nthe list froze\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Post this as an issue on instilled/relay? [y/N]"),
+        "{said}"
+    );
+    assert!(
+        said.contains("posted: https://github.com/instilled/relay/issues/42"),
+        "{said}"
+    );
+    let log = e.gh_log();
+    let create = log.iter().find(|l| l.starts_with("issue | create")).expect("created");
+    assert!(
+        create.starts_with("issue | create | --repo | instilled/relay | --title | the list froze | --body-file"),
+        "{create}"
+    );
+    assert!(create.ends_with("--label | bug"), "{create}");
+    assert!(
+        !log.iter().any(|l| l.starts_with("issue | list")),
+        "a bug is not looked for"
+    );
+    let body = std::fs::read_to_string(e.bin.join("gh.body")).unwrap();
+    assert!(body.contains("### rl doctor\n\n```\nrelay "), "{body}");
+    assert!(body.contains("claude 2.1.999 · "), "{body}");
+    let home = e.home.display().to_string();
+    assert!(!body.contains(&home), "home written ~: {body}");
+    assert!(body.ends_with("Reported from `rl report`.\n"), "{body}");
+}
+
+#[test]
+fn a_bug_without_doctor_or_a_yes_or_in_a_dry_run() {
+    let e = Env::new();
+    e.put("gh", GH);
+    let o = e.rl(&["report", "--no-doctor", "froze"], "y\n");
+    let body = std::fs::read_to_string(e.bin.join("gh.body")).unwrap();
+    assert!(!body.contains("rl doctor"), "{body}");
+    assert!(body.contains("### Versions"), "{body}");
+    assert!(out(&o).contains("posted:"), "{o:?}");
+
+    let e = Env::new();
+    e.put("gh", GH);
+    let o = e.rl(&["report", "froze"], "n\n");
+    assert!(out(&o).contains("nothing posted"), "{o:?}");
+    assert!(!e.gh_log().iter().any(|l| l.starts_with("issue | create")));
+
+    let e = Env::new();
+    e.put("gh", GH);
+    let o = e.rl(&["report", "--dry-run", "froze"], "");
+    assert!(out(&o).contains("### rl doctor"), "{o:?}");
+    assert!(out(&o).contains("(dry run: nothing posted)"), "{o:?}");
+    assert!(e.gh_log().is_empty());
+}
+
+#[test]
+fn without_gh_a_bug_is_a_link_labelled_bug() {
+    let e = Env::new();
+    e.put("gh", GH);
+    std::fs::write(e.bin.join("gh.unauthed"), "").unwrap();
+    let o = e.rl(&["report", "froze"], "y\n");
+    let said = out(&o);
+    assert!(
+        said.contains("https://github.com/instilled/relay/issues/new?title=froze&labels=bug&body="),
+        "{said}"
+    );
+}

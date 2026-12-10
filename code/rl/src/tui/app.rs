@@ -107,6 +107,8 @@ pub struct Done {
     /// A row its harness carried on as a new one (the old key, the new):
     /// what the list keeps for the old is the new one's, the old hidden.
     pub carried: Option<(String, String)>,
+    /// A reply that did not go: put back in the line, if it is still empty.
+    pub unsent: Option<String>,
     /// The topic what was started is filed under, once it is there: under
     /// `select`'s key. A start that came to nothing has none to file.
     pub topic: Option<String>,
@@ -131,6 +133,7 @@ impl Done {
             setup: None,
             renamed: None,
             carried: None,
+            unsent: None,
             topic: None,
         }
     }

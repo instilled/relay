@@ -74,15 +74,23 @@ enum Command {
         #[arg(long, conflicts_with_all = ["check", "remove"])]
         yes: bool,
     },
-    /// Report a harness that changed under Relay as an issue on its
-    /// GitHub repository: each is shown first, and posted only on your yes.
+    /// Report a bug in Relay, or a harness that changed under it, as an
+    /// issue on Relay's GitHub repository: each is shown first, and posted
+    /// only on your yes. On a terminal, a screen: `tab` between the bug and
+    /// each harness change.
     Report {
+        /// What went wrong: the bug's title.
+        #[arg(conflicts_with = "dismiss")]
+        words: Vec<String>,
         /// Show the issues; post nothing, ask nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Dismiss what there is to report, posting nothing.
+        /// Dismiss the harness changes there are to report, posting nothing.
         #[arg(long, conflicts_with = "dry_run")]
         dismiss: bool,
+        /// Leave out what `rl doctor` says (on the screen: ticked off).
+        #[arg(long)]
+        no_doctor: bool,
     },
     /// The harnesses found, their versions, and what drift Relay noticed.
     Doctor,
@@ -201,14 +209,27 @@ async fn run(cli: Cli) -> Result<()> {
             println!("dismissed {n}");
             Ok(())
         }
-        Command::Report { dry_run, .. } => {
-            let stdin = std::io::stdin();
-            rl::drift::report(
-                &rl::drift::dir(&home),
+        Command::Report {
+            words,
+            dry_run,
+            no_doctor,
+            ..
+        } => {
+            use std::io::IsTerminal;
+            let words = words.join(" ");
+            let bug = (!words.trim().is_empty()).then_some(words);
+            let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let in_session = std::env::var_os("RL_SESSION").is_some();
+            if terminal && !dry_run && !in_session {
+                return rl::tui::report::command(&home, bug, !no_doctor);
+            }
+            let ask = rl::report::Ask {
+                bug,
+                doctor: !no_doctor,
                 dry_run,
-                &mut stdin.lock(),
-                &mut std::io::stdout(),
-            )
+            };
+            let stdin = std::io::stdin();
+            rl::report::plain(&home, &ask, &mut stdin.lock(), &mut std::io::stdout())
         }
         Command::Doctor => rl::drift::doctor(&home, &mut std::io::stdout()),
         Command::Update { check } => rl::update::command(&home, check, &mut std::io::stdout()),

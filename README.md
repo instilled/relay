@@ -167,7 +167,17 @@ its own (`rl-session`), so closing the terminal or the laptop costs nothing.
 
 `space` peeks without attaching: a pane under the list shows what the session under the cursor is
 doing (Claude's `claude logs`, a Codex thread's last turns, a held session's screen) and follows the
-cursor as you move; nothing is sent to it. `space` or `esc` shuts it.
+cursor as you move. The pane sits in a box whose border takes the session's state colour, and its
+text is at full brightness. `pgup` and `pgdn` scroll it while it is open; another session starts at
+the bottom. `space` shuts it.
+
+While it is open on an agent session the box runs down around the prompt line, and typing goes
+there. `enter` mails the line to the session, as `ctrl+g`'s notes go (nothing is typed into its
+screen), and the footer says how it went; a reply that fails to send comes back to the line.
+`enter` on an empty line attaches. `esc` clears the line if it has text, and closes the peek if it
+has none. A `/command` still runs as a command. A shell takes no reply: typing starts something, as
+ever. A session waiting on a permission prompt is not mailed; the box says to attach (`enter` on an
+empty line) to approve. The box's bottom edge lists the keys for what `enter` will do.
 
 `/open docs/plan.md` reads a markdown file full screen; `c` notes a block, `s` mails the notes to a session (`t` picks which).
 Markdown a session wrote shows on its row as `▤ plan.md · read me` until you read it (`reader.ignore` leaves out what you never want to read: by default hidden top folders and changelogs; `reader.groups` sorts the rest into named groups, `[{"name": "plans", "match": ["^docs/plans/"]}]`, shown as tabs in the `ctrl+]` picker (`tab` switches) and before the file's name on the row, and a `"quiet": true` group's files never count as waiting on you); `ctrl+]` is the one key to read what a session wrote, on its row or attached: the picker over its project, its default plan (the newest it wrote that you haven't read, else the newest it wrote) at the top under the cursor, so one `enter` reads it; `/open` alone opens the same picker.
@@ -211,7 +221,9 @@ own keys are ctrl keys, the arrows, `enter` and `space`.
 | key | does |
 | --- | --- |
 | `enter` | attach; with text typed, start it |
-| `space` | peek at the session under the cursor without attaching; again, or `esc`, shuts it |
+| `space` | peek at the session under the cursor without attaching; again, or `esc`, shuts it. While it is open, typing is a reply: `enter` mails it, on an empty line attaches |
+| `pgup` `pgdn` | in a peek, scroll it |
+| `ctrl+n` | go to the next session that needs you, round the list; where none does, it says so |
 | `ctrl+\` | detach, back to the list |
 | `shift+enter` `alt+enter` `ctrl+j` | a new line in what is typed (`ctrl+j` for terminals that send `shift+enter` as `enter`; on an empty line it moves) |
 | `tab` | complete; again cycles |
@@ -263,7 +275,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/default <harness\|shell>` | what a line naming no harness starts (`list.default` in `config.json`) |
 | `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |
-| `/report [dismiss]` | report a harness change (below), or dismiss it |
+| `/report [dismiss]` | report a bug or a harness change (below), or dismiss the changes |
 | `/update` | install the latest release now ([Update](#update)) |
 | `/whatsnew` | what the latest release brought, in the reader |
 | `/restart` | run `rl` anew in place, the new build where one came (`rl was rebuilt · /restart`), keeping the row, view and search; not while a stop or start is under way |
@@ -311,7 +323,7 @@ rl stop <name>                       # close a running session
 rl rm <name>                         # remove one that is not running
 rl color <session> <name|#rrggbb|none>   # a held name, or a row key (n:claude:<id>, o:claude:<id>)
 rl setup [--yes | --check | --remove] [--harness H]
-rl report [--dry-run | --dismiss]    # report a harness change, only on your yes
+rl report [WORDS] [--no-doctor] [--dry-run | --dismiss]   # report a bug or a harness change, only on your yes
 rl update [--check]                  # install the latest release now (or only say if one is out)
 rl doctor                            # harnesses found, their versions, annotate on or off, every drift noticed
 rl edit FILE...                      # what ctrl+g runs: a harness's prompt opens its last reply; anything else your editor
@@ -340,6 +352,15 @@ being what Relay expects, Relay turns off only what needs it and the footer says
 thread/name/set gone, rename stays in Relay · /report`. `/report` (or `rl report`) shows the GitHub
 issue it would post and posts it only on your yes (through `gh`, else a prefilled link). No
 conversation content is kept.
+
+## Reporting a bug
+
+`rl report the list froze after /restart` (or `/report` in the list) opens one screen for a bug
+and each harness change not yet reported: `tab` between them. The bug's title is what you said,
+its description a template your editor opens on `enter`, and what `rl doctor` says goes with it
+unless you untick it (your home folder written `~`). The issue is shown word for word as it will
+be posted, and posted only when you choose `Post`. Without a terminal, or with `--dry-run`, it is
+plain prompts instead.
 
 ## Known limits
 

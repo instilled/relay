@@ -25,7 +25,7 @@ mod over;
 mod peek;
 mod reader;
 mod remove;
-mod report;
+pub mod report;
 mod restart;
 mod select;
 mod slash;
@@ -387,14 +387,14 @@ impl App {
                 drop(input);
                 leave_screen();
                 native.pause();
-                let dir = crate::drift::dir(&self.home);
-                let ran = tokio::task::spawn_blocking(move || report::run(&dir)).await;
+                let home = self.home.clone();
+                let ran = tokio::task::spawn_blocking(move || report::from_list(&home)).await;
                 native.resume();
                 let (t, settling) = take_screen();
                 *terminal = t;
                 title.clear();
                 match ran {
-                    Ok(Ok(())) => self.say("back from /report"),
+                    Ok(Ok(said)) => self.say(format!("/report: {said}")),
                     Ok(Err(e)) => self.say(format!("report: {e:#}")),
                     Err(e) => self.say(format!("report: {e}")),
                 }

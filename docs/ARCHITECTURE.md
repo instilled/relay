@@ -312,7 +312,8 @@ edit `config.json` and validate it against the schema; MCP stays for messaging o
 An expectation of a harness that fails where it is used is noticed (`rl_detect::drift::notice`) with
 a stable check id, kept in `drift/events.json` with the harness and Relay versions, redacted. The
 footer shows the latest; `rl doctor` lists all; `/report` posts one as a GitHub issue only on your
-yes.
+yes. The same screen (`tui::report`, posting in `report.rs`) reports a bug in Relay, with what
+`rl doctor` says unless it is unticked.
 
 ## Tests
 
