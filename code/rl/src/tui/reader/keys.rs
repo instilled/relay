@@ -206,9 +206,22 @@ impl App {
         }
         match input.line.key(&k) {
             line::Act::Submit => {
+                let old = input
+                    .editing
+                    .as_ref()
+                    .and_then(|id| r.notes.iter().find(|n| &n.id == id))
+                    .cloned();
                 let said = r.save_input(&home, s_does);
+                let new = old
+                    .as_ref()
+                    .and_then(|o| r.notes.iter().find(|n| n.id == o.id))
+                    .filter(|n| n.text != old.as_ref().map_or("", |o| &o.text))
+                    .cloned();
                 match said {
                     Ok(s) | Err(s) => self.say(s),
+                }
+                if let (Some(old), Some(new)) = (old, new) {
+                    self.prompt_swap_note(&old, Some(&new));
                 }
             }
             line::Act::Cancel => r.input = None,
@@ -314,11 +327,14 @@ impl App {
         let Some(n) = r.note_here() else {
             return self.say("no note here · v and j/k put the cursor on one");
         };
-        let id = r.notes[n].id.clone();
-        let done = notes::change(&home, &r.path, |ns| ns.retain(|x| x.id != id));
+        let old = r.notes[n].clone();
+        let done = notes::change(&home, &r.path, |ns| ns.retain(|x| x.id != old.id));
         r.notes_again(&home);
         match done {
-            Ok(()) => self.say("note deleted"),
+            Ok(()) => {
+                self.say("note deleted");
+                self.prompt_swap_note(&old, None);
+            }
             Err(e) => self.say(format!("note not deleted: {e}")),
         }
     }

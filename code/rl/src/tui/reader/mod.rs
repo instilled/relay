@@ -992,6 +992,29 @@ impl App {
         }
         self.quit = true;
     }
+
+    /// In `rl edit`: a note already put in the prompt was changed (`new`) or
+    /// deleted (none); the prompt follows it.
+    pub(super) fn prompt_swap_note(&mut self, old: &Note, new: Option<&Note>) {
+        let Some(into) = self.edit_into.clone() else { return };
+        if old.state != State::Sent {
+            return;
+        }
+        let had = std::fs::read_to_string(&into).unwrap_or_default();
+        let (text, said) = match (crate::annotate::prompt_swap(&had, old, new), new) {
+            (Some(t), Some(_)) => (t, "note changed in the prompt"),
+            (Some(t), None) => (t, "note deleted from the prompt"),
+            (None, Some(n)) => (
+                crate::annotate::prompt_text(&had, std::slice::from_ref(n)),
+                "note put in the prompt · its old wording is still there",
+            ),
+            (None, None) => return self.say("note deleted · its text is still in the prompt"),
+        };
+        match std::fs::write(&into, text) {
+            Ok(()) => self.say(said),
+            Err(e) => self.say(format!("not written to the prompt: {e}")),
+        }
+    }
 }
 
 fn plural(n: usize) -> &'static str {
