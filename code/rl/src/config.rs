@@ -106,7 +106,7 @@ impl ReaderPrefs {
 #[serde(deny_unknown_fields, default)]
 pub struct SetupPrefs {
     /// The changes you unticked in the wizard, by id (`setup::Part::id`:
-    /// `claude/settings/leftArrowOpensAgents`): never made, and never
+    /// `codex/mcp`): never made, and never
     /// named as needed, until you tick them again.
     pub declined: Vec<String>,
     /// ctrl+g annotates the agent's last reply (`rl edit`): Relay's editor
@@ -583,7 +583,7 @@ mod tests {
         c.list.pins.push("r:a".into());
         c.list.names.insert("g:/w/api".into(), "the api".into());
         c.list.colors.insert("r:a".into(), "pink".into());
-        c.setup.declined.push("claude/settings/leftArrowOpensAgents".into());
+        c.setup.declined.push("codex/mcp".into());
         c.list.default = "codex".into();
         c.list.projects = vec!["/w/docs".into(), "/w/api".into()];
         c.save(&home).unwrap();

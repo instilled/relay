@@ -19,7 +19,6 @@
 //!   for every other profile, which Relay holds.
 //! - [`mcp_entry`]: Relay's MCP server as an entry in a harness's own list
 //!   of servers, for `rl setup`.
-//! - [`settings`]: keys `rl setup` sets in a harness's own global config.
 //! - [`drift`]: an expectation of a harness that failed in real use,
 //!   noticed where it failed and kept by the sink `rl` installs.
 //! - [`setup`]: what `rl setup` does for one harness, part by part.
@@ -32,7 +31,6 @@ pub mod harness;
 pub mod mcp_entry;
 pub mod registry;
 pub mod sessions;
-pub mod settings;
 pub mod setup;
 pub mod user_hooks;
 

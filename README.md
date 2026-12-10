@@ -97,8 +97,6 @@ setup does:
   `~/.claude/settings.json` (a `VISUAL` you had is kept and put back; without one, your shell's `$VISUAL`, else
   `$EDITOR`, is kept as `setup.editor_found` for `rl edit` to open other files in, and never written back), and
   Codex's and agy's editor variable in the terminals Relay starts or attaches. Undo it by unticking the step in `rl setup`, or with `rl setup --remove`.
-- for Claude, sets `leftArrowOpensAgents: false` in `~/.claude.json`, so `←` doesn't open Claude's
-  agents view: Relay's list is that view.
 - writes `config.schema.json` and `config.md` beside `config.json` (the list rewrites them when
   missing or stale): put `"$schema": "./config.schema.json"` in your config for an editor to check
   it; `config.md` is the guide an agent reads to change your config for you (`/config` below).
@@ -126,8 +124,7 @@ rl setup --remove   # take the hooks, the server and the annotate editor out aga
    ```
 
    This removes Relay's hooks and its `relay` MCP server, takes Relay's `rl edit` out of Claude's
-   `env.VISUAL` (putting back the `VISUAL` you had there, if any) and deletes `~/.relay/replies/`. It leaves Claude's
-   `leftArrowOpensAgents: false`; delete that key from `~/.claude.json` if you want `←` back.
+   `env.VISUAL` (putting back the `VISUAL` you had there, if any) and deletes `~/.relay/replies/`.
 3. Remove `rl` and `rl-session`:
 
    ```sh
