@@ -793,12 +793,12 @@ pub(crate) mod held {
         }
     }
 
-    /// Its hooks, its MCP server, its settings, as its profile says; its
+    /// Its hooks, its MCP server, its editor, as its profile says; its
     /// MCP server through `how`.
     pub fn setup(p: &Profile, env: &dyn Fn(&str) -> Option<OsString>, how: How) -> Result<Vec<crate::setup::Part>> {
         let mcp = mcp_place(p, env, how)?;
         let hooks = p.sessions.as_ref().and_then(|s| s.hooks.as_ref());
-        crate::setup::parts(&p.name, hooks, mcp, p.settings.as_ref(), p.annotate.as_ref(), env)
+        crate::setup::parts(&p.name, hooks, mcp, p.annotate.as_ref(), env)
     }
 
     /// Through its CLI's `mcp.cli` words: a profile whose harness has no
@@ -1164,7 +1164,7 @@ mod tests {
         let env = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
         let claude = of(r.profile("claude").unwrap(), None).setup(&env).unwrap();
         let editor = claude.last().unwrap();
-        assert_eq!(editor.what(), crate::setup::What::Editor, "last, after its settings");
+        assert_eq!(editor.what(), crate::setup::What::Editor, "last, after its MCP server");
         assert_eq!(editor.file(), Path::new("/h/.claude/settings.json"));
         let cfg = |k: &str| match k {
             "HOME" => Some(OsString::from("/h")),

@@ -137,7 +137,8 @@ fn step_1_lists_every_agent_harness_and_the_two_ways_on() {
     }
     let (wide, _) = screen(&wz, 100, 30);
     assert!(wide.contains("One list for every agent. Let's connect your harnesses."));
-    assert!(wide.contains("hooks · mcp relay · ← back to list"), "{wide}");
+    assert!(wide.contains("hooks · mcp relay"), "{wide}");
+    assert!(!wide.contains("back to list"), "Relay sets no key of Claude's: {wide}");
     assert!(wide.contains(crate::tui::mark::SMALL[1]), "the list's mark: {wide}");
 }
 
@@ -195,7 +196,7 @@ fn step_2_has_a_box_per_change_and_space_or_a_click_ticks_it() {
         assert!(s.contains("relay setup  2/7"), "{s}");
         assert!(s.contains("[x] + hook"), "{s}");
         assert!(s.contains("[x] + mcp relay"), "{s}");
-        assert!(s.contains("[x] ~ leftArrowOpensAgents false"), "{s}");
+        assert!(!s.contains("leftArrowOpensAgents"), "{s}");
         assert!(s.contains("~/.codex/hooks.json"), "{s}");
     }
     let (wide, _) = screen(&wz, 100, 30);
@@ -207,25 +208,27 @@ fn step_2_has_a_box_per_change_and_space_or_a_click_ticks_it() {
 
     // Space on a change: that one alone.
     let rows = wz.rows();
-    let left = rows
+    let mcp = rows
         .iter()
-        .position(|(h, c)| c.is_some_and(|c| wz.harns[*h].changes()[c].label.starts_with("leftArrow")))
+        .position(|(h, c)| {
+            wz.harns[*h].name == "claude" && c.is_some_and(|c| wz.harns[*h].changes()[c].label.starts_with("mcp"))
+        })
         .unwrap();
-    wz.cursor = left;
+    wz.cursor = mcp;
     f.press(&mut wz, key(KeyCode::Char(' ')));
     let (s, drawn) = screen(&wz, 100, 30);
-    assert!(s.contains("[ ] ~ leftArrowOpensAgents false"), "{s}");
+    assert!(s.contains("[ ] + mcp relay"), "{s}");
     assert!(s.contains("[-] ✻ claude"), "the header says some: {s}");
     assert!(
-        s.contains("← goes back to Relay's list"),
+        s.contains("so agents can message each other"),
         "the why under the cursor: {s}"
     );
 
     // A click on that line ticks it again.
-    let y = drawn.rows.iter().find(|(_, r)| *r == left).unwrap().0;
-    assert_eq!(drawn.row_at(y), Some(left));
+    let y = drawn.rows.iter().find(|(_, r)| *r == mcp).unwrap().0;
+    assert_eq!(drawn.row_at(y), Some(mcp));
     wz.click(drawn.row_at(y).unwrap());
-    assert!(screen(&wz, 100, 30).0.contains("[x] ~ leftArrowOpensAgents false"));
+    assert!(!screen(&wz, 100, 30).0.contains("[ ] + mcp relay"));
 
     // The header ticks all of its changes.
     let claude = rows
@@ -236,7 +239,7 @@ fn step_2_has_a_box_per_change_and_space_or_a_click_ticks_it() {
     f.press(&mut wz, key(KeyCode::Char(' ')));
     let (s, _) = screen(&wz, 100, 30);
     assert!(s.contains("[ ] ✻ claude"), "{s}");
-    assert!(!s.contains("[x] ~ leftArrow"), "{s}");
+    assert_eq!(s.matches("[ ] + mcp relay").count(), 1, "claude's, and its alone: {s}");
     f.press(&mut wz, key(KeyCode::Char(' ')));
     assert!(screen(&wz, 100, 30).0.contains("[x] ✻ claude"));
 
@@ -286,7 +289,6 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
             "antigravity/annotate",
             "claude/hooks",
             "claude/mcp",
-            "claude/settings/leftArrowOpensAgents",
             "claude/annotate",
             "codex/annotate"
         ],
@@ -337,35 +339,34 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
 #[test]
 fn a_declined_change_comes_back_unticked_and_ticking_it_makes_it() {
     let f = Fixture::new();
-    let left = "claude/settings/leftArrowOpensAgents".to_string();
-    setup::set_declined(&f.home, std::slice::from_ref(&left), &[]).unwrap();
-    assert!(!f.check().iter().any(|n| n.contains('←')), "{:?}", f.check());
+    let mcp = "codex/mcp".to_string();
+    setup::set_declined(&f.home, std::slice::from_ref(&mcp), &[]).unwrap();
+    assert!(
+        !f.check().iter().any(|n| n.starts_with("codex") && n.contains("mcp")),
+        "{:?}",
+        f.check()
+    );
 
     // The quick way leaves it be.
     let mut wz = f.wizard(Command);
     f.press(&mut wz, key(KeyCode::Tab));
     assert!(f.check().is_empty());
-    assert!(f.json_claude().get("leftArrowOpensAgents").is_none());
-    assert_eq!(setup::declined(&f.home).unwrap(), std::slice::from_ref(&left));
+    assert!(!f.dir.join(".codex/config.toml").exists());
+    assert_eq!(setup::declined(&f.home).unwrap(), std::slice::from_ref(&mcp));
 
     // The walkthrough shows it unticked; ticked, it is made.
     let mut wz = f.wizard(Command);
     f.press(&mut wz, key(KeyCode::Enter));
     let (s, _) = screen(&wz, 100, 30);
-    assert!(s.contains("[ ] ~ leftArrowOpensAgents false"), "{s}");
+    assert!(s.contains("[ ] + mcp relay"), "{s}");
     let row = wz.rows().iter().position(|(_, c)| c.is_some()).unwrap();
     wz.click(row);
     f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Enter));
     assert!(wz.all_done);
-    assert_eq!(f.json_claude()["leftArrowOpensAgents"], serde_json::json!(false));
+    let toml = std::fs::read_to_string(f.dir.join(".codex/config.toml")).unwrap();
+    assert!(toml.contains("[mcp_servers.relay]"), "{toml}");
     assert!(setup::declined(&f.home).unwrap().is_empty());
-}
-
-impl Fixture {
-    fn json_claude(&self) -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(self.dir.join(".claude.json")).unwrap()).unwrap()
-    }
 }
 
 #[test]
@@ -387,7 +388,7 @@ fn tab_sets_up_everything_and_leaves_a_summary() {
     assert_eq!(f.claude_calls().len(), 2);
     let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
     assert!(
-        all.contains("✓ ✻ claude  hook · mcp relay · leftArrowOpensAgents false · ctrl+g annotate"),
+        all.contains("✓ ✻ claude  hook · mcp relay · ctrl+g annotate"),
         "and ctrl+g annotate, not declined: {all}"
     );
     assert!(crate::config::Config::load(&f.home).unwrap().setup.annotate);
