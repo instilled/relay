@@ -2352,7 +2352,8 @@ async fn drift_leads_the_footer_until_reported_or_dismissed_and_slash_report_tak
     let f = fixture();
     let mut app = list(&f).await;
     run(&mut app, "/report");
-    assert!(!app.reporting, "nothing to report");
+    assert!(app.reporting, "always: a bug can be reported");
+    app.reporting = false;
     let dir = crate::drift::dir(&f.home);
     let n = rl_detect::drift::Noticed::new(
         "codex",

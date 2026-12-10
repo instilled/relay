@@ -237,7 +237,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/default <harness\|shell>` | what a line naming no harness starts (`list.default` in `config.json`) |
 | `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |
-| `/report [dismiss]` | report a harness change (below), or dismiss it |
+| `/report [dismiss]` | report a bug or a harness change (below), or dismiss the changes |
 | `/restart` | run `rl` anew in place, the new build where one came (`rl was rebuilt · /restart`), keeping the row, view and search; not while a stop or start is under way |
 | `/help` | the keys |
 | `/quit` | quit |
@@ -283,7 +283,7 @@ rl stop <name>                       # close a running session
 rl rm <name>                         # remove one that is not running
 rl color <session> <name|#rrggbb|none>   # a held name, or a row key (n:claude:<id>, o:claude:<id>)
 rl setup [--yes | --check | --remove] [--harness H]
-rl report [--dry-run | --dismiss]    # report a harness change, only on your yes
+rl report [WORDS] [--no-doctor] [--dry-run | --dismiss]   # report a bug or a harness change, only on your yes
 rl doctor                            # harnesses found, their versions, annotate on or off, every drift noticed
 rl edit FILE...                      # what ctrl+g runs: a harness's prompt opens its last reply; anything else your editor
 rl mcp --harness H                   # the MCP server agents run
@@ -311,6 +311,15 @@ being what Relay expects, Relay turns off only what needs it and the footer says
 thread/name/set gone, rename stays in Relay · /report`. `/report` (or `rl report`) shows the GitHub
 issue it would post and posts it only on your yes (through `gh`, else a prefilled link). No
 conversation content is kept.
+
+## Reporting a bug
+
+`rl report the list froze after /restart` (or `/report` in the list) opens one screen for a bug
+and each harness change not yet reported: `tab` between them. The bug's title is what you said,
+its description a template your editor opens on `enter`, and what `rl doctor` says goes with it
+unless you untick it (your home folder written `~`). The issue is shown word for word as it will
+be posted, and posted only when you choose `Post`. Without a terminal, or with `--dry-run`, it is
+plain prompts instead.
 
 ## Known limits
 
