@@ -414,7 +414,6 @@ impl App {
         } else {
             let mut h = vec![
                 "j/k scroll".into(),
-                "↑↓ paragraph".into(),
                 "]/[ heading".into(),
                 "o outline".into(),
                 "/ find".into(),

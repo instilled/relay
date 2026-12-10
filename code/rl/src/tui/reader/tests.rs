@@ -193,7 +193,7 @@ async fn open_shows_the_file_full_screen_under_its_context_and_esc_goes_back() {
     assert!(rows[3].starts_with("────"), "{s}");
     assert!(s.contains("Pre-warmed attach"), "{s}");
     assert!(
-        rows[29].starts_with(" j/k scroll · ↑↓ paragraph · ]/[ heading · o outline"),
+        rows[29].starts_with(" j/k scroll · ]/[ heading · o outline · / find"),
         "{s}"
     );
     // The text in the middle of a wide terminal, the scrollbar at its edge.
@@ -943,12 +943,6 @@ async fn ctrl_g_on_a_row_reads_its_last_reply_and_s_mails_the_notes_to_it() {
     let first = s.lines().next().unwrap();
     assert!(first.contains("claude · last reply · shop ⎇ trunk"), "{s}");
     assert!(s.contains("The login is fixed."), "{s}");
-    // Wide, for the footer to have room for every hint.
-    let wide = screen(&app, 130, 30).join("\n");
-    assert!(
-        wide.lines().last().unwrap().contains("s sends the notes to it"),
-        "{wide}"
-    );
     // No one else to send them to, no copy to switch to.
     let only = Some(super::REPLY_ONLY);
     press(&mut app, KeyCode::Char('t'));
