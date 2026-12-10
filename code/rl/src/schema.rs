@@ -91,7 +91,7 @@ const HIDDEN: &[Key] = &[
 
 const TOPIC: &[Key] = &[
     must("name", Ty::Str, "The topic's name: one word.", r#""billing""#),
-    must("color", Ty::Str, "Its colour, a palette name.", r#""blue""#),
+    must("color", Ty::Str, "Its colour, a palette name or #rrggbb.", r#""blue""#),
 ];
 
 const LIST: &[Key] = &[

@@ -1333,6 +1333,11 @@ async fn the_topic_badge_stands_beside_the_pr_in_aligned_columns() {
     let s = screen(&app, 120, 30).join("\n");
     assert!(!row_of(&s, "migrate invoices").contains("billing"), "{s}");
     assert!(row_of(&s, "migrate invoices").contains("#42"), "{s}");
+    // A pinned row stands above the headers: it wears its topic.
+    app.change_prefs(|p| p.pins.push("n:claude:aaaa1111".into()));
+    let s = screen(&app, 120, 30).join("\n");
+    assert!(row_of(&s, "migrate invoices").contains("billing"), "{s}");
+    assert!(!row_of(&s, "sso spike").contains("auth"), "{s}");
 }
 
 #[tokio::test]

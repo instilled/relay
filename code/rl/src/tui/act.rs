@@ -772,12 +772,13 @@ impl App {
 
     /// The topic `name`'s colour, kept; the cursor stays on its header.
     fn set_topic_colour(&mut self, name: &str, colour: &str) {
+        // Said first: a config.json that does not take it says so after.
+        self.say(format!("{name}: {colour}"));
         self.change_prefs(|p| {
             if let Some(t) = p.topics.iter_mut().find(|t| t.name == name) {
                 t.color = colour.to_string();
             }
         });
-        self.say(format!("{name}: {colour}"));
         self.select(Some(rows::topic_key(Some(name))));
     }
 

@@ -1014,7 +1014,9 @@ impl App {
     /// The topic whose badge a row wears: its own, outside the topic view.
     fn badge_topic(&self, r: &Row) -> Option<&crate::config::Topic> {
         let p = self.prefs();
-        (p.grouping != Grouping::Topic).then(|| p.topic(&r.key)).flatten()
+        (p.grouping != Grouping::Topic || p.pins.contains(&r.key))
+            .then(|| p.topic(&r.key))
+            .flatten()
     }
 
     /// Lines in the list's place, a window of them following the selection;

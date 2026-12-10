@@ -444,11 +444,14 @@ impl App {
         };
         let key = r.key.clone();
         let title = Names::new(&self.config.list.names).title(r).to_string();
-        let mut kept = None;
-        self.change_prefs(|p| kept = p.set_topic(&key, (!arg.is_empty()).then_some(arg)));
-        self.say(match kept {
+        let to = (!arg.is_empty()).then_some(arg);
+        // Said first: a config.json that does not take it says so after.
+        self.say(match self.prefs().clone().set_topic(&key, to) {
             Some(t) => format!("{title} is in {t}"),
             None => format!("{title} is in no topic"),
+        });
+        self.change_prefs(|p| {
+            p.set_topic(&key, to);
         });
         self.select(Some(key));
     }
