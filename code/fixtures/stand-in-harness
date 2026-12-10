@@ -8,9 +8,14 @@
 # what is in it, said on stderr, and exit 1. Its `logs <id>` prints what a
 # terminal of the session's showed, as `claude logs` does: a styled line,
 # then one drawn over in place; where the folder has a `peek-slow`, only
-# after that many seconds.
+# after that many seconds; where it has a `peek-lines`, that many numbered
+# lines instead.
 if [ "$1" = logs ]; then
   [ -f peek-slow ] && sleep "$(cat peek-slow)"
+  if [ -f peek-lines ]; then
+    awk -v n="$(cat peek-lines)" 'BEGIN { for (i = 1; i <= n; i++) printf "line %d\r\n", i }'
+    exit 0
+  fi
   printf '\033[1m%s\033[m is at work\r\nstep 1\r\033[2Kstep 2 of 3\r\n' "$2"
   exit 0
 fi

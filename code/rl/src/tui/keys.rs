@@ -291,6 +291,7 @@ impl App {
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => self.rename_here("ctrl+r"),
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_pin("ctrl+t"),
             (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.open_last_reply(),
+            (KeyCode::Char('n'), KeyModifiers::CONTROL) => self.next_needing(),
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                 if armed == Some(Arm::Quit) {
                     self.quit = true;
@@ -312,6 +313,8 @@ impl App {
             (KeyCode::Up, _) => self.step(-1),
             (KeyCode::Home, _) => self.step(isize::MIN),
             (KeyCode::End, _) => self.step(isize::MAX),
+            (KeyCode::PageDown, _) if self.scroll_peek(false) => {}
+            (KeyCode::PageUp, _) if self.scroll_peek(true) => {}
             (KeyCode::PageDown, _) => self.step(page),
             (KeyCode::PageUp, _) => self.step(-page),
             _ => {}
@@ -351,8 +354,14 @@ impl App {
         }
     }
 
-    /// `tab` on the command line: the word under the cursor completed.
+    /// `tab` on the command line: the word under the cursor completed. Not
+    /// in a reply, which is words for a session: only a command typed there.
     fn complete_line(&mut self) {
+        if let Some(r) = self.reply_to()
+            && self.reply_line(r) != super::peek::ReplyLine::Command
+        {
+            return;
+        }
         // A command lit by `↑↓`, or one the name only matches inside: `tab`
         // takes the one lit.
         let text = self.cmd.line.text();
