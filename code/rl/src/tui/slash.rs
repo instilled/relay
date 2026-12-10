@@ -110,7 +110,12 @@ pub const CMDS: [Cmd; 19] = [
     cmd("agents", Arg::Nothing, Verb::Agents, "to show agents"),
     cmd("shells", Arg::Nothing, Verb::Shells, "to show shells"),
     cmd("hidden", Arg::Nothing, Verb::Hidden, "to show hidden"),
-    cmd("group", Arg::Nothing, Verb::Group, "to switch views"),
+    cmd(
+        "group",
+        Arg::Words(&["project", "state", "topic"]),
+        Verb::Group,
+        "to switch views",
+    ),
     cmd("default", Arg::Harness, Verb::Default, "to set what a line starts"),
     cmd("setup", Arg::Nothing, Verb::Setup, "to set up relay"),
     cmd("report", Arg::Words(&["dismiss"]), Verb::Report, "to report drift"),
@@ -130,7 +135,8 @@ pub fn arg_hint(arg: Arg) -> &'static str {
         Arg::Nothing => "",
         Arg::Colour => "<colour>",
         Arg::Name => "<name>",
-        Arg::Words(_) => "<dismiss>",
+        Arg::Words(&["dismiss"]) => "<dismiss>",
+        Arg::Words(_) => "<view>",
         Arg::Harness => "<agent>",
         Arg::Folder => "<folder>",
         Arg::File => "<file>",
@@ -375,7 +381,12 @@ impl App {
             Verb::Agents => self.toggle_agents(),
             Verb::Shells => self.toggle_shells(),
             Verb::Hidden => self.toggle_hidden(),
-            Verb::Group => self.toggle_grouping(),
+            Verb::Group => match arg.as_str() {
+                "project" => self.group_by(crate::config::Grouping::Project),
+                "state" => self.group_by(crate::config::Grouping::State),
+                "topic" => self.group_by(crate::config::Grouping::Topic),
+                _ => self.toggle_grouping(),
+            },
             Verb::Default => self.set_default(default.unwrap_or_default()),
             Verb::Setup => self.setup_now(),
             Verb::Report if arg == "dismiss" => self.dismiss_drift(),
@@ -458,7 +469,7 @@ impl App {
             return self.say(said);
         }
         let why = match self.prefs().grouping {
-            crate::config::Grouping::State | crate::config::Grouping::Topic => "ctrl+s groups by project to show it",
+            crate::config::Grouping::State | crate::config::Grouping::Topic => "/group project shows it",
             crate::config::Grouping::Project => "the search leaves it out",
         };
         self.say(format!("{said} · {why}"));

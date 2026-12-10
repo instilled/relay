@@ -297,6 +297,7 @@ mod tests {
             to_read: 0,
             empty: false,
             heading: None,
+            color: None,
             checkout: None,
         }
     }

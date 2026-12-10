@@ -205,10 +205,11 @@ pub fn list_line(
 pub const EMPTY_HEAD: &str = "no sessions · type to start one";
 
 /// A group's header, to the width: a project's place in the title column —
-/// the folder bold, what it is in dim, the name it goes by after — or a
-/// state heading's words; then the project's git checkout from the state
-/// column on, and at the right edge, in amber, how many of its rows need you
-/// but are off the list — or, dim, that it has nothing in it.
+/// the folder bold, what it is in dim, the name it goes by after — a state
+/// heading's words, or a topic's name in its colour (`no topic` dim); then
+/// the project's git checkout from the state column on, and at the right
+/// edge, in amber, how many of its rows need you but are off the list — or,
+/// dim, that it has nothing in it.
 pub fn header_line(h: &Head, hidden: bool, w: usize, tw: usize) -> Line<'static> {
     let mut l = if h.is_project() {
         let (parent, last, own) = rows::place_parts(&h.place, h.own.as_deref(), place_w(tw));
@@ -218,10 +219,13 @@ pub fn header_line(h: &Head, hidden: bool, w: usize, tw: usize) -> Line<'static>
             Span::styled(own, theme::dim()),
         ]
     } else {
-        vec![Span::styled(
-            fit(&h.name, place_w(tw)).trim_end().to_string(),
-            theme::name(),
-        )]
+        // A topic's in its colour; no topic's, dim.
+        let style = match h.color.as_deref().and_then(crate::colour::parse) {
+            Some(c) => theme::name().fg(c),
+            None if h.is_no_topic() => theme::dim(),
+            None => theme::name(),
+        };
+        vec![Span::styled(fit(&h.name, place_w(tw)).trim_end().to_string(), style)]
     };
     let col = state_col(tw);
     let width = |l: &[Span]| l.iter().map(Span::width).sum::<usize>();
@@ -690,7 +694,8 @@ impl App {
         }
         let by = match self.prefs().grouping {
             Grouping::Project => "to group by state",
-            Grouping::State | Grouping::Topic => "to group by project",
+            Grouping::State => "to group by topic",
+            Grouping::Topic => "to group by project",
         };
         let mut hints = vec![
             help::hint(help::Id::Enter, None),
@@ -866,16 +871,16 @@ impl App {
     }
 
     /// A session's row. One standing outside its project — pinned, or
-    /// grouped by state — says which project it is from; a hidden one, shown
-    /// with hidden ones on, says `◌ hidden`. A shell at rest says where it is
-    /// in its project, where it says nothing else.
+    /// grouped by state or by topic — says which project it is from; a
+    /// hidden one, shown with hidden ones on, says `◌ hidden`. A shell at
+    /// rest says where it is in its project, where it says nothing else.
     fn session_line(&self, r: &Row, names: &Names, w: usize, tw: usize, now: Timestamp) -> Line<'static> {
         let p = self.prefs();
         let project = rows::project_of(r, names);
         // A hidden row, shown with hidden ones on, says so (`◌`, as the
         // header's toggle).
         let hidden = rows::hidden_since(r, &project, &p.hidden).is_some();
-        let away = p.pins.contains(&r.key) || p.grouping == Grouping::State;
+        let away = p.pins.contains(&r.key) || p.grouping != Grouping::Project;
         let title = if away {
             format!("{} › {}", names.workspace(&project), names.title(r))
         } else {
@@ -1146,6 +1151,7 @@ mod tests {
             to_read: 0,
             empty: false,
             heading: None,
+            color: None,
             checkout: checkout.map(Box::new),
         };
         let a = header_line(

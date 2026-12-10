@@ -651,14 +651,19 @@ impl App {
         self.change_prefs(|p| p.show_hidden = !p.show_hidden);
     }
 
-    /// `^s`: by project, or by state.
+    /// `^s`: by project, then by state, then by topic, and round again.
     pub fn toggle_grouping(&mut self) {
-        self.change_prefs(|p| {
-            p.grouping = match p.grouping {
-                Grouping::Project => Grouping::State,
-                Grouping::State | Grouping::Topic => Grouping::Project,
-            }
-        });
+        let next = match self.prefs().grouping {
+            Grouping::Project => Grouping::State,
+            Grouping::State => Grouping::Topic,
+            Grouping::Topic => Grouping::Project,
+        };
+        self.group_by(next);
+    }
+
+    /// The list grouped by `g`.
+    pub fn group_by(&mut self, g: Grouping) {
+        self.change_prefs(|p| p.grouping = g);
     }
 
     pub fn say(&mut self, s: impl Into<String>) {

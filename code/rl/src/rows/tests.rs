@@ -609,6 +609,83 @@ fn by_state_the_rows_stand_under_needs_input_working_and_done() {
     assert_eq!(keys(&build_with(&rows, &p, ""))[..3], ["r:pin", "[api]", "r:g"]);
 }
 
+/// Four rows over two projects and two topics: `a` and `b` in billing, `c`
+/// in auth, `d` in none; the list by topic.
+fn by_topic() -> ([Row; 4], ListPrefs) {
+    let rows = [
+        row("a", RunState::Working, API, "2026-09-10T10:00:00Z"),
+        row("b", RunState::NeedsInput, WEB, "2026-09-10T10:05:00Z"),
+        row("c", RunState::Working, WEB, "2026-09-10T09:00:00Z"),
+        row("d", RunState::Working, API, "2026-09-10T08:00:00Z"),
+    ];
+    let mut p = prefs(&[]);
+    p.set_topic("r:a", Some("billing"));
+    p.set_topic("r:b", Some("billing"));
+    p.set_topic("r:c", Some("auth"));
+    p.grouping = Grouping::Topic;
+    (rows, p)
+}
+
+/// The lines' keys: a header's own (`t:billing`), a row's.
+fn line_keys(lines: &[Line]) -> Vec<String> {
+    lines.iter().map(Line::key).collect()
+}
+
+#[test]
+fn by_topic_groups_in_topic_order_no_topic_last() {
+    let (rows, p) = by_topic();
+    let lines = build_with(&rows, &p, "");
+    // Needs you first within a topic, then as the state view orders them.
+    assert_eq!(
+        line_keys(&lines),
+        ["t:billing", "r:b", "r:a", "t:auth", "r:c", "t:", "r:d"]
+    );
+    assert_eq!(keys(&lines)[5], "[no topic]");
+    assert_eq!(head_of(&lines, "billing").color.as_deref(), Some("red"));
+    assert_eq!(head_of(&lines, "auth").color.as_deref(), Some("blue"));
+    assert_eq!(head_of(&lines, "no topic").color, None);
+    assert!(!head_of(&lines, "billing").is_project(), "no folder to act on");
+    // The topics in the order they stand, whatever order the rows came in.
+    let mut q = p.clone();
+    q.topics.reverse();
+    assert_eq!(
+        line_keys(&build_with(&rows, &q, "")),
+        ["t:auth", "r:c", "t:billing", "r:b", "r:a", "t:", "r:d"]
+    );
+}
+
+#[test]
+fn a_search_that_empties_a_topic_drops_its_header() {
+    let (rows, p) = by_topic();
+    assert_eq!(line_keys(&build_with(&rows, &p, "c")), ["t:auth", "r:c"]);
+}
+
+#[test]
+fn a_pinned_row_stays_above_everything_in_the_topic_view() {
+    let (rows, mut p) = by_topic();
+    p.pins = vec!["r:d".into(), "r:a".into()];
+    assert_eq!(
+        line_keys(&build_with(&rows, &p, "")),
+        ["r:d", "r:a", "t:billing", "r:b", "t:auth", "r:c"]
+    );
+}
+
+#[test]
+fn a_hidden_row_that_needs_you_counts_on_its_topic_header() {
+    let (rows, mut p) = by_topic();
+    p.hidden = vec![hid("r:a", "2026-09-10T12:00:00Z"), hid("r:b", "2026-09-10T12:00:00Z")];
+    let lines = build_with(&rows, &p, "");
+    // Nothing of billing is shown, but what needs you keeps its header.
+    assert_eq!(line_keys(&lines), ["t:billing", "t:auth", "r:c", "t:", "r:d"]);
+    assert_eq!(head_of(&lines, "billing").attention, 1);
+    assert_eq!(head_of(&lines, "auth").attention, 0);
+    // Hidden on: they stand inline, and nothing is buried.
+    p.show_hidden = true;
+    let lines = build_with(&rows, &p, "");
+    assert_eq!(line_keys(&lines)[..3], ["t:billing", "r:b", "r:a"]);
+    assert_eq!(head_of(&lines, "billing").attention, 0);
+}
+
 #[test]
 fn a_project_hints_when_something_hidden_needs_you() {
     let rows = [

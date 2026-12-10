@@ -140,7 +140,8 @@ rl setup --remove   # take the hooks, the server and the annotate editor out aga
 ## The list
 
 `rl` opens the list. Rows are agents and shells under their project (a folder you named, else its
-git checkout, worktrees under their main one), or grouped by state: Needs input, Working, Done.
+git checkout, worktrees under their main one), grouped by state (Needs input, Working, Done), or
+grouped by topic (each topic's header in its colour, `no topic` last).
 Claude's background sessions and Codex's threads are on it as their own tools show them, and
 agents in other terminals are on it through their hooks (a Claude open in another terminal by the
 name Claude gives it). `/project <folder>` adds a project with nothing running in it yet; the
@@ -203,7 +204,7 @@ own keys are ctrl keys, the arrows, `enter` and `space`.
 | `ctrl+g` | answer the row's last reply: it opens in the reader, and `s` sends your notes on it to the session as a message (nothing is typed into its prompt). Needs annotate on (`rl setup`); otherwise, or before a turn has ended, it says why |
 | `ctrl+x ctrl+x` | on a session: `s` stop (while it runs) or `r` remove for good; on anything else, hide (or bring back) |
 | `ctrl+a` `ctrl+l` `ctrl+o` | show agents, shells, hidden (`ctrl+a` goes to the start of a line with text instead, as in a shell). Hidden rows stay off the list until `ctrl+o`, even when one needs you: the header counts those (`◌ hidden 2`), and shown, a hidden row or project says `◌ hidden` |
-| `ctrl+s` | group by project or by state |
+| `ctrl+s` | group by project, by state or by topic, in turn |
 | `ctrl+h` `f1` | the keys |
 | `ctrl+c ctrl+c` | quit |
 
@@ -236,7 +237,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/stop` | stop a live session at once, no question |
 | `/rm` | remove the session for good, asked first |
 | `/agents` `/shells` `/hidden` | show agents, shells, hidden |
-| `/group` | by project or by state |
+| `/group [project\|state\|topic]` | the next view, as `ctrl+s`; with a view, that one |
 | `/default <harness\|shell>` | what a line naming no harness starts (`list.default` in `config.json`) |
 | `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |

@@ -205,8 +205,62 @@ async fn ctrl_s_groups_by_state_and_back_and_is_kept() {
     assert!(row_of(&s, "fix the login").contains("shop › fix the login"), "{s}");
     assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::State);
     ctrl(&mut app, 's');
+    ctrl(&mut app, 's');
     assert!(shown(&app).contains("⎇ trunk"));
     assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::Project);
+}
+
+#[tokio::test]
+async fn ctrl_s_cycles_project_state_topic() {
+    use ratatui::style::Modifier;
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic(NATIVE, Some("billing"));
+    });
+    let grouping = |f: &Fixture| Config::load(&f.home).unwrap().list.grouping;
+    ctrl(&mut app, 's');
+    assert_eq!(grouping(&f), Grouping::State);
+    let wide = |app: &App| screen(app, 300, 30).join("\n");
+    assert!(wide(&app).contains("ctrl+s to group by topic"), "{}", wide(&app));
+    ctrl(&mut app, 's');
+    assert_eq!(grouping(&f), Grouping::Topic);
+    let s = shown(&app);
+    assert!(s.lines().take(6).any(|l| l.contains("by topic")), "{s}");
+    assert!(wide(&app).contains("ctrl+s to group by project"), "{}", wide(&app));
+    let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t:?} not in\n{s}"));
+    assert!(
+        at("billing") < at("fix the login") && at("fix the login") < at("no topic"),
+        "{s}"
+    );
+    assert!(at("no topic") < at("shop-sh"), "{s}");
+    assert!(!s.contains("⎇ trunk"), "no project headers by topic: {s}");
+    // A row says its project, as by state.
+    assert!(row_of(&s, "fix the login").contains("shop › fix the login"), "{s}");
+    // The topic's header in its colour; no topic's, dim.
+    let (buf, x, y) = cells_of(&app, "billing");
+    assert_eq!(buf[(x, y)].fg, crate::tui::theme::picked("red").unwrap());
+    let (buf, x, y) = cells_of(&app, "no topic");
+    assert!(buf[(x, y)].modifier.contains(Modifier::DIM));
+    // The view survives a restart.
+    let blob = serde_json::to_string(&app.resume()).unwrap();
+    let mut again = list(&f).await;
+    again.resume_from(&blob);
+    assert_eq!(again.prefs().grouping, Grouping::Topic);
+    // And round to the projects.
+    ctrl(&mut app, 's');
+    assert_eq!(grouping(&f), Grouping::Project);
+    assert!(shown(&app).contains("⎇ trunk"));
+    // `/group topic` goes straight there; `/group` alone cycles on.
+    run(&mut app, "/group topic");
+    assert_eq!(grouping(&f), Grouping::Topic);
+    run(&mut app, "/group state");
+    assert_eq!(grouping(&f), Grouping::State);
+    run(&mut app, "/group project");
+    assert_eq!(grouping(&f), Grouping::Project);
+    run(&mut app, "/group sideways");
+    assert!(shown(&app).contains("/group takes nothing, or project or state or topic"));
+    assert_eq!(grouping(&f), Grouping::Project);
 }
 
 #[tokio::test]
@@ -470,6 +524,9 @@ async fn the_list_built_once_is_never_stale() {
     ctrl(&mut app, 's');
     fresh(&app);
     assert!(shown(&app).contains("Needs input"));
+    ctrl(&mut app, 's');
+    fresh(&app);
+    assert!(shown(&app).contains("no topic"));
     ctrl(&mut app, 's');
     on(&mut app, NATIVE);
     run(&mut app, "/rename the login");
@@ -1918,6 +1975,8 @@ async fn slash_pin_hide_agents_and_group_do_what_their_keys_do() {
     assert!(!Config::load(&f.home).unwrap().list.show_shells);
     run(&mut app, "/group");
     assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::State);
+    run(&mut app, "/group");
+    assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::Topic);
     run(&mut app, "/group");
     assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::Project);
     run(&mut app, "/pin now");
