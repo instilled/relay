@@ -212,15 +212,14 @@ impl App {
                     .and_then(|id| r.notes.iter().find(|n| &n.id == id))
                     .cloned();
                 let said = r.save_input(&home, s_does);
-                let new = old
-                    .as_ref()
-                    .and_then(|o| r.notes.iter().find(|n| n.id == o.id))
-                    .filter(|n| n.text != old.as_ref().map_or("", |o| &o.text))
-                    .cloned();
+                let changed = old.and_then(|o| {
+                    let new = r.notes.iter().find(|n| n.id == o.id && n.text != o.text)?;
+                    Some((o, new.clone()))
+                });
                 match said {
                     Ok(s) | Err(s) => self.say(s),
                 }
-                if let (Some(old), Some(new)) = (old, new) {
+                if let Some((old, new)) = changed {
                     self.prompt_swap_note(&old, Some(&new));
                 }
             }

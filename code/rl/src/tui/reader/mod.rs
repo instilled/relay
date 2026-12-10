@@ -1000,7 +1000,10 @@ impl App {
         if old.state != State::Sent {
             return;
         }
-        let had = std::fs::read_to_string(&into).unwrap_or_default();
+        let had = match std::fs::read_to_string(&into) {
+            Ok(t) => t,
+            Err(e) => return self.say(format!("not written to the prompt: {e}")),
+        };
         let (text, said) = match (crate::annotate::prompt_swap(&had, old, new), new) {
             (Some(t), Some(_)) => (t, "note changed in the prompt"),
             (Some(t), None) => (t, "note deleted from the prompt"),

@@ -793,6 +793,8 @@ async fn edit_changing_a_note_in_the_prompt_replaces_it() {
     );
     assert_eq!(app.flashing(), Some("note changed in the prompt"));
     assert!(!app.quit);
+    let after = reply_notes(&f, &app);
+    assert!(after.iter().all(|n| n.state == notes::State::Sent), "{after:?}");
 }
 
 #[tokio::test]
