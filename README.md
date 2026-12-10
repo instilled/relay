@@ -141,7 +141,8 @@ rl setup --remove   # take the hooks, the server and the annotate editor out aga
 
 `rl` opens the list. Rows are agents and shells under their project (a folder you named, else its
 git checkout, worktrees under their main one), grouped by state (Needs input, Working, Done), or
-grouped by topic (each topic's header in its colour, `no topic` last).
+grouped by topic (each topic's header in its colour, `no topic` last). By project or by state, a
+session's topic stands on its row in the topic's colour, before its pull request's `#N`.
 Claude's background sessions and Codex's threads are on it as their own tools show them, and
 agents in other terminals are on it through their hooks (a Claude open in another terminal by the
 name Claude gives it). `/project <folder>` adds a project with nothing running in it yet; the
@@ -205,7 +206,7 @@ own keys are ctrl keys, the arrows, `enter` and `space`.
 | `↑↓` `ctrl+j` `ctrl+k` | move |
 | `pgup` `pgdn` `home` `end` | page |
 | `shift+↑↓` | reorder |
-| `ctrl+f` | find |
+| `ctrl+f` | find; `topic:billing` narrows to a topic (`tab` completes it), as `in:`, `is:`, `kind:` and `on:` do to a project, state, kind and branch |
 | `ctrl+r` | rename: the name stands selected, type over it or edit it; `enter` keeps, `esc` cancels |
 | `ctrl+t` | pin |
 | `ctrl+g` | answer the row's last reply: it opens in the reader, and `s` sends your notes on it to the session as a message (nothing is typed into its prompt). Needs annotate on (`rl setup`); otherwise, or before a turn has ended, it says why |

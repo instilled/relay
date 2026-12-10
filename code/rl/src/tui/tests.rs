@@ -1256,6 +1256,138 @@ async fn a_pull_request_reads_as_its_number() {
     assert!(app.prs.is_empty(), "the badges off: gh is not asked");
 }
 
+/// Three of Claude's sessions: `migrate invoices` in billing with PR #42,
+/// `sso spike` in auth with none, `flaky e2e` in no topic with PR #57.
+async fn filed(f: &Fixture) -> App {
+    let mut app = list(f).await;
+    let one = |id: &str, name: &str, pr: Option<u64>| {
+        let mut r = waiting(&f.repo);
+        r.id = id.into();
+        r.session_id = format!("s-{id}");
+        r.name = name.into();
+        r.summary = Some("moves rows to the new invoices table".into());
+        r.pr = pr.map(|n| crate::sources::Pr {
+            number: n,
+            href: format!("https://x/pull/{n}"),
+        });
+        r
+    };
+    app.set_native(vec![
+        one("aaaa1111", "migrate invoices", Some(42)),
+        one("bbbb2222", "sso spike", None),
+        one("cccc3333", "flaky e2e", Some(57)),
+    ]);
+    app.change_prefs(|p| {
+        p.set_topic("n:claude:aaaa1111", Some("billing"));
+        p.set_topic("n:claude:bbbb2222", Some("auth"));
+    });
+    app
+}
+
+/// Where `text` starts on `row`, in characters.
+fn col_in(row: &str, text: &str) -> usize {
+    let at = row.find(text).unwrap_or_else(|| panic!("{text:?} not in {row:?}"));
+    row[..at].chars().count()
+}
+
+#[tokio::test]
+async fn the_topic_badge_stands_beside_the_pr_in_aligned_columns() {
+    let f = fixture();
+    let mut app = filed(&f).await;
+    let check = |app: &App| {
+        let s = screen(app, 120, 30).join("\n");
+        let (billing, auth, flaky) = (
+            row_of(&s, "migrate invoices"),
+            row_of(&s, "sso spike"),
+            row_of(&s, "flaky e2e"),
+        );
+        let topic = col_in(billing, "billing");
+        assert_eq!(col_in(auth, "auth"), topic, "{s}");
+        let pr = col_in(billing, "#42");
+        assert_eq!(col_in(flaky, "#57"), pr, "{s}");
+        assert!(topic < pr, "the topic before the #N: {s}");
+        assert!(!auth.contains('#'), "{s}");
+        let blank = |row: &str, from: usize, to: usize| row.chars().skip(from).take(to - from).all(|c| c == ' ');
+        assert!(blank(flaky, topic, pr), "no topic, blank: {s}");
+        assert!(blank(auth, pr, pr + 3), "no PR, blank: {s}");
+        // In the topic's colour.
+        let color = crate::tui::theme::picked(&app.config.list.topics[0].color).unwrap();
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        t.draw(|fr| app.draw(fr)).unwrap();
+        let buf = t.backend().buffer().clone();
+        let y = s.lines().position(|l| l.contains("migrate invoices")).unwrap() as u16;
+        let x = (0..113u16)
+            .find(|&x| (x..x + 7).map(|x| buf[(x, y)].symbol()).collect::<String>() == "billing")
+            .expect("billing drawn");
+        assert_eq!(buf[(x, y)].fg, color);
+        assert_eq!(buf[(x + 6, y)].fg, color);
+    };
+    check(&app);
+    // By state, the same.
+    ctrl(&mut app, 's');
+    assert_eq!(app.prefs().grouping, Grouping::State);
+    check(&app);
+    // By topic, the headers say it: no badge.
+    ctrl(&mut app, 's');
+    assert_eq!(app.prefs().grouping, Grouping::Topic);
+    let s = screen(&app, 120, 30).join("\n");
+    assert!(!row_of(&s, "migrate invoices").contains("billing"), "{s}");
+    assert!(row_of(&s, "migrate invoices").contains("#42"), "{s}");
+}
+
+#[tokio::test]
+async fn a_long_topic_is_cut_to_the_cap() {
+    let f = fixture();
+    let mut app = filed(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic("n:claude:aaaa1111", Some("a-very-long-topic-name"));
+    });
+    let s = screen(&app, 120, 30).join("\n");
+    let row = row_of(&s, "migrate invoices");
+    assert!(row.contains("a-very-long…  #42"), "{s}");
+    assert_eq!(
+        col_in(row_of(&s, "sso spike"), "auth"),
+        col_in(row, "a-very-long…"),
+        "{s}"
+    );
+}
+
+#[tokio::test]
+async fn at_80_columns_the_summary_goes_first_then_the_topic() {
+    let f = fixture();
+    let app = filed(&f).await;
+    let s = screen(&app, 80, 30).join("\n");
+    let row = row_of(&s, "migrate invoices");
+    assert!(
+        !row.contains("moves rows to the new invoices table") && row.contains("moves"),
+        "the summary cut: {s}"
+    );
+    assert!(row.contains("billing  #42"), "{s}");
+    let s = screen(&app, 50, 30).join("\n");
+    let row = row_of(&s, "migrate");
+    assert!(
+        !row.contains("billing") && row.contains("#42"),
+        "the topic gone, the #N kept: {s}"
+    );
+}
+
+#[tokio::test]
+async fn topic_in_a_search_narrows_to_it_in_every_view() {
+    let f = fixture();
+    let mut app = filed(&f).await;
+    ctrl(&mut app, 'f');
+    typed(&mut app, "topic:B");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.search.as_ref().unwrap().line.text(), "topic:billing ");
+    for g in [Grouping::Project, Grouping::State, Grouping::Topic] {
+        app.change_prefs(|p| p.grouping = g);
+        let s = screen(&app, 120, 30).join("\n");
+        assert!(s.contains("migrate invoices"), "{s}");
+        assert!(!s.contains("sso spike") && !s.contains("flaky e2e"), "{s}");
+        assert!(!s.contains("shop-sh"), "{s}");
+    }
+}
+
 #[tokio::test]
 async fn an_idle_claude_is_not_carried_on_before_claude_has_listed_its_own() {
     use crate::store::state::Said;

@@ -3,7 +3,8 @@
 use super::*;
 
 /// What a search matches a row on: its words, its project, how it stands,
-/// and what it is — an agent, and whose (`kind:claude`).
+/// and what it is — an agent, and whose (`kind:claude`) — and the topic
+/// it is filed under.
 pub fn subject<'a>(
     r: &'a Row,
     title: &'a str,
@@ -11,6 +12,7 @@ pub fn subject<'a>(
     on: Option<&'a str>,
     pinned: bool,
     hidden: bool,
+    topic: Option<&'a str>,
 ) -> Subject<'a> {
     let mut is = vec![is_word(r.state)];
     if pinned {
@@ -33,6 +35,7 @@ pub fn subject<'a>(
         is,
         kind,
         on,
+        topic,
     }
 }
 
@@ -127,6 +130,7 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
                 on,
                 is_pinned,
                 since.is_some(),
+                prefs.topic(&r.key).map(|t| t.name.as_str()),
             ))
         };
         let kept = keeps(r, prefs.show_agents, prefs.show_shells);

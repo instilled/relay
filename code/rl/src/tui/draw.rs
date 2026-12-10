@@ -160,9 +160,46 @@ fn cap_spans(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
     out
 }
 
+/// The widest a topic's badge is; a longer topic is cut.
+pub const TOPIC_MOST: usize = 12;
+
+/// What a row says between its summary and its age: its topic and its pull
+/// request's `#N`, each in a column as wide as the widest of the rows drawn
+/// (`topic_w`, `pr_w`; 0, no column). A row with none leaves its column blank.
+#[derive(Default)]
+pub struct Badges {
+    pub topic: Option<Span<'static>>,
+    pub pr: Option<Span<'static>>,
+    pub topic_w: usize,
+    pub pr_w: usize,
+}
+
+impl Badges {
+    /// The columns they take, each with its gap.
+    fn width(&self) -> usize {
+        let col = |w: usize| if w > 0 { w + 2 } else { 0 };
+        col(self.topic_w) + col(self.pr_w)
+    }
+
+    /// The spans, each padded out to its column.
+    fn spans(self) -> Vec<Span<'static>> {
+        let mut out = Vec::new();
+        for (badge, w) in [(self.topic, self.topic_w), (self.pr, self.pr_w)] {
+            if w == 0 {
+                continue;
+            }
+            let used = badge.as_ref().map_or(0, Span::width);
+            out.extend(badge);
+            out.push(Span::raw(" ".repeat(w.saturating_sub(used) + 2)));
+        }
+        out
+    }
+}
+
 /// One row of the list, to the width: icon, title, state, whatever goes
 /// before the summary (that it is hidden), the summary filling the middle,
-/// then its pull request and the age at the right.
+/// then its badges and the age at the right. Where the row is too narrow
+/// the summary is cut first; past that the topic's badge goes.
 #[allow(clippy::too_many_arguments)]
 pub fn list_line(
     w: usize,
@@ -172,12 +209,16 @@ pub fn list_line(
     word: Vec<Span<'static>>,
     summary: &str,
     lead: Vec<Span<'static>>,
-    aside: Option<Span<'static>>,
+    mut badges: Badges,
     age: String,
 ) -> Line<'static> {
     let age = format!("{age:>4}");
-    let aside_w = aside.as_ref().map_or(0, |a| a.width() + 2);
-    let right_w = aside_w + age.chars().count();
+    let left = state_col(tw) + WORD_W + 1;
+    if left + badges.width() + age.chars().count() + 1 >= w {
+        badges.topic = None;
+        badges.topic_w = 0;
+    }
+    let right_w = badges.width() + age.chars().count();
     // What goes before the summary has the summary's room at most, so a
     // narrow list still ends in its age.
     let lead = cap_spans(lead, w.saturating_sub(state_col(tw) + WORD_W + 1 + right_w + 1));
@@ -193,10 +234,7 @@ pub fn list_line(
     spans.extend(lead);
     spans.push(Span::raw(fit(summary, w.saturating_sub(fixed))).dim());
     spans.push(Span::raw(" "));
-    if let Some(a) = aside {
-        spans.push(a);
-        spans.push(Span::raw("  "));
-    }
+    spans.extend(badges.spans());
     spans.push(Span::raw(age).dim());
     Line::from(spans)
 }
@@ -848,7 +886,7 @@ impl App {
         let key = line.key();
         let mut drawn = match line {
             ListLine::Group(h) => header_line(h, self.prefs().hidden.iter().any(|x| x.key == h.key), w, tw),
-            ListLine::Session(r) => self.session_line(r, &cx.names, w, tw, cx.now),
+            ListLine::Session(r) => self.session_line(r, w, cx),
         };
         // A name being typed stands where the name goes, the caret in it.
         if let Mode::Rename(rn) = &self.mode
@@ -883,7 +921,9 @@ impl App {
     /// grouped by state or by topic — says which project it is from; a
     /// hidden one, shown with hidden ones on, says `◌ hidden`. A shell at
     /// rest says where it is in its project, where it says nothing else.
-    fn session_line(&self, r: &Row, names: &Names, w: usize, tw: usize, now: Timestamp) -> Line<'static> {
+    /// Outside the topic view it wears its topic's badge.
+    fn session_line(&self, r: &Row, w: usize, cx: &RowCx) -> Line<'static> {
+        let (names, tw, now) = (&cx.names, cx.tw, cx.now);
         let p = self.prefs();
         let project = rows::project_of(r, names);
         // A hidden row, shown with hidden ones on, says so (`◌`, as the
@@ -945,6 +985,11 @@ impl App {
             ));
             lead.push(Span::raw("  "));
         }
+        // Its topic, in the topic's colour.
+        let topic = self.badge_topic(r).map(|t| {
+            let style = crate::colour::parse(&t.color).map_or(Style::default(), |c| Style::default().fg(c));
+            Span::styled(fit(&t.name, cx.topic_w).trim_end().to_string(), style)
+        });
         list_line(
             w,
             tw,
@@ -953,12 +998,23 @@ impl App {
             vec![Span::styled(word, theme::state(r.state))],
             summary,
             lead,
-            pr,
+            Badges {
+                topic,
+                pr,
+                topic_w: cx.topic_w,
+                pr_w: cx.pr_w,
+            },
             r.started
                 .or(r.state_at)
                 .map(|t| fmt_age(t, r.ended.unwrap_or(now)))
                 .unwrap_or_default(),
         )
+    }
+
+    /// The topic whose badge a row wears: its own, outside the topic view.
+    fn badge_topic(&self, r: &Row) -> Option<&crate::config::Topic> {
+        let p = self.prefs();
+        (p.grouping != Grouping::Topic).then(|| p.topic(&r.key)).flatten()
     }
 
     /// Lines in the list's place, a window of them following the selection;
@@ -975,11 +1031,23 @@ impl App {
         self.scroll.set(top);
         let more_below = top + h < n;
         let w = area.width as usize;
+        // The badges' columns: as wide as the widest of the rows drawn.
+        let drawn: Vec<&Row> = places[top..(top + h).min(n)]
+            .iter()
+            .flatten()
+            .filter_map(|i| lines[*i].row())
+            .collect();
+        let widest = |f: &dyn Fn(&Row) -> Option<usize>| drawn.iter().filter_map(|r| f(r)).max().unwrap_or(0);
         let cx = RowCx {
-            // Columns: icon, title, state, the summary to the edge, the pull
-            // request and age at the right — the title column is the
+            // Columns: icon, title, state, the summary to the edge, the
+            // badges and age at the right — the title column is the
             // screen's share, bounded.
             tw: (w * 35 / 100).clamp(14, 44),
+            topic_w: widest(&|r| {
+                self.badge_topic(r)
+                    .map(|t| Span::raw(t.name.as_str()).width().min(TOPIC_MOST))
+            }),
+            pr_w: widest(&|r| r.pr.as_ref().map(|pr| format!("#{}", pr.number).len())),
             now: Timestamp::now(),
             // What the search's words hit is lit up where it shows.
             words: query::Query::parse(&self.filter).words,
@@ -1047,6 +1115,9 @@ pub fn tag_room(w: usize, tw: usize, hidden: bool) -> usize {
 /// What every row drawn at once shares.
 struct RowCx<'a> {
     tw: usize,
+    /// The widths of the badges' columns.
+    topic_w: usize,
+    pr_w: usize,
     now: Timestamp,
     words: Vec<String>,
     names: Names<'a>,
@@ -1236,7 +1307,7 @@ mod tests {
                 vec![Span::raw(word.to_string())],
                 "summary",
                 vec![],
-                None,
+                Badges::default(),
                 "2m".into(),
             )
         };
