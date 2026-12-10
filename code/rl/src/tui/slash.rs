@@ -458,7 +458,7 @@ impl App {
             return self.say(said);
         }
         let why = match self.prefs().grouping {
-            crate::config::Grouping::State => "ctrl+s groups by project to show it",
+            crate::config::Grouping::State | crate::config::Grouping::Topic => "ctrl+s groups by project to show it",
             crate::config::Grouping::Project => "the search leaves it out",
         };
         self.say(format!("{said} · {why}"));

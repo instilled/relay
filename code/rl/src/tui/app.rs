@@ -656,7 +656,7 @@ impl App {
         self.change_prefs(|p| {
             p.grouping = match p.grouping {
                 Grouping::Project => Grouping::State,
-                Grouping::State => Grouping::Project,
+                Grouping::State | Grouping::Topic => Grouping::Project,
             }
         });
     }

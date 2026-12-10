@@ -736,6 +736,22 @@ async fn r_removes_a_claude_session_and_its_row_goes_with_what_was_kept_for_it()
 }
 
 #[tokio::test]
+async fn removing_a_session_alone_in_its_topic_takes_the_topic_with_it() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    app.change_prefs(|p| {
+        p.set_topic(NATIVE, Some("billing"));
+    });
+    assert_eq!(app.config.list.topics.len(), 1);
+    ctrl(&mut app, 'x');
+    ctrl(&mut app, 'x');
+    press(&mut app, KeyCode::Char('r'));
+    app.finish().await;
+    assert!(app.config.list.topics.is_empty() && app.config.list.topic_of.is_empty());
+}
+
+#[tokio::test]
 async fn an_ended_claude_session_is_offered_only_its_remove() {
     let f = fixture();
     let mut app = list(&f).await;

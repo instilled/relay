@@ -512,6 +512,7 @@ impl App {
         let grouping = match p.grouping {
             Grouping::Project => "by project",
             Grouping::State => "by state",
+            Grouping::Topic => "by topic",
         };
         let k = |icon: &str, key: &str| {
             if keys {
@@ -689,7 +690,7 @@ impl App {
         }
         let by = match self.prefs().grouping {
             Grouping::Project => "to group by state",
-            Grouping::State => "to group by project",
+            Grouping::State | Grouping::Topic => "to group by project",
         };
         let mut hints = vec![
             help::hint(help::Id::Enter, None),

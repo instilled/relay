@@ -827,6 +827,8 @@ pub struct RenameTarget {
 fn forget(p: &mut ListPrefs, key: &str) {
     p.names.remove(key);
     p.colors.remove(key);
+    p.topic_of.remove(key);
+    p.prune_topics();
     p.pins.retain(|k| k != key);
     p.hidden.retain(|h| h.key != key);
     for o in &mut p.order {

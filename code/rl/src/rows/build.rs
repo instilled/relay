@@ -159,7 +159,8 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
     let mut lines: Vec<Line<'a>> = pinned.into_iter().map(Line::Session).collect();
     match prefs.grouping {
         Grouping::Project => lines.extend(by_project(groups, (&buried, &buried_to_read), &held, cx, &query)),
-        Grouping::State => lines.extend(by_state(groups, &buried_under)),
+        // Until the topic view stands, topics group as states do.
+        Grouping::State | Grouping::Topic => lines.extend(by_state(groups, &buried_under)),
     }
     lines
 }

@@ -89,12 +89,17 @@ const HIDDEN: &[Key] = &[
     must("at", Ty::Time, "When it was hidden.", r#""2026-11-07T10:00:00Z""#),
 ];
 
+const TOPIC: &[Key] = &[
+    must("name", Ty::Str, "The topic's name: one word.", r#""billing""#),
+    must("color", Ty::Str, "Its colour, a palette name.", r#""blue""#),
+];
+
 const LIST: &[Key] = &[
     key(
         "grouping",
-        Ty::Enum(&["project", "state"]),
+        Ty::Enum(&["project", "state", "topic"]),
         r#""project""#,
-        "Rows under their project folders, or under Needs input · Working · Done (`ctrl+s`, `/group`).",
+        "Rows under their project folders, or under Needs input · Working · Done, or under their topics (`ctrl+s`, `/group`).",
         r#""state""#,
     ),
     key(
@@ -152,6 +157,20 @@ const LIST: &[Key] = &[
         "{}",
         "Your colours for rows, by row key: red, blue, green, yellow, purple, orange, pink, cyan, or `#rrggbb` (`/colour`). A harness's own colour wins.",
         r##"{"n:claude:ab12cd34": "#ff8800"}"##,
+    ),
+    key(
+        "topic_of",
+        Ty::StrMap,
+        "{}",
+        "The topic each row is filed under, by row key.",
+        r#"{"n:claude:ab12cd34": "billing"}"#,
+    ),
+    key(
+        "topics",
+        Ty::Objs(TOPIC),
+        "[]",
+        "The topics in use, in the order named, each with its colour (kept by the list).",
+        "",
     ),
     key(
         "default",
@@ -531,7 +550,7 @@ mod tests {
     }
 
     fn maps() -> Vec<String> {
-        vec!["list.names".into(), "list.colors".into()]
+        vec!["list.names".into(), "list.colors".into(), "list.topic_of".into()]
     }
 
     /// A tiny JSON Schema check, for the keywords `json` uses.
