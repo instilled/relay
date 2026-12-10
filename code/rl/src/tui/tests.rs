@@ -3088,7 +3088,7 @@ async fn slash_lists_every_command_and_typing_narrows_them() {
     assert_eq!(lit, Some("colour"), "what tab takes first");
     let s = screen(&app, 100, 40).join("\n");
     assert!(s.contains("/colour <colour>") && s.contains("to colour"), "{s}");
-    assert!(s.contains("… 12 more"), "{s}");
+    assert!(s.contains("… 8 more"), "{s}");
     typed(&mut app, "co");
     assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
     let s = shown(&app);
@@ -3127,6 +3127,74 @@ async fn an_alias_matches_and_nothing_matching_says_so() {
     press(&mut app, KeyCode::Up);
     assert_ne!(app.sel.as_deref(), Some(NATIVE));
     assert_eq!(app.cmd.line.text(), "/zz");
+}
+
+#[tokio::test]
+async fn arrows_and_ctrl_j_k_move_the_light_and_enter_runs_what_is_lit() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    typed(&mut app, "/h");
+    assert_eq!(
+        menu_names(&app),
+        (vec!["hide", "hidden", "help", "shells"], Some("hide"))
+    );
+    press(&mut app, KeyCode::Down);
+    assert_eq!(menu_names(&app).1, Some("hidden"));
+    ctrl(&mut app, 'j');
+    assert_eq!(menu_names(&app).1, Some("help"));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(menu_names(&app).1, Some("hide"), "round the end");
+    ctrl(&mut app, 'k');
+    assert_eq!(menu_names(&app).1, Some("shells"), "and back round");
+    ctrl(&mut app, 'k');
+    assert_eq!(app.sel.as_deref(), Some(NATIVE), "the row stays");
+    assert_eq!(app.cmd.line.text(), "/h", "the line stays");
+    assert!(shown(&app).contains("↑↓ picks a command"), "{}", shown(&app));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.help, "/help ran");
+    assert!(app.cmd.is_empty());
+}
+
+#[tokio::test]
+async fn typing_more_drops_the_pick_and_tab_takes_it() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    typed(&mut app, "/");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(menu_names(&app).1, Some("quit"), "up from the first is the last");
+    typed(&mut app, "s");
+    assert_eq!(menu_names(&app).1, Some("stop"), "typing starts the light over");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(menu_names(&app).1, Some("shells"));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.cmd.line.text(), "/shells ");
+    assert!(app.command_menu().is_none());
+}
+
+#[tokio::test]
+async fn a_name_matches_inside_and_by_what_it_does() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    typed(&mut app, "/show");
+    assert_eq!(menu_names(&app), (vec!["agents", "shells", "hidden"], Some("agents")));
+    assert!(!shown(&app).contains("no such command"), "{}", shown(&app));
+    press(&mut app, KeyCode::Esc);
+    typed(&mut app, "/name");
+    assert_eq!(menu_names(&app), (vec!["rename"], Some("rename")));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.cmd.line.text(), "/rename ");
+}
+
+#[tokio::test]
+async fn enter_on_one_that_takes_words_puts_it_on_the_line_for_them() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    typed(&mut app, "/conf");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.cmd.line.text(), "/config ");
+    assert!(app.command_menu().is_none());
 }
 
 #[tokio::test]

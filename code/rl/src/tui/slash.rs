@@ -138,20 +138,36 @@ pub fn arg_hint(arg: Arg) -> &'static str {
     }
 }
 
-/// The commands a line still naming one may be, in `CMDS`' order: those
-/// whose name or alias starts with what follows the `/`. None where the
-/// line is no command, or its name is done and an argument begun (a space
-/// typed); empty where nothing matches.
+/// The commands a line still naming one may be: those whose name or alias
+/// starts with what follows the `/`, in `CMDS`' order; then those whose
+/// name has it inside; then those with a word in what they do that starts
+/// with it (`/show` finds `/agents`). None where the line is no command,
+/// or its name is done and an argument begun (a space typed); empty where
+/// nothing matches.
 pub fn menu(text: &str) -> Option<Vec<&'static Cmd>> {
     let word = text.strip_prefix('/')?;
     if word.contains(char::is_whitespace) {
         return None;
     }
-    Some(
-        CMDS.iter()
-            .filter(|c| c.name.starts_with(word) || c.alias.is_some_and(|a| a.starts_with(word)))
-            .collect(),
-    )
+    let names = |c: &Cmd| std::iter::once(c.name).chain(c.alias);
+    let rank = |c: &Cmd| {
+        if names(c).any(|n| n.starts_with(word)) {
+            Some(0)
+        } else if names(c).any(|n| n.contains(word)) {
+            Some(1)
+        } else if c
+            .about
+            .split(|ch: char| !ch.is_alphanumeric())
+            .any(|w| w.starts_with(word))
+        {
+            Some(2)
+        } else {
+            None
+        }
+    };
+    let mut hits: Vec<(u8, &'static Cmd)> = CMDS.iter().filter_map(|c| rank(c).map(|r| (r, c))).collect();
+    hits.sort_by_key(|(r, _)| *r);
+    Some(hits.into_iter().map(|(_, c)| c).collect())
 }
 
 /// The command `word` names, by its name or its alias.
@@ -187,7 +203,7 @@ pub fn typed(text: &str) -> Typed {
     let (word, _) = split(text);
     match lookup(word) {
         Some(c) => Typed::Known(c.name),
-        None if !text.contains(char::is_whitespace) && CMDS.iter().any(|c| c.name.starts_with(word)) => Typed::Partial,
+        None if menu(text).is_some_and(|m| !m.is_empty()) => Typed::Partial,
         None => Typed::Unknown,
     }
 }
@@ -316,6 +332,17 @@ impl App {
     /// it takes — keeps the line, and the footer says why; one that does is
     /// cleared from the line and run, and what it came to is in the footer.
     pub(super) fn run_command(&mut self) {
+        // While the menu shows, `enter` is for the command lit there: run,
+        // or where it wants words after it, put on the line for them.
+        // A name typed whole runs as typed.
+        let typed_whole = lookup(split(self.cmd.line.text()).0).is_some();
+        if let Some(c) = self.menu_lit().filter(|_| !typed_whole || self.cmd.pick.is_some()) {
+            if matches!(c.arg, Arg::Text | Arg::Harness | Arg::Folder) {
+                self.take_lit();
+                return;
+            }
+            self.cmd.line.set_with_cursor(format!("/{}", c.name), c.name.len() + 1);
+        }
         let text = self.cmd.line.text().trim().to_string();
         let (word, arg) = split(&text);
         let Some(c) = lookup(word) else {
