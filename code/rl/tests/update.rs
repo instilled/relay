@@ -12,7 +12,7 @@ const INSTALL: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$4/args\"\n";
 #[test]
 fn the_releases_own_install_sh_runs_on_the_folder_with_its_tag() {
     let tmp = tempfile::tempdir().unwrap();
-    let tag = "2026.12-14-aaaaaaaaa";
+    let tag = "2026.12141000-aaaaaaaaa";
     let rel = tmp.path().join("releases");
     std::fs::create_dir_all(rel.join("download").join(tag)).unwrap();
     std::fs::write(rel.join("download").join(tag).join("install.sh"), INSTALL).unwrap();
@@ -27,7 +27,7 @@ fn the_releases_own_install_sh_runs_on_the_folder_with_its_tag() {
     assert_eq!(args, format!("--version\n{tag}\n--bin-dir\n{}\n", bin.display()));
     assert!(!scratch.join("install.sh").exists(), "the script is not left behind");
 
-    let err = rl::update::install("2026.12-15-bbbbbbbbb", &bin, &scratch).unwrap_err();
+    let err = rl::update::install("2026.12151000-bbbbbbbbb", &bin, &scratch).unwrap_err();
     assert!(format!("{err:#}").starts_with("curl file://"), "{err:#}");
     assert!(!Path::new(&bin).join("rl").exists());
 }
