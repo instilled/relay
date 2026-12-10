@@ -180,6 +180,12 @@ The right end of the line says what it will start (`agent · claude`, `shell`, `
 `agy not found`). `tab` completes harnesses, programs, paths and commands. A prompt can have
 several lines, and a paste keeps its newlines.
 
+A `topic:<name>` word anywhere on the line files what it starts under that topic, and is not part of
+the prompt or the shell command (`claude fix the invoices topic:billing`). In the topic view, a line
+typed on a topic's header or on a row in it starts in that topic; on `no topic`, in none. A
+`topic:` word wins over the view. The right end says where it goes (`agent · claude · in
+billing`). A `/` command keeps its `topic:` words as typed.
+
 ### Keys
 
 `ctrl+h` (or `f1`) shows them all as a grid under the command line. Every letter types; the list's

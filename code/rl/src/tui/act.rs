@@ -195,7 +195,9 @@ impl App {
     /// `!` line always is) — in the folder under the cursor. A line of
     /// several lines goes whole: an agent's prompt keeps its newlines, a
     /// shell runs them in order. The line is cleared once it is on its way;
-    /// a harness that is not here keeps it, and says so.
+    /// a harness that is not here keeps it, and says so. What it starts is
+    /// filed under the topic it names, or the one it is typed in
+    /// (`filing`); its `topic:` words are not part of it.
     pub(super) fn run_line(&mut self) {
         let text = self.cmd.line.text().trim().to_string();
         if slash::is_command(&text) {
@@ -205,6 +207,8 @@ impl App {
         let Some(d) = self.detected() else {
             return;
         };
+        let topic = self.filing();
+        let text = crate::topics::take(&text).0;
         let payload = cmdline::payload(&text, &d).to_string();
         match d {
             // A `/` line went to `run_command` above.
@@ -221,11 +225,11 @@ impl App {
                     return self.say("a prompt can't start with `-`: the agent would read it as a flag");
                 }
                 self.cmd.clear();
-                self.start_agent(profile, &payload, cwd);
+                self.start_agent(profile, &payload, cwd, topic);
             }
             Detected::Shell => {
                 self.cmd.clear();
-                self.start_shell(&payload, cwd);
+                self.start_shell(&payload, cwd, topic);
             }
         }
     }
@@ -234,8 +238,9 @@ impl App {
     /// to it once it is there. Its harness says where (`Harness::start`): in
     /// a background of its own, not held by Relay; where it begins one only
     /// in a terminal (Codex with no prompt), here, handed the terminal as an
-    /// attach is; else held by Relay.
-    fn start_agent(&mut self, profile: &Profile, prompt: &str, cwd: PathBuf) {
+    /// attach is; else held by Relay. Once it is there, it is filed under
+    /// `topic`.
+    fn start_agent(&mut self, profile: &Profile, prompt: &str, cwd: PathBuf, topic: Option<String>) {
         let what = profile.name.clone();
         self.say(format!("starting {what}…"));
         let prompt = (!prompt.is_empty()).then(|| prompt.to_string());
@@ -249,7 +254,7 @@ impl App {
         };
         let Some(a) = sources::harness(&what) else {
             let start = held(profile.prompt_args(prompt.as_deref().unwrap_or("")));
-            return self.hold(start, what);
+            return self.hold(start, what, topic);
         };
         let held = held(Vec::new());
         let home = self.home.clone();
@@ -261,7 +266,7 @@ impl App {
                 ..Default::default()
             };
             let started = tokio::task::spawn_blocking(move || a.start(&start)).await;
-            match started {
+            let d = match started {
                 Ok(Ok(Started::Background(id))) => Done {
                     select: Some(native_key(&a.info().name, &id)),
                     ..Done::said(format!("started {what} {id} in its background · enter attaches"))
@@ -280,13 +285,14 @@ impl App {
                 Err(e) => Done::gave_up(format!("start {what}: {e}")),
                 // No background: Relay holds it.
                 Ok(Ok(Started::Held(argv))) => held_start(&home, Start { argv, ..held }, size, &what).await,
-            }
+            };
+            Done { topic, ..d }
         });
     }
 
     /// Runs `line` in a shell Relay holds, in `cwd`, which stays a shell
-    /// once the line is done.
-    fn start_shell(&mut self, line: &str, cwd: PathBuf) {
+    /// once the line is done; filed under `topic` once it is there.
+    fn start_shell(&mut self, line: &str, cwd: PathBuf, topic: Option<String>) {
         self.say("starting a shell…");
         let start = Start {
             harness: None,
@@ -296,16 +302,20 @@ impl App {
             cols: 0,
             rows: 0,
         };
-        self.hold(start, "a shell".into());
+        self.hold(start, "a shell".into(), topic);
     }
 
     /// Starts a session Relay holds, at this terminal's size, in the
-    /// background; the cursor goes to it.
-    fn hold(&mut self, start: Start, what: String) {
+    /// background; the cursor goes to it, and it is filed under `topic`.
+    fn hold(&mut self, start: Start, what: String, topic: Option<String>) {
         let home = self.home.clone();
         let size = crossterm::terminal::size().unwrap_or(DEFAULT_SIZE);
-        self.work
-            .spawn(async move { held_start(&home, start, size, &what).await });
+        self.work.spawn(async move {
+            Done {
+                topic,
+                ..held_start(&home, start, size, &what).await
+            }
+        });
     }
 
     /// What background work came to: the list read again, and the cursor
@@ -332,6 +342,13 @@ impl App {
         if let Some((from, to)) = &d.carried {
             let at = Timestamp::now();
             self.change_prefs(|p| p.carry(from, to, at));
+        }
+        // What was started is filed under its topic, by the key the cursor
+        // goes to: listed yet or not. A start with no key files nothing.
+        if let (Some(key), Some(topic)) = (&d.select, &d.topic) {
+            self.change_prefs(|p| {
+                p.set_topic(key, Some(topic));
+            });
         }
         if let Some(key) = &d.forget {
             let key = key.clone();

@@ -554,12 +554,15 @@ impl App {
     }
 
     /// The rows over the footer: the command line, with at the right of its
-    /// first row what it would start; or, while one is open, the search in
-    /// its place.
+    /// first row what it would start, and the topic it files it in; or,
+    /// while one is open, the search in its place.
     fn bottom_lines(&self, width: u16) -> Vec<Line<'static>> {
         let width = width as usize;
         let Some(s) = &self.search else {
-            let label = self.detected().map(|d| d.label());
+            let label = self.detected().map(|d| match self.filing() {
+                Some(t) => format!("{} · in {t}", d.label()),
+                None => d.label(),
+            });
             return self
                 .command_rows()
                 .into_iter()
