@@ -243,6 +243,8 @@ pub struct App {
     pub restarting: bool,
     /// The drift notice as last read, and when its file was last written.
     pub drift: RefCell<(Option<std::time::SystemTime>, Option<String>)>,
+    /// The update notice as last read, and when its file was last written.
+    pub update: RefCell<(Option<std::time::SystemTime>, Option<String>)>,
     /// The line under the cursor, by key.
     pub sel: Option<String>,
     /// When the cursor last moved: a peek waits for it to settle.
@@ -343,6 +345,7 @@ impl App {
             rebuilt_seen: crate::rebuilt::Seen::Same,
             restarting: false,
             drift: RefCell::default(),
+            update: RefCell::default(),
             sel: None,
             moved: Instant::now(),
             peek: None,

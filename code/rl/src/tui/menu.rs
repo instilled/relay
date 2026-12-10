@@ -199,8 +199,8 @@ mod tests {
         assert_eq!(r.len(), MOST);
         let text = |l: &Line| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
         assert!(text(&r[0]).starts_with(" /colour <colour>"), "{}", text(&r[0]));
-        assert!(text(&r[MOST - 1]).contains("… 9 more"), "{}", text(&r[MOST - 1]));
-        let r = rows(&all, Some(19), MOST, 60);
+        assert!(text(&r[MOST - 1]).contains("… 11 more"), "{}", text(&r[MOST - 1]));
+        let r = rows(&all, Some(21), MOST, 60);
         assert!(text(&r[MOST - 2]).starts_with(" /quit"), "the lit one in sight");
     }
 }

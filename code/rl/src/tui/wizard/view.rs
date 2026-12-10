@@ -4,6 +4,7 @@
 //! accent for what is Relay's, quiet text dimmed.
 
 use super::model::{Came, Ended, Harn, Job, Run, STEPS, Step, Wizard};
+use crate::config::UpdateMode;
 use crate::guide::{EXAMPLES, MESSAGING_GUIDE};
 use crate::rows::fit;
 use crate::tui::{help, mark, theme};
@@ -129,6 +130,7 @@ fn foot(wz: &Wizard) -> Vec<&'static str> {
             "q to quit",
         ],
         Step::Annotate => vec!["space to toggle", "enter to go on", "esc to go back", "q to quit"],
+        Step::Updates => vec!["space to toggle", "enter to apply", "esc to go back", "q to quit"],
         Step::Applying if wz.running() => vec!["setting up…"],
         Step::Applying => vec!["enter to go on"],
         Step::YourTurn => vec!["enter to go on", "esc to go back"],
@@ -243,6 +245,7 @@ fn body_lines(wz: &Wizard, width: usize) -> Body {
             (lines, focus)
         }
         Step::Annotate => annotate(wz, width),
+        Step::Updates => updates(wz, width),
         Step::Applying => (applying(wz, width), 0),
         Step::YourTurn => (your_turn(wz, width), 0),
         Step::Keys => (keys(wz, width), 0),
@@ -536,6 +539,60 @@ fn annotate(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize) {
     (out, focus)
 }
 
+/// The updates step's words, a paragraph a line, marked up as `ANNOTATE`
+/// is.
+pub const UPDATES: &[&str] = &[
+    "**Keep Relay up to date automatically?**",
+    "",
+    "**Yes:** once a day, while the list runs, Relay asks GitHub for the latest release and installs it the way `install.sh` does. The footer says what arrived (`/whatsnew`).",
+    "**No:** the footer only says a release is out (`/update`).",
+    "",
+    "Builds from a checkout never update themselves. Change it later in `~/.relay/config.json`'s `setup.update` (`auto`, `notify`, `off`).",
+];
+
+/// What the updates step adds under its answer where `config.json` has
+/// updates off and the answer is still no: that it stays so.
+pub const UPDATES_OFF: &str = "`setup.update` is `off`: no release is looked for, and it stays so.";
+
+/// Step 4: how updates go, in `UPDATES`' words; then yes or no. The line
+/// that has the focus: the answer's.
+fn updates(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize) {
+    let mut out = Vec::new();
+    for para in UPDATES {
+        if para.is_empty() {
+            out.push(Line::raw(""));
+        } else {
+            out.extend(wrap_styled(para, "", width));
+        }
+    }
+    out.push(Line::raw(""));
+    let style = if wz.update { ok() } else { theme::dim() };
+    out.push(Line::from(vec![
+        Span::styled("▸ ", ok()),
+        tick(Some(wz.update)),
+        Span::styled("Update automatically", style.add_modifier(Modifier::BOLD)),
+    ]));
+    let focus = out.len() - 1;
+    if !wz.update && wz.update_was == Some(UpdateMode::Off) {
+        out.extend(wrap_styled(UPDATES_OFF, "", width));
+    }
+    (out, focus)
+}
+
+/// The summary's line for how updates go, where the wizard said it.
+fn update_line(wz: &Wizard) -> Option<Line<'static>> {
+    let says = match wz.update_kept? {
+        UpdateMode::Auto => "installed as they come (/whatsnew)",
+        UpdateMode::Notify => "the footer says when one is out (/update)",
+        UpdateMode::Off => "never looked for",
+    };
+    Some(Line::from(vec![
+        Span::styled("  ✓ ", ok()),
+        Span::styled("updates  ", theme::name()),
+        Span::raw(says),
+    ]))
+}
+
 /// One job's line: how it stands, the harness, the change, its file; a
 /// failure's words under it.
 fn job_lines(wz: &Wizard, j: &Job, name_w: usize, label_w: usize, width: usize) -> Vec<Line<'static>> {
@@ -570,7 +627,7 @@ fn job_lines(wz: &Wizard, j: &Job, name_w: usize, label_w: usize, width: usize) 
     out
 }
 
-/// Step 4: a line per change, as it goes.
+/// Step 5: a line per change, as it goes.
 fn applying(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let name_w = wz.jobs.iter().map(|j| w(&wz.harns[j.harn].name)).max().unwrap_or(0) + 2;
     let label_w = wz.jobs.iter().map(|j| w(&wz.change(j).label)).max().unwrap_or(0);
@@ -592,7 +649,7 @@ fn applying(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     out
 }
 
-/// Step 5: what only you can do, as a checklist.
+/// Step 6: what only you can do, as a checklist.
 fn your_turn(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let mut out = vec![
         Line::styled("Relay can't do this part for you:", theme::dim()),
@@ -656,7 +713,7 @@ pub fn key_grid(width: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Step 6: the keys you will use, and a go at one.
+/// Step 7: the keys you will use, and a go at one.
 fn keys(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     if wz.already {
@@ -694,7 +751,7 @@ fn pair(wz: &Wizard) -> (Span<'static>, Span<'static>) {
     )
 }
 
-/// Step 7: two agents messaging, what to ask, and the guide.
+/// Step 8: two agents messaging, what to ask, and the guide.
 fn now(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, (usize, usize)) {
     let (a, b) = pair(wz);
     let mut out = vec![
@@ -736,7 +793,8 @@ fn now(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, (usize, usize)) {
 }
 
 /// What the wizard leaves in the scrollback once it is over: what changed,
-/// ✓ or ✗, what is left for you, the keys, the guide.
+/// ✓ or ✗, how updates go where that was said, what is left for you, the
+/// keys, the guide.
 pub fn summary(wz: &Wizard) -> Vec<Line<'static>> {
     let head = |rest: &str| {
         Line::from(vec![
@@ -749,6 +807,8 @@ pub fn summary(wz: &Wizard) -> Vec<Line<'static>> {
         if wz.already {
             out.push(head("done"));
             out.push(Line::styled("  ✓ already set up", ok()));
+        } else if wz.ended == Some(Ended::Finished) && update_line(wz).is_some() {
+            out.push(head("done"));
         } else {
             let later = match wz.came {
                 Came::Command => "rl setup any time",
@@ -759,6 +819,7 @@ pub fn summary(wz: &Wizard) -> Vec<Line<'static>> {
                 return out;
             }
         }
+        out.extend(update_line(wz));
     } else {
         out.push(head(if wz.failed() == 0 { "done" } else { "done, with errors" }));
         for (i, jobs) in wz.applied() {
@@ -792,6 +853,7 @@ pub fn summary(wz: &Wizard) -> Vec<Line<'static>> {
             }
             out.push(Line::from(l));
         }
+        out.extend(update_line(wz));
         for (i, note) in wz.notes() {
             out.push(Line::from(vec![
                 Span::styled("  → ", theme::needs()),

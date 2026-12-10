@@ -28,3 +28,4 @@ pub mod store;
 pub mod topics;
 pub mod trace;
 pub mod tui;
+pub mod update;

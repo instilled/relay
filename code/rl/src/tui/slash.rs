@@ -65,6 +65,8 @@ pub enum Verb {
     Default,
     Setup,
     Report,
+    Update,
+    WhatsNew,
     Restart,
     Help,
     Quit,
@@ -94,7 +96,7 @@ const fn cmd(name: &'static str, arg: Arg, verb: Verb, about: &'static str) -> C
 /// Every command, in the order `tab` offers them (and the menu lists
 /// them); what each does in the words the keys' grid has where a key does
 /// it too (`help::KEYS`).
-pub const CMDS: [Cmd; 20] = [
+pub const CMDS: [Cmd; 22] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
@@ -127,6 +129,13 @@ pub const CMDS: [Cmd; 20] = [
         Arg::Words(&["dismiss"]),
         Verb::Report,
         "to report a bug or drift",
+    ),
+    cmd("update", Arg::Nothing, Verb::Update, "to install the latest release"),
+    cmd(
+        "whatsnew",
+        Arg::Nothing,
+        Verb::WhatsNew,
+        "for what the latest release brought",
     ),
     cmd(
         "restart",
@@ -440,6 +449,8 @@ impl App {
             Verb::Setup => self.setup_now(),
             Verb::Report if arg == "dismiss" => self.dismiss_drift(),
             Verb::Report => self.report_now(),
+            Verb::Update => self.update_now(),
+            Verb::WhatsNew => self.whats_new(),
             Verb::Restart => self.restart_now(),
             Verb::Help => self.help = true,
             Verb::Quit => self.quit = true,

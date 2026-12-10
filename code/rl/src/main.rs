@@ -94,6 +94,13 @@ enum Command {
     },
     /// The harnesses found, their versions, and what drift Relay noticed.
     Doctor,
+    /// Install the latest release now (a release install; a build from a
+    /// checkout updates with git pull and scripts/install).
+    Update {
+        /// Only say whether a newer release is out.
+        #[arg(long)]
+        check: bool,
+    },
     /// The editor a harness's `ctrl+g` starts on its prompt: its last reply
     /// in the reader, the notes on it put in the prompt; any other file in
     /// your own editor, with every argument as it came (`+12 file`, `-x`).
@@ -225,6 +232,7 @@ async fn run(cli: Cli) -> Result<()> {
             rl::report::plain(&home, &ask, &mut stdin.lock(), &mut std::io::stdout())
         }
         Command::Doctor => rl::drift::doctor(&home, &mut std::io::stdout()),
+        Command::Update { check } => rl::update::command(&home, check, &mut std::io::stdout()),
         // Exits as your own editor does, where it is that.
         Command::Edit { args } => rl::annotate::edit(&home, &args).await,
         // Blocks on stdin; the harnesses it asks block too.
