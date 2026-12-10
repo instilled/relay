@@ -229,7 +229,8 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 
 | command | does |
 | --- | --- |
-| `/colour [name\|#rrggbb\|none]` (`/color`) | your colour for the row (a colour the harness set wins on screen); alone, the next colour of the palette, each `/colour` once |
+| `/colour [name\|#rrggbb\|none]` (`/color`) | your colour for the row (a colour the harness set wins on screen); alone, the next colour of the palette, each `/colour` once; on a topic's header (topic view), the topic's colour |
+| `/topic [name]` | file the session under a topic (one word; `tab` completes the ones there); with no name, take it out of its topic. `shift+↑↓` on a topic's header moves it among the topics |
 | `/rename [name]` | rename the row or project; with no name, as `ctrl+r` |
 | `/pin` | pin or unpin |
 | `/hide` | hide the row or project, or bring it back; an empty project you added comes off the list |

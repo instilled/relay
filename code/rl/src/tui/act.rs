@@ -720,12 +720,47 @@ impl App {
     /// and after the last none. A harness's colour for the row still wins
     /// on screen, and the footer says so.
     pub(super) fn cycle_colour(&mut self, by: &str) {
+        if let Some(name) = self.topic_here() {
+            let own = self.config.list.topics.iter().find(|t| t.name == name);
+            let next = theme::next_colour(own.map(|t| t.color.as_str())).unwrap_or(crate::colour::PALETTE[0]);
+            return self.set_topic_colour(&name, next);
+        }
         let (key, harness) = match self.colour_target(by) {
             Ok(t) => t,
             Err(why) => return self.say(why),
         };
         let next = theme::next_colour(self.config.list.colors.get(&key).map(String::as_str));
         self.set_colour(key, harness, next.map(str::to_string));
+    }
+
+    /// The name of the topic whose header the cursor is on; none on a row, a
+    /// project or state header, or the header of no topic.
+    pub(super) fn topic_here(&self) -> Option<String> {
+        match self.selected() {
+            Some(Line::Group(h)) if h.key.starts_with("t:") && !h.is_no_topic() => Some(h.name.clone()),
+            _ => None,
+        }
+    }
+
+    /// `/colour <colour>` on a topic's header: the topic's colour. A topic
+    /// always has one, so `none` is refused.
+    pub(super) fn colour_topic(&mut self, colour: &str) {
+        let Some(name) = self.topic_here() else { return };
+        if colour == "none" {
+            return self.say("a topic keeps a colour · pick another");
+        }
+        self.set_topic_colour(&name, colour);
+    }
+
+    /// The topic `name`'s colour, kept; the cursor stays on its header.
+    fn set_topic_colour(&mut self, name: &str, colour: &str) {
+        self.change_prefs(|p| {
+            if let Some(t) = p.topics.iter_mut().find(|t| t.name == name) {
+                t.color = colour.to_string();
+            }
+        });
+        self.say(format!("{name}: {colour}"));
+        self.select(Some(rows::topic_key(Some(name))));
     }
 
     /// The row under the cursor's key, and the colour its harness picked for
@@ -768,6 +803,9 @@ impl App {
         let Some(key) = self.sel.clone() else {
             return self.say("nothing here to move");
         };
+        if self.config.list.grouping == crate::config::Grouping::Topic {
+            return self.reorder_topic(&key, up);
+        }
         let order = {
             let shown = self.lines();
             // Every row, nothing narrowing it — hidden ones too — so what a
@@ -797,6 +835,40 @@ impl App {
             }),
             Err(why) => self.say(why),
         }
+    }
+
+    /// `⇧↑↓` in the topic view: a topic's header one place up or down among
+    /// the topics, which keeps that order. Rows stay as they are there; they
+    /// move in the project view.
+    fn reorder_topic(&mut self, key: &str, up: bool) {
+        let Some(name) = self.topic_here().filter(|n| rows::topic_key(Some(n)) == key) else {
+            return self.say("rows move in the project view");
+        };
+        // Past the neighbour shown, as a search may leave topics out between.
+        let shown: Vec<String> = self
+            .lines()
+            .iter()
+            .filter_map(|l| match l {
+                Line::Group(h) if h.key.starts_with("t:") && !h.is_no_topic() => Some(h.name.clone()),
+                _ => None,
+            })
+            .collect();
+        let i = shown.iter().position(|n| *n == name).unwrap_or(0);
+        let other = if up { i.checked_sub(1) } else { Some(i + 1) }.and_then(|j| shown.get(j));
+        let Some(other) = other.cloned() else {
+            return self.say(if up {
+                "already the first topic"
+            } else {
+                "already the last topic"
+            });
+        };
+        self.change_prefs(|p| {
+            let at = p.topics.iter().position(|t| t.name == name);
+            let to = p.topics.iter().position(|t| t.name == other);
+            if let (Some(at), Some(to)) = (at, to) {
+                p.topics.swap(at, to);
+            }
+        });
     }
 }
 

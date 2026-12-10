@@ -197,6 +197,8 @@ pub struct Ctx<'a> {
     pub reg: &'a Registry,
     pub cmds: &'a Commands,
     pub name: Option<&'a str>,
+    /// The topics there are, for `/topic`.
+    pub topics: &'a [crate::config::Topic],
     pub default: &'a str,
 }
 
@@ -222,7 +224,7 @@ pub fn defaults(reg: &Registry, cmds: &Commands) -> Vec<String> {
 pub fn candidates(text: &str, cur: usize, ctx: &Ctx) -> (usize, Vec<String>) {
     if slash::is_command(text) {
         let found = defaults(ctx.reg, ctx.cmds);
-        return slash::candidates(text, cur, ctx.name, &found, ctx.folder);
+        return slash::candidates(text, cur, ctx.name, &found, ctx.topics, ctx.folder);
     }
     let (folder, reg, cmds) = (ctx.folder, ctx.reg, ctx.cmds);
     let start = word_start(text, cur);
@@ -497,6 +499,7 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "claude",
         };
         let c = |t: &str| candidates(t, t.len(), &ctx).1;
@@ -520,6 +523,7 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "shell",
         };
         let c = |t: &str| candidates(t, t.len(), &ctx).1;
@@ -545,6 +549,7 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "shell",
         };
         let mut l = CmdLine::default();

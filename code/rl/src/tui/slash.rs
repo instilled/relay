@@ -42,11 +42,14 @@ pub enum Arg {
     File,
     /// Words, not empty.
     Text,
+    /// Nothing, or a topic's name: one word, completed from the topics there.
+    Topic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     Colour,
+    Topic,
     Rename,
     Pin,
     Hide,
@@ -91,7 +94,7 @@ const fn cmd(name: &'static str, arg: Arg, verb: Verb, about: &'static str) -> C
 /// Every command, in the order `tab` offers them (and the menu lists
 /// them); what each does in the words the keys' grid has where a key does
 /// it too (`help::KEYS`).
-pub const CMDS: [Cmd; 19] = [
+pub const CMDS: [Cmd; 20] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
@@ -99,6 +102,7 @@ pub const CMDS: [Cmd; 19] = [
         verb: Verb::Colour,
         about: "to colour",
     },
+    cmd("topic", Arg::Topic, Verb::Topic, "to file in a topic"),
     cmd("rename", Arg::Name, Verb::Rename, "to rename"),
     cmd("pin", Arg::Nothing, Verb::Pin, "to pin to top"),
     cmd("hide", Arg::Nothing, Verb::Hide, "to hide, or bring back"),
@@ -141,6 +145,7 @@ pub fn arg_hint(arg: Arg) -> &'static str {
         Arg::Folder => "<folder>",
         Arg::File => "<file>",
         Arg::Text => "<request>",
+        Arg::Topic => "<topic>",
     }
 }
 
@@ -209,6 +214,7 @@ pub fn candidates(
     cur: usize,
     name: Option<&str>,
     defaults: &[String],
+    topics: &[crate::config::Topic],
     folder: &Path,
 ) -> (usize, Vec<String>) {
     let head = &text[..cur];
@@ -239,6 +245,11 @@ pub fn candidates(
             .iter()
             .filter(|w| w.starts_with(arg) && **w != arg)
             .map(|w| w.to_string())
+            .collect(),
+        Some(Arg::Topic) => topics
+            .iter()
+            .filter(|t| t.name.to_ascii_lowercase().starts_with(&arg.to_ascii_lowercase()) && t.name != arg)
+            .map(|t| t.name.clone())
             .collect(),
         Some(Arg::Harness) => defaults.iter().filter(|d| d.starts_with(arg)).cloned().collect(),
         Some(Arg::Folder) => super::cmdline::paths(arg, folder, true),
@@ -335,6 +346,10 @@ impl App {
                 return self.say(format!("/{} takes nothing, or {}", c.name, words.join(" or ")));
             }
             Arg::Text if arg.is_empty() => return self.say(CONFIG),
+            Arg::Topic if arg.contains(char::is_whitespace) => return self.say("a topic is one word"),
+            Arg::Topic if !arg.is_empty() && !crate::topics::valid(arg) => {
+                return self.say("a topic is one word of letters, digits, - _ and .");
+            }
             Arg::Colour if !arg.is_empty() && arg != "none" && crate::colour::parse(arg).is_none() => {
                 return self.say(format!("not a colour: {arg} ({COLOURS})"));
             }
@@ -360,10 +375,12 @@ impl App {
         match c.verb {
             // No colour: the next one, as each `/colour` cycles once.
             Verb::Colour if arg.is_empty() => self.cycle_colour(&by),
+            Verb::Colour if self.topic_here().is_some() => self.colour_topic(&arg),
             Verb::Colour => match self.colour_target(&by) {
                 Ok((key, harness)) => self.set_colour(key, harness, (arg != "none").then_some(arg)),
                 Err(why) => self.say(why),
             },
+            Verb::Topic => self.file_topic(&by, &arg),
             // No name: typed where it stands, as `^r` does.
             Verb::Rename if arg.is_empty() => self.rename_here(&by),
             Verb::Rename => match self.rename_target(&by) {
@@ -417,6 +434,23 @@ impl App {
                 Err(e) => super::app::Done::said(format!("/config not sent: {e}")),
             }
         });
+    }
+
+    /// `/topic <name>`: the session under the cursor filed under that topic,
+    /// or with no name taken out of its topic. Kept in `config.json`.
+    fn file_topic(&mut self, by: &str, arg: &str) {
+        let Some(Line::Session(r)) = self.selected() else {
+            return self.say(format!("{by} files a session · put the cursor on one"));
+        };
+        let key = r.key.clone();
+        let title = Names::new(&self.config.list.names).title(r).to_string();
+        let mut kept = None;
+        self.change_prefs(|p| kept = p.set_topic(&key, (!arg.is_empty()).then_some(arg)));
+        self.say(match kept {
+            Some(t) => format!("{title} is in {t}"),
+            None => format!("{title} is in no topic"),
+        });
+        self.select(Some(key));
     }
 
     /// `/default`: what a line naming no harness starts from now on, kept
@@ -588,7 +622,7 @@ mod tests {
 
     #[test]
     fn the_name_completes_then_a_colour_or_the_rows_name() {
-        let c = |t: &str, name| candidates(t, t.len(), name, &[], Path::new("/"));
+        let c = |t: &str, name| candidates(t, t.len(), name, &[], &[], Path::new("/"));
         assert_eq!(
             c("/col", None),
             (0, vec!["/colour".to_string()]),
@@ -628,7 +662,7 @@ mod tests {
         }
         let found = ["claude".to_string(), "codex".into(), "shell".into()];
         assert_eq!(
-            candidates("/default c", 10, None, &found, Path::new("/")),
+            candidates("/default c", 10, None, &found, &[], Path::new("/")),
             (9, vec!["claude".into(), "codex".into()])
         );
         assert_eq!(typed("/default codex"), Typed::Known("default"));
@@ -641,7 +675,7 @@ mod tests {
         std::fs::create_dir_all(here.join("shop/src")).unwrap();
         std::fs::create_dir_all(here.join("shed")).unwrap();
         std::fs::write(here.join("shopping.txt"), "").unwrap();
-        let c = |t: &str| candidates(t, t.len(), None, &[], &here);
+        let c = |t: &str| candidates(t, t.len(), None, &[], &[], &here);
         assert_eq!(c("/pro").1, ["/project"]);
         assert_eq!(c("/project sh"), (9, vec!["shed/".into(), "shop/".into()]), "no files");
         assert_eq!(c("/project shop/").1, ["shop/src/"]);
@@ -659,7 +693,7 @@ mod tests {
         std::fs::write(here.join("docs/plan.md"), "").unwrap();
         std::fs::write(here.join("data.bin"), "").unwrap();
         std::fs::write(here.join("README.md"), "").unwrap();
-        let c = |t: &str| candidates(t, t.len(), None, &[], &here);
+        let c = |t: &str| candidates(t, t.len(), None, &[], &[], &here);
         assert_eq!(c("/op").1, ["/open"]);
         assert_eq!(
             c("/open "),

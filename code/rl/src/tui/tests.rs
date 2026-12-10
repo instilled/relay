@@ -3163,7 +3163,7 @@ async fn slash_lists_every_command_and_typing_narrows_them() {
     assert_eq!(lit, Some("colour"), "what tab takes first");
     let s = screen(&app, 100, 40).join("\n");
     assert!(s.contains("/colour <colour>") && s.contains("to colour"), "{s}");
-    assert!(s.contains("… 12 more"), "{s}");
+    assert!(s.contains("… 13 more"), "{s}");
     typed(&mut app, "co");
     assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
     let s = shown(&app);
@@ -3385,4 +3385,83 @@ async fn slash_restart_waits_while_work_is_under_way() {
     typed(&mut app, "/restart");
     press(&mut app, KeyCode::Enter);
     assert!(app.restarting, "once it is done");
+}
+
+#[tokio::test]
+async fn slash_topic_files_and_unfiles_a_session() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let of = |app: &App, key: &str| app.config.list.topic_of.get(key).cloned();
+    on(&mut app, NATIVE);
+    run(&mut app, "/topic billing");
+    assert_eq!(of(&app, NATIVE).as_deref(), Some("billing"));
+    assert_eq!(app.flashing(), Some("fix the login is in billing"));
+    on(&mut app, HELD);
+    run(&mut app, "/topic Billing");
+    assert_eq!(of(&app, HELD).as_deref(), Some("billing"), "kept as first spelled");
+    assert_eq!(app.flashing(), Some("shop-sh is in billing"));
+    on(&mut app, NATIVE);
+    run(&mut app, "/topic");
+    assert_eq!(of(&app, NATIVE), None);
+    assert_eq!(app.flashing(), Some("fix the login is in no topic"));
+    run(&mut app, "/topic a b");
+    assert_eq!(app.flashing(), Some("a topic is one word"));
+    assert_eq!(of(&app, NATIVE), None, "nothing changes");
+    press(&mut app, KeyCode::Esc);
+    on(&mut app, &format!("g:{}", f.repo.display()));
+    run(&mut app, "/topic billing");
+    assert_eq!(app.flashing(), Some("/topic files a session · put the cursor on one"));
+    on(&mut app, NATIVE);
+    typed(&mut app, "/topic b");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.cmd.line.text(),
+        "/topic billing ",
+        "a whole word, as /rename leaves one"
+    );
+}
+
+#[tokio::test]
+async fn colour_on_a_topic_header_colours_the_topic() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic(NATIVE, Some("billing"));
+        p.grouping = crate::config::Grouping::Topic;
+    });
+    on(&mut app, "t:billing");
+    run(&mut app, "/colour cyan");
+    let color = |app: &App| app.config.list.topics[0].color.clone();
+    assert_eq!(color(&app), "cyan");
+    run(&mut app, "/colour");
+    assert_eq!(color(&app), "red", "alone, the next of the palette");
+    run(&mut app, "/colour none");
+    assert_eq!(color(&app), "red", "a topic keeps a colour");
+    on(&mut app, "t:");
+    run(&mut app, "/colour blue");
+    assert_eq!(color(&app), "red");
+    assert!(app.config.list.colors.is_empty());
+}
+
+#[tokio::test]
+async fn shift_arrows_move_topics_not_rows_in_the_topic_view() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic(HELD, Some("billing"));
+        p.set_topic(NATIVE, Some("auth"));
+        p.grouping = crate::config::Grouping::Topic;
+    });
+    let names = |app: &App| -> Vec<String> { app.config.list.topics.iter().map(|t| t.name.clone()).collect() };
+    assert_eq!(names(&app), ["billing", "auth"]);
+    on(&mut app, "t:auth");
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(names(&app), ["auth", "billing"]);
+    assert_eq!(Config::load(&f.home).unwrap().list.topics[0].name, "auth");
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(app.flashing(), Some("already the first topic"));
+    on(&mut app, NATIVE);
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(app.flashing(), Some("rows move in the project view"));
+    assert_eq!(names(&app), ["auth", "billing"]);
 }

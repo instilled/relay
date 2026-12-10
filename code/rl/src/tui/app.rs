@@ -757,6 +757,7 @@ impl App {
             reg: rows::registry(),
             cmds,
             name: name.as_deref(),
+            topics: &self.config.list.topics,
             default: &self.config.list.default,
         });
     }
