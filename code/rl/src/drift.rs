@@ -6,36 +6,24 @@
 //!
 //! Nothing of a conversation is kept: an event says what was expected,
 //! what happened, the versions, and at most a redacted sketch of what was
-//! seen. Nothing is sent anywhere but by `gh`, run on your yes; without
-//! `gh`, a link is printed for you to open.
+//! seen. Nothing is sent anywhere but as `rl report` posts it.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use jiff::Timestamp;
 use rl_core::Home;
 use rl_detect::drift::Noticed;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 /// Relay's own release and the commit it was built from (`build.rs`).
 pub const RELAY_VERSION: &str = rl_core::RELEASE;
 pub const RELAY_COMMIT: &str = env!("RL_GIT_COMMIT");
 
-/// Where issues go: `owner/name` of Relay's repository (Cargo.toml's
-/// `repository`).
-pub fn repo() -> &'static str {
-    env!("CARGO_PKG_REPOSITORY")
-        .trim_end_matches('/')
-        .trim_start_matches("https://github.com/")
-}
-
-/// The label an issue is posted with, where the repository has it.
+/// The label a harness change is posted with, where the repository has
+/// it.
 pub const LABEL: &str = "drift";
-
-/// The longest prefilled new-issue link printed.
-pub const MAX_URL: usize = 7000;
 
 /// One drift: a check that failed against one version of a harness.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,7 +115,7 @@ pub fn record_as(dir: &Path, n: &Noticed, version: &str, at: Timestamp) -> Resul
             evidence: n.evidence.clone(),
             relay: RELAY_VERSION.into(),
             commit: RELAY_COMMIT.into(),
-            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            os: crate::report::os(),
             count: 1,
             first_seen: at,
             last_seen: at,
@@ -255,65 +243,22 @@ pub fn body(e: &Event) -> String {
     if let Some(ev) = &e.evidence {
         b.push_str(&format!("### Evidence (redacted)\n\n```\n{ev}\n```\n\n"));
     }
-    b.push_str("Reported from `rl report`.\n");
+    b.push_str(crate::report::FOOT);
     b
 }
 
 /// The comment added to an open issue that reports the same already.
 pub fn comment(e: &Event) -> String {
     format!(
-        "Seen again with relay {}-{} on {}: {} time{}, last {}.\n\nReported from `rl report`.\n",
+        "Seen again with relay {}-{} on {}: {} time{}, last {}.\n\n{}",
         e.relay,
         e.commit,
         e.os,
         e.count,
         if e.count == 1 { "" } else { "s" },
-        e.last_seen.strftime("%Y-%m-%d %H:%M UTC")
+        e.last_seen.strftime("%Y-%m-%d %H:%M UTC"),
+        crate::report::FOOT
     )
-}
-
-/// `s` for a URL's query: all but the unreserved characters escaped.
-pub fn encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() * 3);
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// What is said where a body was cut short to fit a link.
-pub const CUT: &str = "\n\n_(cut short to fit a link; `rl report --dry-run` prints it whole)_";
-
-/// The prefilled new-issue link for `title` and `body`, no longer than
-/// `MAX_URL`: the body cut short, and said so, where it must be.
-pub fn new_issue_url(title: &str, body: &str) -> String {
-    let url = |b: &str| {
-        format!(
-            "https://github.com/{}/issues/new?title={}&labels={LABEL}&body={}",
-            repo(),
-            encode(title),
-            encode(b)
-        )
-    };
-    let whole = url(body);
-    if whole.len() <= MAX_URL {
-        return whole;
-    }
-    let chars: Vec<char> = body.chars().collect();
-    let (mut lo, mut hi) = (0usize, chars.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let b: String = chars[..mid].iter().collect::<String>() + CUT;
-        if url(&b).len() <= MAX_URL {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    url(&(chars[..lo].iter().collect::<String>() + CUT))
 }
 
 /// Marks the event of `check` and `version` reported at `to`.
@@ -335,172 +280,6 @@ pub fn dismiss(dir: &Path) -> Result<usize> {
         }
         n
     })
-}
-
-/// `gh`, where it is on `PATH` and logged in.
-struct Gh(PathBuf);
-
-impl Gh {
-    fn find() -> Option<Gh> {
-        let bin = rl_detect::registry::find_bin(&["gh".to_string()])?;
-        let ok = Command::new(&bin)
-            .args(["auth", "status"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        ok.then_some(Gh(bin))
-    }
-
-    fn run(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new(&self.0)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .context("running gh")?;
-        if !out.status.success() {
-            bail!(
-                "gh {}: {}",
-                args.first().copied().unwrap_or(""),
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }
-
-    /// An open issue whose title has `check` and `version`: its number and
-    /// URL.
-    fn existing(&self, e: &Event) -> Option<(u64, String)> {
-        #[derive(Deserialize)]
-        struct Issue {
-            number: u64,
-            url: String,
-        }
-        let search = format!("{} {} in:title", e.check, e.version);
-        let said = self
-            .run(&[
-                "issue",
-                "list",
-                "--repo",
-                repo(),
-                "--search",
-                &search,
-                "--state",
-                "open",
-                "--json",
-                "number,url",
-            ])
-            .ok()?;
-        let found: Vec<Issue> = serde_json::from_str(&said).ok()?;
-        found.into_iter().next().map(|i| (i.number, i.url))
-    }
-
-    /// Posts the issue (`--label drift`, else without where the label is
-    /// not there): its URL.
-    fn create(&self, title: &str, body_file: &Path) -> Result<String> {
-        let file = body_file.to_string_lossy();
-        let base = [
-            "issue",
-            "create",
-            "--repo",
-            repo(),
-            "--title",
-            title,
-            "--body-file",
-            &file,
-        ];
-        let labelled: Vec<&str> = base.iter().copied().chain(["--label", LABEL]).collect();
-        let said = match self.run(&labelled) {
-            Ok(s) => s,
-            Err(e) if e.to_string().contains("label") => self.run(&base)?,
-            Err(e) => return Err(e),
-        };
-        Ok(said.lines().last().unwrap_or("").to_string())
-    }
-
-    fn comment(&self, number: u64, body_file: &Path) -> Result<String> {
-        let n = number.to_string();
-        let file = body_file.to_string_lossy();
-        let said = self.run(&["issue", "comment", &n, "--repo", repo(), "--body-file", &file])?;
-        Ok(said.lines().last().unwrap_or("").to_string())
-    }
-}
-
-/// Asks `question` and reads a line: yes only on `y` or `yes`.
-fn ask(input: &mut dyn BufRead, out: &mut dyn Write, question: &str) -> Result<bool> {
-    write!(out, "{question} [y/N] ")?;
-    out.flush()?;
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    let a = line.trim().to_ascii_lowercase();
-    Ok(a == "y" || a == "yes")
-}
-
-/// `rl report`: each pending event shown as the issue it would be, and
-/// posted only on a yes — through `gh` where it is set up (a comment on
-/// an open issue for the same, where there is one), else as a link to
-/// open. `dry_run`: shown, nothing posted or asked.
-pub fn report(dir: &Path, dry_run: bool, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
-    let pending: Vec<Event> = load(dir).into_iter().filter(Event::pending).collect();
-    if pending.is_empty() {
-        writeln!(out, "nothing to report: no harness has changed under Relay")?;
-        return Ok(());
-    }
-    let gh = if dry_run { None } else { Gh::find() };
-    let n = pending.len();
-    for (i, e) in pending.iter().enumerate() {
-        let (title, body) = (title(e), body(e));
-        writeln!(out, "── issue {} of {n} ──\n\n{title}\n\n{body}", i + 1)?;
-        if dry_run {
-            writeln!(out, "(dry run: nothing posted)\n")?;
-            continue;
-        }
-        let file = dir.join("issue-body.md");
-        match &gh {
-            Some(gh) => {
-                if let Some((number, url)) = gh.existing(e) {
-                    writeln!(out, "An open issue reports this already: {url}")?;
-                    if ask(
-                        input,
-                        out,
-                        &format!("Add a comment with this count to #{number} on {}?", repo()),
-                    )? {
-                        std::fs::write(&file, comment(e))?;
-                        let said = gh.comment(number, &file)?;
-                        let at = if said.is_empty() { url } else { said };
-                        mark_reported(dir, &e.check, &e.version, &at)?;
-                        writeln!(out, "commented: {at}\n")?;
-                    } else {
-                        writeln!(out, "nothing posted\n")?;
-                    }
-                    continue;
-                }
-                if ask(input, out, &format!("Post this as an issue on {}?", repo()))? {
-                    std::fs::write(&file, &body)?;
-                    let url = gh.create(&title, &file)?;
-                    mark_reported(dir, &e.check, &e.version, &url)?;
-                    writeln!(out, "posted: {url}\n")?;
-                } else {
-                    writeln!(out, "nothing posted\n")?;
-                }
-            }
-            None => {
-                if ask(input, out, &format!("Post this as an issue on {}?", repo()))? {
-                    writeln!(
-                        out,
-                        "gh is not set up here, so open this link to post it yourself:\n\n{}\n",
-                        new_issue_url(&title, &body)
-                    )?;
-                    mark_reported(dir, &e.check, &e.version, "link shown")?;
-                } else {
-                    writeln!(out, "nothing posted\n")?;
-                }
-            }
-        }
-    }
-    let _ = std::fs::remove_file(dir.join("issue-body.md"));
-    Ok(())
 }
 
 /// `rl doctor`: the agents found, their versions and how each stands
@@ -776,28 +555,5 @@ Reported from `rl report`.
         assert!(expected("claude.cli.rm", "claude").contains("`claude rm`"));
         assert!(expected("codex.rpc.turn/start", "codex").contains("`turn/start`"));
         assert!(expected("codex.rpc.thread/delete", "codex").contains("`thread/delete`"));
-    }
-
-    #[test]
-    fn a_link_is_encoded_and_cut_short_to_fit() {
-        assert_eq!(encode("a b/c&d"), "a%20b%2Fc%26d");
-        let short = new_issue_url("drift: x", "body");
-        assert_eq!(
-            short,
-            format!(
-                "https://github.com/{}/issues/new?title=drift%3A%20x&labels=drift&body=body",
-                repo()
-            )
-        );
-        let long = "é".repeat(5000);
-        let url = new_issue_url("t", &long);
-        assert!(url.len() <= MAX_URL, "{}", url.len());
-        assert!(url.ends_with(&encode(CUT)), "says it was cut");
-        assert!(url.len() > MAX_URL - 20, "as much as fits");
-    }
-
-    #[test]
-    fn the_repo_is_cargos() {
-        assert_eq!(repo(), "instilled/relay");
     }
 }
