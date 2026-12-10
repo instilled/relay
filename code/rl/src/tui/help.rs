@@ -84,7 +84,7 @@ pub const KEYS: [Key; 32] = [
     key(Id::Project, "/project", "to add a project"),
     key(Id::PickTab, "tab", "for groups (picker)"),
     key(Id::Open, "/open path", "to read by path"),
-    key(Id::ReaderMove, "]/[ o / w", "to jump (reader)"),
+    key(Id::ReaderMove, "↑↓ ]/[ o / w", "to jump (reader)"),
     key(Id::ReaderNote, "v c s t", "to note (reader)"),
     key(Id::Annotate, "ctrl+g", "to answer its reply"),
     key(Id::Back, "esc", "to step back (reader)"),
@@ -193,7 +193,7 @@ fn width_of(s: &str) -> usize {
 }
 
 /// At least this much air after the widest entry in its column.
-const GAP: usize = 6;
+const GAP: usize = 5;
 /// No more columns than this, however wide the terminal.
 const MOST: usize = 4;
 

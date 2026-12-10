@@ -193,7 +193,7 @@ async fn open_shows_the_file_full_screen_under_its_context_and_esc_goes_back() {
     assert!(rows[3].starts_with("────"), "{s}");
     assert!(s.contains("Pre-warmed attach"), "{s}");
     assert!(
-        rows[29].starts_with(" j/k scroll · ]/[ heading · o outline · / find"),
+        rows[29].starts_with(" j/k scroll · ↑↓ paragraph · ]/[ heading · o outline"),
         "{s}"
     );
     // The text in the middle of a wide terminal, the scrollbar at its edge.
@@ -943,7 +943,12 @@ async fn ctrl_g_on_a_row_reads_its_last_reply_and_s_mails_the_notes_to_it() {
     let first = s.lines().next().unwrap();
     assert!(first.contains("claude · last reply · shop ⎇ trunk"), "{s}");
     assert!(s.contains("The login is fixed."), "{s}");
-    assert!(s.lines().last().unwrap().contains("s sends the notes to it"), "{s}");
+    // Wide, for the footer to have room for every hint.
+    let wide = screen(&app, 130, 30).join("\n");
+    assert!(
+        wide.lines().last().unwrap().contains("s sends the notes to it"),
+        "{wide}"
+    );
     // No one else to send them to, no copy to switch to.
     let only = Some(super::REPLY_ONLY);
     press(&mut app, KeyCode::Char('t'));
@@ -1020,4 +1025,42 @@ fn only_web_and_mail_links_are_handed_to_open() {
     ] {
         assert!(!web_link(no), "{no}");
     }
+}
+
+#[tokio::test]
+async fn down_picks_the_paragraph_on_top_then_moves_by_one() {
+    let f = fixture();
+    let (mut app, _) = opened(&f);
+    let on = |app: &App| app.reader.as_ref().unwrap().sel;
+    for _ in 0..40 {
+        if app.reader.as_ref().unwrap().block_on_top().unwrap_or(0) > 0 {
+            break;
+        }
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let b0 = app.reader.as_ref().unwrap().block_on_top().unwrap();
+    assert!(b0 > 0, "the fixture scrolls");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(on(&app), Some(super::Sel::on(b0)));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(on(&app), Some(super::Sel::on(b0 + 1)));
+    app.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert_eq!(on(&app), Some(super::Sel::on(b0)));
+    app.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+    assert_eq!(on(&app), Some(super::Sel::on(b0 + 1)));
+}
+
+#[tokio::test]
+async fn c_on_a_paragraph_with_a_note_edits_it() {
+    let f = fixture();
+    let (mut app, _) = opened(&f);
+    draft(&mut app, "first");
+    press(&mut app, KeyCode::Down);
+    assert!(shown(&app).contains("c edit"), "{}", shown(&app));
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "!");
+    press(&mut app, KeyCode::Enter);
+    let n = the_notes(&f);
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].text, "first!");
 }

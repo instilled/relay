@@ -63,9 +63,13 @@ impl App {
             _ if read => {
                 self.edit_refuses();
             }
+            KeyCode::Char('j') if ctrl => para(r, 1),
+            KeyCode::Char('k') if ctrl => para(r, -1),
             _ if ctrl => {}
-            KeyCode::Char('j') | KeyCode::Down => step(r, 1),
-            KeyCode::Char('k') | KeyCode::Up => step(r, -1),
+            KeyCode::Down => para(r, 1),
+            KeyCode::Up => para(r, -1),
+            KeyCode::Char('j') => step(r, 1),
+            KeyCode::Char('k') => step(r, -1),
             KeyCode::Char(' ') | KeyCode::PageDown => r.scroll(page),
             KeyCode::Char('b') | KeyCode::PageUp => r.scroll(-page),
             KeyCode::Char('g') | KeyCode::Home => r.top = 0,
@@ -96,6 +100,8 @@ impl App {
                 };
             }
             KeyCode::Char('c') => match r.sel {
+                // A noted paragraph: `c` changes its note.
+                Some(_) if r.note_here().is_some() => self.edit_note(),
                 Some(s) => {
                     r.input = Some(Input {
                         line: line::Line::default(),
@@ -491,6 +497,21 @@ fn step(r: &mut Reader, by: isize) {
     s.phrase = None;
     r.sel = Some(s);
     r.show_block(s.cursor);
+}
+
+/// `↑↓` and ctrl+j/k: the block cursor, one block at a time. With none
+/// yet, it starts on the block on top.
+fn para(r: &mut Reader, by: isize) {
+    let n = r.shown().doc.blocks.len();
+    let to = match r.sel {
+        Some(s) => s.cursor.saturating_add_signed(by).min(n.saturating_sub(1)),
+        None => match r.block_on_top() {
+            Some(b) => b,
+            None => return,
+        },
+    };
+    r.sel = Some(Sel::on(to));
+    r.show_block(to);
 }
 
 /// The pane's rows each heading starts on.
