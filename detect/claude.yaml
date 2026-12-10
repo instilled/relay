@@ -104,21 +104,6 @@ sessions:
 # `claude mcp add|remove --scope user`; Relay reads it to compare.
 mcp:
   file: ["$CLAUDE_CONFIG_DIR/.claude.json", "~/.claude.json"]
-# What `rl setup` sets in Claude's global config, the same file: `←` on an
-# empty prompt opens Claude's agents view, and Relay's list is that view, so
-# it is turned off: a plain key, as Relay reads no screen. Claude has no
-# command that sets it (`claude config` is gone), so Relay writes the key
-# itself, the rest of the file kept; `--check` says `check` while it is not
-# so. `--remove` leaves it.
-settings:
-  file: ["$CLAUDE_CONFIG_DIR/.claude.json", "~/.claude.json"]
-  set:
-    # `short` and `why`: how the setup wizard names it, and its reason.
-    - key: leftArrowOpensAgents
-      value: false
-      check: "← opens agents on"
-      short: "← back to list"
-      why: "← goes back to Relay's list"
 # What ctrl+g does in a session (Claude Code 2.1.339, 2026-12-08): it runs
 # $VISUAL on /tmp/claude-host-<uid>/claude-prompt-<uuid>.md, and what the
 # editor leaves there is the prompt. The last reply is the Stop hook's

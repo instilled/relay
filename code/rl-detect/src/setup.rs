@@ -1,7 +1,6 @@
 //! What `rl setup` does for one harness, part by part (`Harness::setup`):
 //! its user hooks (`user_hooks`), Relay's MCP server in its own list of
-//! servers (`mcp_entry`), and each key its profile's `settings` names in its
-//! own global config (`settings`). Each part says how it stands against what
+//! servers (`mcp_entry`). Each part says how it stands against what
 //! a run would leave (`need`, from its file alone: nothing written, no CLI
 //! run), puts it there (`apply`), and takes Relay's out again (`remove`).
 //!
@@ -17,7 +16,7 @@
 use crate::mcp_entry::{self, State, Want};
 use crate::registry::{Annotate, Via};
 use crate::sessions::UserHooks;
-use crate::{settings, user_hooks};
+use crate::user_hooks;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
 use std::ffi::OsString;
@@ -29,12 +28,6 @@ pub enum What {
     Hooks,
     /// The `relay` MCP server's entry.
     Mcp,
-    /// A key of the harness's own global config not as Relay sets it: the
-    /// key, and what its profile says of that (`← opens agents on`).
-    Setting {
-        key: String,
-        says: String,
-    },
     /// Relay's editor, for ctrl+g to annotate.
     Editor,
 }
@@ -44,7 +37,6 @@ impl std::fmt::Display for What {
         match self {
             What::Hooks => f.write_str("hooks"),
             What::Mcp => write!(f, "mcp {}", mcp_entry::SERVER),
-            What::Setting { says, .. } => f.write_str(says),
             What::Editor => f.write_str("ctrl+g annotate"),
         }
     }
@@ -52,13 +44,11 @@ impl std::fmt::Display for What {
 
 impl What {
     /// What it is called in `config.json`'s `setup.declined`, for the
-    /// harness `h`: `codex/hooks`, `codex/mcp`,
-    /// `claude/settings/leftArrowOpensAgents`, `claude/annotate`.
+    /// harness `h`: `codex/hooks`, `codex/mcp`, `claude/annotate`.
     pub fn id(&self, h: &str) -> String {
         match self {
             What::Hooks => format!("{h}/hooks"),
             What::Mcp => format!("{h}/mcp"),
-            What::Setting { key, .. } => format!("{h}/settings/{key}"),
             What::Editor => format!("{h}/annotate"),
         }
     }
@@ -71,8 +61,6 @@ pub enum Part {
     Hooks { hooks: UserHooks, file: PathBuf },
     /// Relay's MCP server, as its harness keeps it.
     Mcp(mcp_entry::Place),
-    /// One key its profile's `settings` names, in this file.
-    Setting { path: PathBuf, setting: settings::Setting },
     /// Relay's editor as `env.<var>` in this file, its user settings
     /// (`~/.claude/settings.json`); its value is `editor_value` of the `rl`
     /// a run is for.
@@ -84,10 +72,6 @@ impl Part {
         match self {
             Part::Hooks { .. } => What::Hooks,
             Part::Mcp(_) => What::Mcp,
-            Part::Setting { setting, .. } => What::Setting {
-                key: setting.key.clone(),
-                says: setting.check.clone(),
-            },
             Part::Editor { .. } => What::Editor,
         }
     }
@@ -97,7 +81,7 @@ impl Part {
         match self {
             Part::Hooks { file, .. } => file,
             Part::Mcp(m) => &m.path,
-            Part::Setting { path, .. } | Part::Editor { path, .. } => path,
+            Part::Editor { path, .. } => path,
         }
     }
 
@@ -137,7 +121,6 @@ impl Part {
                 }))
             }
             Part::Mcp(m) => m.need(want),
-            Part::Setting { path, setting } => Ok((!one(path, setting).need()?.is_empty()).then_some(State::Missing)),
             Part::Editor { path, var } => {
                 let doc = user_hooks::read(path)?.unwrap_or_default();
                 let now = env_of(&doc, path)?.and_then(|e| e.get(var.as_str()));
@@ -154,7 +137,6 @@ impl Part {
                 Ok(true)
             }
             Part::Mcp(m) => m.register(want).map(|()| true),
-            Part::Setting { path, setting } => Ok(!one(path, setting).apply()?.is_empty()),
             Part::Editor { .. } => self.apply_was(want).map(|(changed, _)| changed),
         }
     }
@@ -180,13 +162,12 @@ impl Part {
         Ok((true, had.filter(|h| !h.trim().is_empty() && !is_relays_editor(h))))
     }
 
-    /// Takes Relay's out: its hooks, its server, its editor. A setting
-    /// stays: it is yours by then. Whether anything changed.
+    /// Takes Relay's out: its hooks, its server, its editor. Whether
+    /// anything changed.
     pub fn remove(&self) -> Result<bool> {
         match self {
             Part::Hooks { hooks, file } => user_hooks::uninstall(file, hooks),
             Part::Mcp(m) => m.remove(),
-            Part::Setting { .. } => Ok(false),
             Part::Editor { .. } => self.remove_restoring(None),
         }
     }
@@ -225,14 +206,6 @@ impl Part {
         user_hooks::write(path, &doc)?;
         Ok(true)
     }
-
-    /// The value a setting is set to, for words: `false`.
-    pub fn value(&self) -> Option<String> {
-        match self {
-            Part::Setting { setting, .. } => Some(setting.value.to_string()),
-            _ => None,
-        }
-    }
 }
 
 /// Relay's editor, for the `rl` at `rl`: `'<rl>' edit`, quoted as the
@@ -259,15 +232,8 @@ fn env_of<'a>(doc: &'a Map<String, Value>, path: &Path) -> Result<Option<&'a Map
     }
 }
 
-fn one(path: &Path, setting: &settings::Setting) -> settings::Place {
-    settings::Place {
-        path: path.to_path_buf(),
-        set: vec![setting.clone()],
-    }
-}
-
 /// The parts of the harness `name`: its `hooks` in their file, its MCP
-/// `place`, its `settings` key by key, and last its editor where its
+/// `place`, and last its editor where its
 /// `annotate` goes through its user settings (the file its hooks go in) —
 /// each in its file as `env` finds it. An error where one's file is not
 /// known (`HOME` not set).
@@ -275,7 +241,6 @@ pub fn parts(
     name: &str,
     hooks: Option<&UserHooks>,
     mcp: Option<mcp_entry::Place>,
-    settings: Option<&settings::Settings>,
     annotate: Option<&Annotate>,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Vec<Part>> {
@@ -291,15 +256,6 @@ pub fn parts(
     }
     if let Some(m) = mcp {
         parts.push(Part::Mcp(m));
-    }
-    if let Some(s) = settings {
-        let path = s
-            .file(env)
-            .ok_or_else(|| anyhow!("{name}: HOME is not set, so where its global config is is not known"))?;
-        parts.extend(s.set.iter().map(|setting| Part::Setting {
-            path: path.clone(),
-            setting: setting.clone(),
-        }));
     }
     if let (Some(a), Some(hooks)) = (annotate.filter(|a| a.via == Via::UserSettings), hooks) {
         let path = hooks

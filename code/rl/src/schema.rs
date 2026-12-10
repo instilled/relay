@@ -174,8 +174,8 @@ const SETUP: &[Key] = &[
         "declined",
         Ty::Strs,
         "[]",
-        "Setup changes you unticked, never made until removed from here: `<harness>/hooks`, `<harness>/mcp`,`<harness>/settings/<key>`, `<harness>/annotate`.",
-        r#"["claude/settings/leftArrowOpensAgents"]"#,
+        "Setup changes you unticked, never made until removed from here: `<harness>/hooks`, `<harness>/mcp`, `<harness>/annotate`.",
+        r#"["codex/mcp"]"#,
     ),
     key(
         "annotate",

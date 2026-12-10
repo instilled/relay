@@ -86,7 +86,7 @@ pub struct Change {
     /// Ticked: to be made. Unticked, it is declined (`config.json`'s
     /// `setup.declined`, by `id`).
     pub on: bool,
-    /// `What::id`: `claude/settings/leftArrowOpensAgents`.
+    /// `What::id`: `claude/hooks`, `codex/mcp`.
     pub id: String,
 }
 
@@ -98,8 +98,8 @@ pub struct Harn {
     pub color: Option<(u8, u8, u8)>,
     /// Its binary is on this machine.
     pub found: bool,
-    /// What setup does for it, in short (`hooks`, `mcp relay`, `← back to
-    /// list`); empty, nothing.
+    /// What setup does for it, in short (`hooks`, `mcp relay`); empty,
+    /// nothing.
     pub does: Vec<String>,
     /// What a run would change for it (empty: set up), or why that could
     /// not be told. Empty for one not found.
@@ -249,9 +249,6 @@ pub fn does_of(p: &Profile) -> Vec<String> {
     if p.mcp.is_some() {
         v.push(format!("mcp {}", rl_detect::mcp_entry::SERVER));
     }
-    if let Some(s) = &p.settings {
-        v.extend(s.set.iter().map(|s| s.short.clone()));
-    }
     v
 }
 
@@ -270,16 +267,10 @@ pub fn changes_of(p: &Profile, need: Option<Need>, declined: &[String]) -> Vec<C
             let (label, why) = match &part.what {
                 What::Hooks => ("hook".to_string(), WHY_HOOKS.to_string()),
                 What::Mcp => (format!("mcp {}", rl_detect::mcp_entry::SERVER), WHY_MCP.to_string()),
-                What::Setting { key, says } => p
-                    .settings
-                    .as_ref()
-                    .and_then(|s| s.set.iter().find(|s| &s.key == key))
-                    .map(|s| (format!("{} {}", s.key, s.value), s.why.clone()))
-                    .unwrap_or_else(|| (says.clone(), "as Relay needs it".into())),
                 What::Editor => (What::Editor.to_string(), WHY_EDITOR.to_string()),
             };
             let (sign, why) = match (&part.what, &part.state) {
-                (What::Setting { .. } | What::Editor, _) => ('~', why),
+                (What::Editor, _) => ('~', why),
                 (_, State::Missing) => ('+', why),
                 (_, State::Stale { was: Some(was) }) => ('~', format!("it points at {was}")),
                 (_, State::Stale { was: None }) => ('~', "it is turned off".to_string()),
