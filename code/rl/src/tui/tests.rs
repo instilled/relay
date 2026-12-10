@@ -3077,19 +3077,33 @@ async fn reads_asked_for_while_one_runs_are_one_more_after_it() {
 
 // ---- space: the peek pane --------------------------------------------
 
-/// The peek pane as drawn at 100 by 30: its rule, then its lines, up to the
-/// rule over the command line. Empty where there is none.
+/// The peek pane as drawn at 100 by 30: its box from the top edge through
+/// the bottom one — or, where it takes a reply, the joint over the command
+/// line — the sides of its lines taken off and the empty rows under them
+/// dropped. Empty where there is none.
 fn pane(app: &App) -> Vec<String> {
     let rows = screen(app, 100, 30);
-    let rule = |r: &String| r.trim_end().chars().all(|c| c == '─');
-    let Some(at) = rows.iter().position(|r| r.starts_with("─ ") && !rule(r)) else {
+    let Some(at) = rows.iter().position(|r| r.starts_with("╭─")) else {
         return Vec::new();
     };
-    rows[at..]
+    let to = rows[at..]
         .iter()
-        .take_while(|r| !rule(r))
-        .map(|r| r.trim_end().to_string())
-        .collect()
+        .position(|r| r.starts_with("╰─") || r.starts_with("├─"))
+        .expect("a bottom edge")
+        + at;
+    let side = |r: &String| {
+        let r = r.trim_end();
+        let r = r.strip_prefix("│ ").or_else(|| r.strip_prefix('│')).unwrap_or(r);
+        r.strip_suffix('│').unwrap_or(r).trim_end().to_string()
+    };
+    let mut body: Vec<String> = rows[at + 1..to].iter().map(side).collect();
+    while body.last().is_some_and(|l| l.is_empty()) {
+        body.pop();
+    }
+    let mut out = vec![rows[at].trim_end().to_string()];
+    out.extend(body);
+    out.push(rows[to].trim_end().to_string());
+    out
 }
 
 /// Until the pane shows what the row under the cursor's harness said: each
@@ -3122,17 +3136,22 @@ async fn space_peeks_at_the_session_and_the_cursor_moving_peeks_at_the_next() {
     assert!(shown(&app).contains("space to peek"), "a session row's hint");
     assert!(pane(&app).is_empty(), "shut till asked");
     press(&mut app, KeyCode::Char(' '));
-    assert_eq!(pane(&app)[1..], ["  …"], "asked, not yet said");
+    assert_eq!(pane(&app)[1..2], ["…"], "asked, not yet said");
     peek_settles(&mut app).await;
     let p = pane(&app);
     assert!(
-        p[0].starts_with("─ fix the login · claude · needs input ──"),
+        p[0].starts_with("╭─ fix the login · claude · needs input ─"),
         "its name, harness and state: {p:?}"
     );
+    assert!(p[0].ends_with('╮'));
     assert_eq!(
-        p[1..],
-        ["  ab12cd34 is at work", "  step 2 of 3"],
+        p[1..p.len() - 1],
+        ["ab12cd34 is at work", "step 2 of 3"],
         "what `claude logs` printed, as its terminal showed it"
+    );
+    assert!(
+        p.last().unwrap().starts_with("├─"),
+        "it runs on around the command line: a reply goes to it"
     );
     let again = app
         .peek_due()
@@ -3150,18 +3169,18 @@ async fn space_peeks_at_the_session_and_the_cursor_moving_peeks_at_the_next() {
     // The cursor moved: the next row is peeked at once it settles, and what
     // the last said is not shown as its.
     on(&mut app, HELD);
-    assert!(pane(&app)[0].starts_with("─ shop-sh · sh"), "{:?}", pane(&app));
-    assert_eq!(pane(&app)[1..], ["  …"]);
+    assert!(pane(&app)[0].starts_with("╭─ shop-sh · sh"), "{:?}", pane(&app));
+    assert_eq!(pane(&app)[1..2], ["…"]);
     peek_settles(&mut app).await;
     let p = pane(&app);
     assert!(
-        p[1].starts_with("  shop-sh is not answering"),
+        p[1].starts_with("shop-sh is not answering"),
         "an ended one whose holder is gone: why, said {p:?}"
     );
     // Back, and asked again.
     on(&mut app, NATIVE);
     peek_settles(&mut app).await;
-    assert_eq!(pane(&app)[1..], ["  ab12cd34 is at work", "  step 2 of 3"]);
+    assert_eq!(pane(&app)[1..3], ["ab12cd34 is at work", "step 2 of 3"]);
     // Enter attaches as ever.
     press(&mut app, KeyCode::Enter);
     let hand = app.hand.take().expect("handed over");
@@ -3175,6 +3194,37 @@ async fn space_peeks_at_the_session_and_the_cursor_moving_peeks_at_the_next() {
     assert!(app.peek.is_some());
     press(&mut app, KeyCode::Char(' '));
     assert!(app.peek.is_none(), "space shuts it too");
+}
+
+#[tokio::test]
+async fn the_peek_box_is_coloured_by_state_and_its_lines_are_not_dim() {
+    use ratatui::style::Modifier;
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    let find = |app: &App, needle: &str| {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        t.draw(|fr| app.draw(fr)).unwrap();
+        let buf = t.backend().buffer().clone();
+        for y in 0..30 {
+            let row: Vec<&str> = (0..100).map(|x| buf[(x, y)].symbol()).collect();
+            let line = row.concat();
+            if let Some(i) = line.find(needle) {
+                let x = row.concat()[..i].chars().count() as u16;
+                return buf[(x, y)].clone();
+            }
+        }
+        panic!("no {needle} on screen");
+    };
+    let dots = find(&app, "…");
+    assert!(dots.modifier.contains(Modifier::DIM), "Relay's own words are quiet");
+    peek_settles(&mut app).await;
+    assert_eq!(find(&app, "╭").fg, super::theme::NEEDS, "the state's colour");
+    assert!(
+        !find(&app, "ab12cd34 is at work").modifier.contains(Modifier::DIM),
+        "the session's lines are not dim"
+    );
 }
 
 #[tokio::test]
@@ -3203,6 +3253,58 @@ async fn on_a_header_space_opens_no_pane_and_the_footer_says_why() {
 }
 
 #[tokio::test]
+async fn pgup_and_pgdn_scroll_the_peek_and_moving_on_starts_at_the_bottom() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    std::fs::write(f.repo.join("peek-lines"), "40").unwrap();
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    peek_settles(&mut app).await;
+    let last = |app: &App| {
+        let p = pane(app);
+        p[p.len() - 2].clone()
+    };
+    assert_eq!(last(&app), "line 40");
+    let key = app.peek_row().unwrap().key.clone();
+    press(&mut app, KeyCode::PageUp);
+    assert_ne!(last(&app), "line 40", "scrolled up");
+    assert_eq!(app.peek_row().unwrap().key, key, "the cursor stayed");
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(last(&app), "line 40");
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(last(&app), "line 40", "no further down than the bottom");
+    for _ in 0..10 {
+        press(&mut app, KeyCode::PageUp);
+    }
+    assert_eq!(pane(&app)[1], "line 1", "no further up than the first line");
+    press(&mut app, KeyCode::PageDown);
+    assert_ne!(pane(&app)[1], "line 1", "one page back down at once");
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::Down);
+    if app.peek_row().is_none_or(|r| r.key == key) {
+        press(&mut app, KeyCode::Up);
+    }
+    assert_ne!(app.peek_row().unwrap().key, key, "the cursor moved on");
+    peek_settles(&mut app).await;
+    assert_eq!(app.peek.as_ref().unwrap().back, 0);
+}
+
+#[tokio::test]
+async fn pgdn_pages_the_list_where_the_peek_is_open_on_no_pane() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    let _ = screen(&app, 100, 30);
+    let header = app.keys()[0].clone();
+    on(&mut app, &header);
+    let _ = screen(&app, 100, 30);
+    assert!(app.peek.is_some() && pane(&app).is_empty());
+    press(&mut app, KeyCode::PageDown);
+    assert_ne!(app.sel.as_ref(), Some(&header), "the list paged");
+}
+
+#[tokio::test]
 async fn a_slow_peek_never_holds_a_key_up() {
     let f = fixture();
     let mut app = list(&f).await;
@@ -3224,7 +3326,7 @@ async fn a_slow_peek_never_holds_a_key_up() {
     );
     // The row moved to is peeked at meanwhile, the slow one still on its way.
     peek_settles(&mut app).await;
-    assert!(pane(&app)[1].starts_with("  shop-sh is not answering"));
+    assert!(pane(&app)[1].starts_with("shop-sh is not answering"));
     assert!(
         at.elapsed() < std::time::Duration::from_millis(1500),
         "not after the slow one: {:?}",
@@ -3235,7 +3337,7 @@ async fn a_slow_peek_never_holds_a_key_up() {
     let late = app.peeks.join_next().await.unwrap().unwrap();
     assert_eq!(late.0, NATIVE);
     app.peeked(late);
-    assert!(pane(&app)[1].starts_with("  shop-sh is not answering"));
+    assert!(pane(&app)[1].starts_with("shop-sh is not answering"));
 }
 
 #[tokio::test]
@@ -3280,6 +3382,349 @@ async fn slash_config_mails_the_agent_under_the_cursor_and_refuses_a_shell_or_no
     );
     assert_eq!(f.home.path().join("config.json"), f.home.config_json());
     assert_eq!(app.flashing(), Some("sent to fix the login"));
+}
+
+/// The peek open on `key`, drawn once so the pane has its height.
+fn peeking(app: &mut App, key: &str) {
+    on(app, key);
+    press(app, KeyCode::Char(' '));
+    let _ = screen(app, 100, 30);
+}
+
+#[tokio::test]
+async fn a_line_typed_in_peek_is_mailed_to_the_session() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    let rows = app.rows.len();
+    typed(&mut app, "use 3000");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let got = crate::store::mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].from, "you");
+    assert_eq!(got[0].text, "use 3000");
+    assert!(app.cmd.is_empty());
+    assert_eq!(app.flashing(), Some("sent to fix the login"));
+    assert_eq!(app.rows.len(), rows, "no session started");
+}
+
+#[tokio::test]
+async fn a_reply_keeps_its_topic_words_and_files_nothing() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "consume topic:orders first");
+    assert!(
+        !shown(&app).contains("· in orders"),
+        "a reply files nothing: {}",
+        shown(&app)
+    );
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let got = crate::store::mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].text, "consume topic:orders first", "its words, as typed");
+    assert!(app.config.list.topic_of.is_empty());
+    assert!(app.config.list.topics.is_empty());
+}
+
+#[tokio::test]
+async fn a_reply_keeps_its_lines() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "a");
+    key_with(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    typed(&mut app, "b");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let got = crate::store::mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].text, "a\nb");
+}
+
+#[tokio::test]
+async fn a_command_in_peek_is_still_a_command() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    run(&mut app, "/colour red");
+    app.finish().await;
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    let colors = Config::load(&f.home).unwrap().list.colors;
+    assert_eq!(colors.get(NATIVE).map(String::as_str), Some("red"));
+}
+
+#[tokio::test]
+async fn no_pane_no_reply() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    on(&mut app, NATIVE);
+    press(&mut app, KeyCode::Char(' '));
+    let _ = screen(&app, 100, 12);
+    assert!(app.peek.is_some() && app.reply_to().is_none(), "no room for the pane");
+    typed(&mut app, "hello");
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.flashing().is_some_and(|s| s.starts_with("starting")),
+        "{:?}",
+        app.flashing()
+    );
+    app.finish().await;
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    assert!(app.cmd.is_empty(), "the line went to start an agent");
+}
+
+#[tokio::test]
+async fn a_blank_reply_is_not_sent_and_a_failed_one_comes_back_to_the_line() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    app.cmd.line.insert("   ");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    assert!(app.cmd.is_empty(), "cleared");
+    let hand = app.hand.take().expect("attached, as on an empty line");
+    assert_eq!(hand.key, NATIVE);
+    app.done(super::app::Done {
+        unsent: Some("use 3000".into()),
+        ..super::app::Done::said("reply not sent: no")
+    });
+    assert_eq!(app.cmd.line.text(), "use 3000");
+}
+
+#[tokio::test]
+async fn enter_on_an_empty_line_in_peek_attaches() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    peeking(&mut app, NATIVE);
+    press(&mut app, KeyCode::Enter);
+    let hand = app.hand.take().expect("handed over");
+    assert_eq!(hand.key, NATIVE);
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+}
+
+#[tokio::test]
+async fn a_permission_prompt_is_attached_to_not_mailed() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    for r in app.rows.iter_mut().filter(|r| r.key == NATIVE) {
+        r.summary = Some("permission prompt".into());
+        r.state = rl_core::state::RunState::NeedsInput;
+    }
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "yes");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert!(crate::store::mail::waiting(&f.home, "s-1").is_empty());
+    assert_eq!(
+        app.flashing(),
+        Some("it waits on a permission prompt · enter on an empty line attaches to approve")
+    );
+    assert_eq!(app.cmd.line.text(), "yes");
+}
+
+#[tokio::test]
+async fn a_summary_that_only_mentions_a_permission_still_takes_a_reply() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    for r in app.rows.iter_mut().filter(|r| r.key == NATIVE) {
+        r.summary = Some("fix file permission checks".into());
+        r.state = rl_core::state::RunState::NeedsInput;
+    }
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "use 0644");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let got = crate::store::mail::waiting(&f.home, "s-1");
+    assert_eq!(got.len(), 1, "a task's words, not a prompt: {:?}", app.flashing());
+    assert_eq!(got[0].text, "use 0644");
+}
+
+#[tokio::test]
+async fn tab_completes_nothing_in_a_reply() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "use cla");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.cmd.line.text(), "use cla", "words for a session, not a program");
+}
+
+#[tokio::test]
+async fn the_peek_box_wraps_the_prompt_while_it_takes_a_reply() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.harnesses = |_| None;
+    peeking(&mut app, NATIVE);
+    let line_at = |rows: &[String]| rows.iter().rposition(|r| r.contains('❯')).expect("the prompt");
+    let rows = screen(&app, 100, 30);
+    let at = line_at(&rows);
+    let (over, line, under) = (&rows[at - 1], &rows[at], rows[at + 1].trim_end());
+    assert!(over.starts_with("├─") && over.trim_end().ends_with('┤'), "{over}");
+    assert!(
+        !rows[..at - 1].iter().any(|r| r.starts_with("╰─")),
+        "the pane has no bottom edge of its own: {rows:#?}"
+    );
+    assert!(line.starts_with("│ ❯ ") && line.trim_end().ends_with('│'), "{line}");
+    assert!(line.contains("reply to fix the login"), "{line}");
+    assert!(
+        under.starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter attach · esc close ─") && under.ends_with('╯'),
+        "{under}"
+    );
+    typed(&mut app, "use 3000");
+    let rows = screen(&app, 100, 30);
+    let at = line_at(&rows);
+    let line = rows[at].trim_end();
+    assert!(line.contains("❯ use 3000"), "{line}");
+    assert!(line.ends_with("reply to fix the login │"), "{line}");
+    assert!(
+        rows[at + 1].starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter send · esc clear ─"),
+        "{}",
+        rows[at + 1]
+    );
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    t.draw(|fr| app.draw(fr)).unwrap();
+    let x = rows[at].chars().position(|c| c == '❯').unwrap() as u16;
+    assert_eq!(
+        t.backend().buffer()[(x, at as u16)].fg,
+        super::theme::NEEDS,
+        "the prompt in the box's colour"
+    );
+    key_with(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    typed(&mut app, "b");
+    let rows = screen(&app, 100, 30);
+    let at = line_at(&rows) + 1;
+    assert!(
+        rows[at].starts_with('│') && rows[at].trim_end().ends_with('│') && rows[at].contains("b"),
+        "each of its rows inside the box: {rows:#?}"
+    );
+    assert!(rows[at + 1].starts_with("╰─ "), "{}", rows[at + 1]);
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.peek_row().map(|r| r.key.as_str()), Some(HELD), "the row over it");
+    let rows = screen(&app, 100, 30);
+    assert!(
+        !rows.iter().any(|r| r.starts_with("├─") || r.starts_with("╰─ ↑↓")),
+        "a shell takes no reply: {rows:#?}"
+    );
+    let at = line_at(&rows);
+    assert!(rows[at].starts_with(" ❯ use 3000"), "{}", rows[at]);
+    assert!(!rows[at].contains("reply to"), "{}", rows[at]);
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    t.draw(|fr| app.draw(fr)).unwrap();
+    assert_eq!(
+        t.backend().buffer()[(1, at as u16)].fg,
+        super::theme::accent().fg.unwrap()
+    );
+    let label = app.detected().map(|d| d.label()).expect("what it would start");
+    assert!(rows[at].trim_end().ends_with(&label), "{}", rows[at]);
+}
+
+#[tokio::test]
+async fn the_reply_box_says_a_permission_prompt_is_attached_to() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    for r in app.rows.iter_mut().filter(|r| r.key == NATIVE) {
+        r.summary = Some("permission prompt".into());
+        r.state = RunState::NeedsInput;
+    }
+    peeking(&mut app, NATIVE);
+    let rows = screen(&app, 100, 30);
+    let line = rows.iter().rfind(|r| r.contains('❯')).expect("the prompt");
+    assert!(
+        line.contains("attach to approve: it waits on a permission prompt"),
+        "{line}"
+    );
+    assert!(foot_edge(&app).starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter attach · esc close ─"));
+    typed(&mut app, "yes");
+    let rows = screen(&app, 100, 30);
+    let line = rows.iter().rfind(|r| r.contains('❯')).expect("the prompt");
+    assert!(!line.contains("reply to"), "nothing goes to it: {line}");
+    let edge = foot_edge(&app);
+    assert!(
+        edge.starts_with("╰─ ↑↓ session · pgup/pgdn scroll · esc clear · enter on an empty line attaches ─")
+            && edge.ends_with('╯'),
+        "{edge}"
+    );
+}
+
+/// The row under the command line, as drawn at 100 by 30.
+fn foot_edge(app: &App) -> String {
+    let rows = screen(app, 100, 30);
+    let at = rows.iter().rposition(|r| r.contains('❯')).expect("the prompt");
+    rows[at + app.line_h() as usize].trim_end().to_string()
+}
+
+#[tokio::test]
+async fn a_command_in_the_reply_box_says_it_runs() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    peeking(&mut app, NATIVE);
+    typed(&mut app, "/colour red");
+    let label = app.detected().map(|d| d.label()).expect("what it would run");
+    let rows = screen(&app, 100, 30);
+    let line = rows.iter().rfind(|r| r.contains('❯')).expect("the prompt");
+    assert!(line.trim_end().ends_with(&format!("{label} │")), "{line}");
+    assert!(!line.contains("reply to"), "{line}");
+    assert!(
+        foot_edge(&app).starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter run · esc clear ─"),
+        "{}",
+        foot_edge(&app)
+    );
+}
+
+#[tokio::test]
+async fn a_blank_line_in_the_reply_box_reads_as_an_empty_one() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    peeking(&mut app, NATIVE);
+    app.cmd.line.insert("   ");
+    let rows = screen(&app, 100, 30);
+    let line = rows.iter().rfind(|r| r.contains('❯')).expect("the prompt");
+    assert!(line.contains("reply to fix the login"), "{line}");
+    assert!(
+        !line.trim_end().ends_with("reply to fix the login │"),
+        "no label: {line}"
+    );
+    assert!(
+        foot_edge(&app).starts_with("╰─ ↑↓ session · pgup/pgdn scroll · enter attach · esc close ─"),
+        "{}",
+        foot_edge(&app)
+    );
+}
+
+#[tokio::test]
+async fn the_reply_box_is_plain_where_its_keys_do_not_fit_and_gone_while_searching() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    peeking(&mut app, NATIVE);
+    let rows = screen(&app, 50, 30);
+    let at = rows.iter().rposition(|r| r.contains('❯')).expect("the prompt");
+    assert!(rows[at].starts_with("│ ❯ "), "still a reply: {}", rows[at]);
+    assert_eq!(rows[at + 1], format!("╰{}╯", "─".repeat(48)));
+    app.open_search();
+    let rows = screen(&app, 100, 30);
+    assert!(
+        !rows.iter().any(|r| r.starts_with("├─") || r.starts_with("╰─ ↑↓")),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.starts_with("╰─")),
+        "the pane closes its own box: {rows:#?}"
+    );
 }
 
 /// The names the `/` menu lists, in order, and the one lit.
@@ -3424,6 +3869,60 @@ async fn on_a_small_terminal_the_menu_covers_no_row_under_the_cursor() {
             .count();
         assert!((1..=super::menu::MOST).contains(&menu_rows), "{}", s.join("\n"));
     }
+}
+
+#[tokio::test]
+async fn ctrl_n_goes_to_the_next_that_needs_you() {
+    use rl_core::state::RunState;
+    let f = fixture();
+    let mut app = list(&f).await;
+    let mut second = waiting(&f.repo);
+    second.id = "0a1b2c3d".into();
+    second.session_id = "s-2".into();
+    app.set_native(vec![waiting(&f.repo), second]);
+    let rows: Vec<String> = app.rows.iter().map(|r| r.key.clone()).collect();
+    assert!(rows.len() >= 3, "{rows:?}");
+    for r in app.rows.iter_mut() {
+        r.state = RunState::Working;
+    }
+    let order = app.keys();
+    let sessions: Vec<String> = order.iter().filter(|k| rows.contains(k)).cloned().collect();
+    let (a, b, c) = (sessions[0].clone(), sessions[1].clone(), sessions[2].clone());
+    for r in app.rows.iter_mut().filter(|r| r.key == a || r.key == c) {
+        r.state = RunState::NeedsInput;
+    }
+    app.rebuild();
+    let at = |app: &App| app.sel.clone().unwrap();
+    // From a working row, onto the one below that needs you; then the next;
+    // then round.
+    on(&mut app, &b);
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), c);
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), a);
+    // With text on the line it is still the list's key.
+    typed(&mut app, "hello");
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), c);
+    assert_eq!(app.cmd.line.text(), "hello");
+    // Nothing needs you: it says so and stays.
+    app.cmd.clear();
+    for r in app.rows.iter_mut() {
+        r.state = RunState::Working;
+    }
+    app.rebuild();
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), c);
+    assert_eq!(app.flashing(), Some("nothing needs you"));
+    // On the only one that does: it says so, and stays.
+    for r in app.rows.iter_mut().filter(|r| r.key == a) {
+        r.state = RunState::NeedsInput;
+    }
+    app.rebuild();
+    on(&mut app, &a);
+    key_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(at(&app), a);
+    assert_eq!(app.flashing(), Some("nothing else needs you"));
 }
 
 /// A file standing in for the list's own `rl`, an hour old, and a watch on it.
