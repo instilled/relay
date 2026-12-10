@@ -217,6 +217,13 @@ const SETUP: &[Key] = &[
         "Your shell's `$VISUAL` (else `$EDITOR`) as `rl setup` found it, where Claude's settings had no editor of yours: what `rl edit` opens a file that is not a prompt in, inside Claude. Never put back into Claude's settings; `rl setup --remove` clears it. Kept by `rl setup`.",
         r#""code -w""#,
     ),
+    key(
+        "update",
+        Ty::Enum(&["auto", "notify", "off"]),
+        "null",
+        "How a release install keeps up with new releases. `auto`: once a day, while the list runs, Relay asks GitHub for the latest release and installs it (`/whatsnew` says what arrived). `notify`: it asks, and the footer says a release is out (`/update` installs it). `off`: GitHub is never asked. Unset: as `notify`. Set by `rl setup`'s \"Updates\" step. A build from a checkout never updates itself.",
+        r#""auto""#,
+    ),
 ];
 
 const KEYS: &[Key] = &[

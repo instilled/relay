@@ -3300,7 +3300,7 @@ async fn slash_lists_every_command_and_typing_narrows_them() {
     assert_eq!(lit, Some("colour"), "what tab takes first");
     let s = screen(&app, 100, 40).join("\n");
     assert!(s.contains("/colour <colour>") && s.contains("to colour"), "{s}");
-    assert!(s.contains("… 13 more"), "{s}");
+    assert!(s.contains("… 15 more"), "{s}");
     typed(&mut app, "co");
     assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
     let s = shown(&app);

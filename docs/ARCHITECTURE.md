@@ -52,6 +52,16 @@ empty), no fallbacks:
   passed over with a footer line. Holders are not restarted: they keep their `rl-session`; the new
   list attaches to them and starts new ones from the `rl-session` beside it.
 
+**An update** (`update.rs`, `tui/update.rs`) is how a new build arrives for a release install. While
+the list runs, a task looks every hour whether a day has passed since the last check (none for a
+`dev` build, none with `setup.update: off`). If so, it asks GitHub's API for the latest release
+with `curl`, writes its notes to `update/whats-new.md` and keeps what it found in
+`update/state.json`. A tag of a day not before ours, and not ours, is newer. With `auto` (or
+`/update`, `rl update`), the release's own `install.sh` runs with `--version <tag> --bin-dir
+<this rl's folder>`: its copy-beside-then-rename is the new build `rebuilt` notices. The footer
+reads the state file (by its mtime, as drift's) and says `updated to relay … · /whatsnew` or
+`relay … is out · /update`.
+
 | crate | holds |
 | --- | --- |
 | `rl-core` | home paths (`Home`), atomic writes, state words, time |

@@ -126,12 +126,38 @@ pub struct SetupPrefs {
     /// hide your shell's `VISUAL`. Never put back into them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor_found: Option<String>,
+    /// How a release install keeps up with new releases (`crate::update`):
+    /// set by `rl setup`'s "Updates" step. None (never asked): as
+    /// `Notify`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateMode>,
 }
 
 impl SetupPrefs {
     fn is_empty(&self) -> bool {
-        self.declined.is_empty() && !self.annotate && self.editor_was.is_none() && self.editor_found.is_none()
+        self.declined.is_empty()
+            && !self.annotate
+            && self.editor_was.is_none()
+            && self.editor_found.is_none()
+            && self.update.is_none()
     }
+
+    /// How updates go: `update`, else `Notify`.
+    pub fn update_mode(&self) -> UpdateMode {
+        self.update.unwrap_or(UpdateMode::Notify)
+    }
+}
+
+/// How a release install keeps up with new releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateMode {
+    /// Checked once a day while the list runs, and installed.
+    Auto,
+    /// Checked once a day; the footer says a release is out (`/update`).
+    Notify,
+    /// Never checked.
+    Off,
 }
 
 /// How the list groups its rows.
@@ -460,6 +486,7 @@ pub(crate) fn full_file() -> serde_json::Value {
             annotate: true,
             editor_was: Some("hx".into()),
             editor_found: Some("code -w".into()),
+            update: Some(UpdateMode::Auto),
         },
         list,
         keys: KeysFile {

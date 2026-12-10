@@ -774,6 +774,9 @@ impl App {
         if let Some(n) = self.rebuilt_notice() {
             hints.insert(0, n);
         }
+        if let Some(n) = self.update_notice() {
+            hints.insert(0, n);
+        }
         // An ignore regex of yours that is none: passed over, and said.
         if let Some(n) = self.ignore.notice() {
             hints.insert(0, n);
