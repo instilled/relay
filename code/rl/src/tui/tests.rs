@@ -205,8 +205,62 @@ async fn ctrl_s_groups_by_state_and_back_and_is_kept() {
     assert!(row_of(&s, "fix the login").contains("shop › fix the login"), "{s}");
     assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::State);
     ctrl(&mut app, 's');
+    ctrl(&mut app, 's');
     assert!(shown(&app).contains("⎇ trunk"));
     assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::Project);
+}
+
+#[tokio::test]
+async fn ctrl_s_cycles_project_state_topic() {
+    use ratatui::style::Modifier;
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic(NATIVE, Some("billing"));
+    });
+    let grouping = |f: &Fixture| Config::load(&f.home).unwrap().list.grouping;
+    ctrl(&mut app, 's');
+    assert_eq!(grouping(&f), Grouping::State);
+    let wide = |app: &App| screen(app, 300, 30).join("\n");
+    assert!(wide(&app).contains("ctrl+s to group by topic"), "{}", wide(&app));
+    ctrl(&mut app, 's');
+    assert_eq!(grouping(&f), Grouping::Topic);
+    let s = shown(&app);
+    assert!(s.lines().take(6).any(|l| l.contains("by topic")), "{s}");
+    assert!(wide(&app).contains("ctrl+s to group by project"), "{}", wide(&app));
+    let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t:?} not in\n{s}"));
+    assert!(
+        at("billing") < at("fix the login") && at("fix the login") < at("no topic"),
+        "{s}"
+    );
+    assert!(at("no topic") < at("shop-sh"), "{s}");
+    assert!(!s.contains("⎇ trunk"), "no project headers by topic: {s}");
+    // A row says its project, as by state.
+    assert!(row_of(&s, "fix the login").contains("shop › fix the login"), "{s}");
+    // The topic's header in its colour; no topic's, dim.
+    let (buf, x, y) = cells_of(&app, "billing");
+    assert_eq!(buf[(x, y)].fg, crate::tui::theme::picked("red").unwrap());
+    let (buf, x, y) = cells_of(&app, "no topic");
+    assert!(buf[(x, y)].modifier.contains(Modifier::DIM));
+    // The view survives a restart.
+    let blob = serde_json::to_string(&app.resume()).unwrap();
+    let mut again = list(&f).await;
+    again.resume_from(&blob);
+    assert_eq!(again.prefs().grouping, Grouping::Topic);
+    // And round to the projects.
+    ctrl(&mut app, 's');
+    assert_eq!(grouping(&f), Grouping::Project);
+    assert!(shown(&app).contains("⎇ trunk"));
+    // `/group topic` goes straight there; `/group` alone cycles on.
+    run(&mut app, "/group topic");
+    assert_eq!(grouping(&f), Grouping::Topic);
+    run(&mut app, "/group state");
+    assert_eq!(grouping(&f), Grouping::State);
+    run(&mut app, "/group project");
+    assert_eq!(grouping(&f), Grouping::Project);
+    run(&mut app, "/group sideways");
+    assert!(shown(&app).contains("/group takes nothing, or project or state or topic"));
+    assert_eq!(grouping(&f), Grouping::Project);
 }
 
 #[tokio::test]
@@ -471,6 +525,9 @@ async fn the_list_built_once_is_never_stale() {
     fresh(&app);
     assert!(shown(&app).contains("Needs input"));
     ctrl(&mut app, 's');
+    fresh(&app);
+    assert!(shown(&app).contains("no topic"));
+    ctrl(&mut app, 's');
     on(&mut app, NATIVE);
     run(&mut app, "/rename the login");
     fresh(&app);
@@ -733,6 +790,22 @@ async fn r_removes_a_claude_session_and_its_row_goes_with_what_was_kept_for_it()
         Config::load(&f.home).unwrap().list.pins.is_empty(),
         "its pin goes with it"
     );
+}
+
+#[tokio::test]
+async fn removing_a_session_alone_in_its_topic_takes_the_topic_with_it() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    app.change_prefs(|p| {
+        p.set_topic(NATIVE, Some("billing"));
+    });
+    assert_eq!(app.config.list.topics.len(), 1);
+    ctrl(&mut app, 'x');
+    ctrl(&mut app, 'x');
+    press(&mut app, KeyCode::Char('r'));
+    app.finish().await;
+    assert!(app.config.list.topics.is_empty() && app.config.list.topic_of.is_empty());
 }
 
 #[tokio::test]
@@ -1181,6 +1254,143 @@ async fn a_pull_request_reads_as_its_number() {
     let s = shown(&app);
     assert!(row_of(&s, "fix the login").contains("#1358"), "{s}");
     assert!(app.prs.is_empty(), "the badges off: gh is not asked");
+}
+
+/// Three of Claude's sessions: `migrate invoices` in billing with PR #42,
+/// `sso spike` in auth with none, `flaky e2e` in no topic with PR #57.
+async fn filed(f: &Fixture) -> App {
+    let mut app = list(f).await;
+    let one = |id: &str, name: &str, pr: Option<u64>| {
+        let mut r = waiting(&f.repo);
+        r.id = id.into();
+        r.session_id = format!("s-{id}");
+        r.name = name.into();
+        r.summary = Some("moves rows to the new invoices table".into());
+        r.pr = pr.map(|n| crate::sources::Pr {
+            number: n,
+            href: format!("https://x/pull/{n}"),
+        });
+        r
+    };
+    app.set_native(vec![
+        one("aaaa1111", "migrate invoices", Some(42)),
+        one("bbbb2222", "sso spike", None),
+        one("cccc3333", "flaky e2e", Some(57)),
+    ]);
+    app.change_prefs(|p| {
+        p.set_topic("n:claude:aaaa1111", Some("billing"));
+        p.set_topic("n:claude:bbbb2222", Some("auth"));
+    });
+    app
+}
+
+/// Where `text` starts on `row`, in characters.
+fn col_in(row: &str, text: &str) -> usize {
+    let at = row.find(text).unwrap_or_else(|| panic!("{text:?} not in {row:?}"));
+    row[..at].chars().count()
+}
+
+#[tokio::test]
+async fn the_topic_badge_stands_beside_the_pr_in_aligned_columns() {
+    let f = fixture();
+    let mut app = filed(&f).await;
+    let check = |app: &App| {
+        let s = screen(app, 120, 30).join("\n");
+        let (billing, auth, flaky) = (
+            row_of(&s, "migrate invoices"),
+            row_of(&s, "sso spike"),
+            row_of(&s, "flaky e2e"),
+        );
+        let topic = col_in(billing, "billing");
+        assert_eq!(col_in(auth, "auth"), topic, "{s}");
+        let pr = col_in(billing, "#42");
+        assert_eq!(col_in(flaky, "#57"), pr, "{s}");
+        assert!(topic < pr, "the topic before the #N: {s}");
+        assert!(!auth.contains('#'), "{s}");
+        let blank = |row: &str, from: usize, to: usize| row.chars().skip(from).take(to - from).all(|c| c == ' ');
+        assert!(blank(flaky, topic, pr), "no topic, blank: {s}");
+        assert!(blank(auth, pr, pr + 3), "no PR, blank: {s}");
+        // In the topic's colour.
+        let color = crate::tui::theme::picked(&app.config.list.topics[0].color).unwrap();
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        t.draw(|fr| app.draw(fr)).unwrap();
+        let buf = t.backend().buffer().clone();
+        let y = s.lines().position(|l| l.contains("migrate invoices")).unwrap() as u16;
+        let x = (0..113u16)
+            .find(|&x| (x..x + 7).map(|x| buf[(x, y)].symbol()).collect::<String>() == "billing")
+            .expect("billing drawn");
+        assert_eq!(buf[(x, y)].fg, color);
+        assert_eq!(buf[(x + 6, y)].fg, color);
+    };
+    check(&app);
+    // By state, the same.
+    ctrl(&mut app, 's');
+    assert_eq!(app.prefs().grouping, Grouping::State);
+    check(&app);
+    // By topic, the headers say it: no badge.
+    ctrl(&mut app, 's');
+    assert_eq!(app.prefs().grouping, Grouping::Topic);
+    let s = screen(&app, 120, 30).join("\n");
+    assert!(!row_of(&s, "migrate invoices").contains("billing"), "{s}");
+    assert!(row_of(&s, "migrate invoices").contains("#42"), "{s}");
+    // A pinned row stands above the headers: it wears its topic.
+    app.change_prefs(|p| p.pins.push("n:claude:aaaa1111".into()));
+    let s = screen(&app, 120, 30).join("\n");
+    assert!(row_of(&s, "migrate invoices").contains("billing"), "{s}");
+    assert!(!row_of(&s, "sso spike").contains("auth"), "{s}");
+}
+
+#[tokio::test]
+async fn a_long_topic_is_cut_to_the_cap() {
+    let f = fixture();
+    let mut app = filed(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic("n:claude:aaaa1111", Some("a-very-long-topic-name"));
+    });
+    let s = screen(&app, 120, 30).join("\n");
+    let row = row_of(&s, "migrate invoices");
+    assert!(row.contains("a-very-long…  #42"), "{s}");
+    assert_eq!(
+        col_in(row_of(&s, "sso spike"), "auth"),
+        col_in(row, "a-very-long…"),
+        "{s}"
+    );
+}
+
+#[tokio::test]
+async fn at_80_columns_the_summary_goes_first_then_the_topic() {
+    let f = fixture();
+    let app = filed(&f).await;
+    let s = screen(&app, 80, 30).join("\n");
+    let row = row_of(&s, "migrate invoices");
+    assert!(
+        !row.contains("moves rows to the new invoices table") && row.contains("moves"),
+        "the summary cut: {s}"
+    );
+    assert!(row.contains("billing  #42"), "{s}");
+    let s = screen(&app, 50, 30).join("\n");
+    let row = row_of(&s, "migrate");
+    assert!(
+        !row.contains("billing") && row.contains("#42"),
+        "the topic gone, the #N kept: {s}"
+    );
+}
+
+#[tokio::test]
+async fn topic_in_a_search_narrows_to_it_in_every_view() {
+    let f = fixture();
+    let mut app = filed(&f).await;
+    ctrl(&mut app, 'f');
+    typed(&mut app, "topic:B");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.search.as_ref().unwrap().line.text(), "topic:billing ");
+    for g in [Grouping::Project, Grouping::State, Grouping::Topic] {
+        app.change_prefs(|p| p.grouping = g);
+        let s = screen(&app, 120, 30).join("\n");
+        assert!(s.contains("migrate invoices"), "{s}");
+        assert!(!s.contains("sso spike") && !s.contains("flaky e2e"), "{s}");
+        assert!(!s.contains("shop-sh"), "{s}");
+    }
 }
 
 #[tokio::test]
@@ -1902,6 +2112,8 @@ async fn slash_pin_hide_agents_and_group_do_what_their_keys_do() {
     assert!(!Config::load(&f.home).unwrap().list.show_shells);
     run(&mut app, "/group");
     assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::State);
+    run(&mut app, "/group");
+    assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::Topic);
     run(&mut app, "/group");
     assert_eq!(Config::load(&f.home).unwrap().list.grouping, Grouping::Project);
     run(&mut app, "/pin now");
@@ -3089,7 +3301,7 @@ async fn slash_lists_every_command_and_typing_narrows_them() {
     assert_eq!(lit, Some("colour"), "what tab takes first");
     let s = screen(&app, 100, 40).join("\n");
     assert!(s.contains("/colour <colour>") && s.contains("to colour"), "{s}");
-    assert!(s.contains("… 12 more"), "{s}");
+    assert!(s.contains("… 13 more"), "{s}");
     typed(&mut app, "co");
     assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
     let s = shown(&app);
@@ -3311,4 +3523,213 @@ async fn slash_restart_waits_while_work_is_under_way() {
     typed(&mut app, "/restart");
     press(&mut app, KeyCode::Enter);
     assert!(app.restarting, "once it is done");
+}
+
+#[tokio::test]
+async fn slash_topic_files_and_unfiles_a_session() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let of = |app: &App, key: &str| app.config.list.topic_of.get(key).cloned();
+    on(&mut app, NATIVE);
+    run(&mut app, "/topic billing");
+    assert_eq!(of(&app, NATIVE).as_deref(), Some("billing"));
+    assert_eq!(app.flashing(), Some("fix the login is in billing"));
+    on(&mut app, HELD);
+    run(&mut app, "/topic Billing");
+    assert_eq!(of(&app, HELD).as_deref(), Some("billing"), "kept as first spelled");
+    assert_eq!(app.flashing(), Some("shop-sh is in billing"));
+    on(&mut app, NATIVE);
+    run(&mut app, "/topic");
+    assert_eq!(of(&app, NATIVE), None);
+    assert_eq!(app.flashing(), Some("fix the login is in no topic"));
+    run(&mut app, "/topic a b");
+    assert_eq!(app.flashing(), Some("a topic is one word"));
+    assert_eq!(of(&app, NATIVE), None, "nothing changes");
+    press(&mut app, KeyCode::Esc);
+    on(&mut app, &format!("g:{}", f.repo.display()));
+    run(&mut app, "/topic billing");
+    assert_eq!(app.flashing(), Some("/topic files a session · put the cursor on one"));
+    on(&mut app, NATIVE);
+    typed(&mut app, "/topic b");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.cmd.line.text(),
+        "/topic billing ",
+        "a whole word, as /rename leaves one"
+    );
+}
+
+#[tokio::test]
+async fn colour_on_a_topic_header_colours_the_topic() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic(NATIVE, Some("billing"));
+        p.grouping = crate::config::Grouping::Topic;
+    });
+    on(&mut app, "t:billing");
+    run(&mut app, "/colour cyan");
+    let color = |app: &App| app.config.list.topics[0].color.clone();
+    assert_eq!(color(&app), "cyan");
+    run(&mut app, "/colour");
+    assert_eq!(color(&app), "red", "alone, the next of the palette");
+    run(&mut app, "/colour none");
+    assert_eq!(color(&app), "red", "a topic keeps a colour");
+    on(&mut app, "t:");
+    run(&mut app, "/colour blue");
+    assert_eq!(color(&app), "red");
+    assert!(app.config.list.colors.is_empty());
+}
+
+#[tokio::test]
+async fn shift_arrows_move_topics_not_rows_in_the_topic_view() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic(HELD, Some("billing"));
+        p.set_topic(NATIVE, Some("auth"));
+        p.grouping = crate::config::Grouping::Topic;
+    });
+    let names = |app: &App| -> Vec<String> { app.config.list.topics.iter().map(|t| t.name.clone()).collect() };
+    assert_eq!(names(&app), ["billing", "auth"]);
+    on(&mut app, "t:auth");
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(names(&app), ["auth", "billing"]);
+    assert_eq!(Config::load(&f.home).unwrap().list.topics[0].name, "auth");
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(app.flashing(), Some("already the first topic"));
+    on(&mut app, NATIVE);
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(app.flashing(), Some("rows move in the project view"));
+    assert_eq!(names(&app), ["auth", "billing"]);
+}
+
+/// The key Claude's stand-in gives what it starts in its background.
+const STARTED: &str = "n:claude:0a1b2c3d";
+
+#[tokio::test]
+async fn a_line_that_starts_nothing_says_no_topic_and_completion_skips_the_word() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    typed(&mut app, "agy hi topic:billing");
+    let row = line_row(&app);
+    assert!(row.contains("agy not found") && !row.contains(" in billing"), "{row}");
+    press(&mut app, KeyCode::Esc);
+    typed(&mut app, "topic:billing cla");
+    assert_eq!(app.cmd.ghost.as_deref(), Some("ude"), "the harness, as the first word");
+}
+
+#[tokio::test]
+async fn a_topic_word_anywhere_files_what_the_line_starts() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    typed(&mut app, "claude do this topic:billing");
+    let row = line_row(&app);
+    assert!(row.contains("agent · claude · in billing"), "{row}");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert_eq!(ran_in(&f.repo), ["--bg", "do this"], "the word is not in the prompt");
+    assert_eq!(
+        app.config.list.topic_of.get(STARTED).map(String::as_str),
+        Some("billing")
+    );
+    assert_eq!(
+        Config::load(&f.home)
+            .unwrap()
+            .list
+            .topic_of
+            .get(STARTED)
+            .map(String::as_str),
+        Some("billing"),
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn typing_in_a_topic_starts_in_it() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.started_in = f.repo.clone();
+    app.change_prefs(|p| {
+        p.set_topic(NATIVE, Some("billing"));
+        p.grouping = Grouping::Topic;
+    });
+    // On `no topic`: nothing is filed.
+    on(&mut app, "t:");
+    typed(&mut app, "claude fix it");
+    let row = line_row(&app);
+    assert!(row.contains("agent · claude") && !row.contains(" in "), "{row}");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert_eq!(app.config.list.topic_of.get(STARTED), None);
+    // On the topic's header, and on a row in it.
+    on(&mut app, "t:billing");
+    typed(&mut app, "claude fix it");
+    assert!(
+        line_row(&app).contains("agent · claude · in billing"),
+        "{}",
+        line_row(&app)
+    );
+    press(&mut app, KeyCode::Esc);
+    on(&mut app, NATIVE);
+    typed(&mut app, "claude fix it");
+    assert!(
+        line_row(&app).contains("agent · claude · in billing"),
+        "{}",
+        line_row(&app)
+    );
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert_eq!(ran_in(&f.repo), ["--bg", "fix it"]);
+    assert_eq!(
+        app.config.list.topic_of.get(STARTED).map(String::as_str),
+        Some("billing")
+    );
+}
+
+#[tokio::test]
+async fn a_topic_word_beats_the_view() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.change_prefs(|p| {
+        p.set_topic(NATIVE, Some("billing"));
+        p.grouping = Grouping::Topic;
+    });
+    on(&mut app, NATIVE);
+    typed(&mut app, "claude x topic:auth");
+    let row = line_row(&app);
+    assert!(row.contains("agent · claude · in auth"), "{row}");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    assert_eq!(ran_in(&f.repo), ["--bg", "x"]);
+    assert_eq!(app.config.list.topic_of.get(STARTED).map(String::as_str), Some("auth"));
+}
+
+#[tokio::test]
+async fn topic_is_not_taken_from_a_command() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, HELD);
+    typed(&mut app, "/rename x topic:billing");
+    assert!(!line_row(&app).contains(" in billing"), "{}", line_row(&app));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.config.list.names.get(HELD).map(String::as_str),
+        Some("x topic:billing")
+    );
+    assert!(app.config.list.topic_of.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_start_files_nothing() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    app.awaiting = Some(STARTED.into());
+    app.done(super::app::Done {
+        topic: Some("billing".into()),
+        ..super::app::Done::gave_up("start claude: not logged in")
+    });
+    assert!(app.config.list.topic_of.is_empty());
+    assert!(app.config.list.topics.is_empty());
 }

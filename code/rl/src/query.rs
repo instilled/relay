@@ -8,9 +8,10 @@
 //! - `is:` a state — `failed`, `going`, `done`, `stopped`, `needs`, `pinned`, `hidden`;
 //! - `kind:` what it is — `agent`, `shell`, `command`; or `kind:<agent>`
 //!   (`claude`, `codex`, `antigravity`): that agent's sessions, wherever they are;
-//! - `on:` a git branch — the one a folder is on.
+//! - `on:` a git branch — the one a folder is on;
+//! - `topic:` the topic a session is filed under.
 //!
-//! Values match by prefix (`is:fail`, `kind:ag`), so the list narrows as
+//! Values match by prefix (`is:fail`, `kind:ag`, `topic:bill`), so the list narrows as
 //! you type; names (`in:`, `on:`) anywhere in them.
 //!
 //! As you type, the cursor goes to what the words name best (`ranked`), and
@@ -19,7 +20,7 @@
 //! Pure: parsing, matching, ranking and completing. Nothing about the panel.
 
 /// The token names, in the order completion offers them.
-pub const TOKENS: [&str; 4] = ["in:", "is:", "kind:", "on:"];
+pub const TOKENS: [&str; 5] = ["in:", "is:", "kind:", "on:", "topic:"];
 
 /// What `is:` takes.
 pub const STATES: [&str; 7] = ["failed", "going", "done", "stopped", "needs", "pinned", "hidden"];
@@ -35,6 +36,7 @@ pub struct Query {
     is: Vec<String>,
     kind: Vec<String>,
     on: Vec<String>,
+    topic: Vec<String>,
 }
 
 /// One thing the search is put to, described in the words it matches on.
@@ -50,6 +52,8 @@ pub struct Subject<'a> {
     pub kind: Vec<&'a str>,
     /// The git branch it is on.
     pub on: Option<&'a str>,
+    /// The topic it is filed under.
+    pub topic: Option<&'a str>,
 }
 
 impl Query {
@@ -62,6 +66,7 @@ impl Query {
                 Some(("is", v)) => Some((&mut q.is, v)),
                 Some(("kind", v)) => Some((&mut q.kind, v)),
                 Some(("on", v)) => Some((&mut q.on, v)),
+                Some(("topic", v)) => Some((&mut q.topic, v)),
                 _ => None,
             };
             match into {
@@ -74,10 +79,10 @@ impl Query {
         q
     }
 
-    /// Whether it asks about what things are — state, kind — which a
-    /// project header on its own is none of.
+    /// Whether it asks about what things are — state, kind, topic — which
+    /// a project header on its own is none of.
     pub fn picks_rows(&self) -> bool {
-        !(self.is.is_empty() && self.kind.is_empty())
+        !(self.is.is_empty() && self.kind.is_empty() && self.topic.is_empty())
     }
 
     pub fn hits(&self, s: &Subject) -> bool {
@@ -92,6 +97,10 @@ impl Query {
                 .iter()
                 .all(|v| s.kind.iter().any(|x| x.starts_with(v.as_str())))
             && self.on.iter().all(|v| s.on.is_some_and(|b| has(b, v)))
+            && self
+                .topic
+                .iter()
+                .all(|v| s.topic.is_some_and(|t| t.to_lowercase().starts_with(v.as_str())))
     }
 
     /// A project header with nothing under it that hit: shown when the search
@@ -108,8 +117,15 @@ impl Query {
 
 /// What `tab` offers for the word at the end of a search: the token names, or
 /// a token's values — `in:` the projects, `on:` the branches, `kind:` the
-/// `kinds` given (the list's, with the agents' names), else `KINDS`.
-pub fn complete(word: &str, projects: &[String], branches: &[String], kinds: &[String]) -> Vec<String> {
+/// `kinds` given (the list's, with the agents' names), else `KINDS`;
+/// `topic:` the topics.
+pub fn complete(
+    word: &str,
+    projects: &[String],
+    branches: &[String],
+    kinds: &[String],
+    topics: &[String],
+) -> Vec<String> {
     let w = word.to_lowercase();
     let Some((name, v)) = w.split_once(':') else {
         return TOKENS
@@ -124,6 +140,7 @@ pub fn complete(word: &str, projects: &[String], branches: &[String], kinds: &[S
         "kind" => kinds.to_vec(),
         "in" => projects.to_vec(),
         "on" => branches.to_vec(),
+        "topic" => topics.to_vec(),
         _ => return vec![],
     };
     let mut out: Vec<String> = values
@@ -260,7 +277,25 @@ mod tests {
             is: vec!["failed"],
             kind: vec!["agent", "claude"],
             on: Some("feat/search"),
+            topic: None,
         }
+    }
+
+    #[test]
+    fn topic_picks_the_rows_filed_under_it() {
+        let filed = |topic| Subject {
+            topic,
+            ..run("cargo test", "api")
+        };
+        let q = Query::parse("topic:Billing");
+        assert!(q.hits(&filed(Some("billing"))), "any case");
+        assert!(q.hits(&filed(Some("BILLING"))));
+        assert!(!q.hits(&filed(Some("auth"))));
+        assert!(!q.hits(&filed(None)), "no topic, no hit");
+        assert!(q.picks_rows(), "a project alone is filed under none");
+        let topics = vec!["billing".to_string(), "auth".to_string()];
+        assert_eq!(complete("topic:b", &[], &[], &[], &topics), ["topic:billing"]);
+        assert_eq!(complete("t", &[], &[], &[], &topics), ["topic:"]);
     }
 
     #[test]
@@ -315,7 +350,7 @@ mod tests {
     fn tab_offers_names_then_values() {
         let projects = vec!["api".to_string(), "web".to_string()];
         let branches = vec!["main".to_string(), "feat".to_string(), "main".to_string()];
-        let c = |w| complete(w, &projects, &branches, &[]);
+        let c = |w| complete(w, &projects, &branches, &[], &[]);
         assert_eq!(c("i"), ["in:", "is:"]);
         assert_eq!(c("is:f"), ["is:failed"]);
         assert_eq!(c("in:"), ["in:api", "in:web"]);
@@ -325,7 +360,7 @@ mod tests {
         assert_eq!(c("kind:").len(), KINDS.len(), "the list's kinds");
         let kinds = vec!["agent".to_string(), "claude".to_string(), "codex".to_string()];
         assert_eq!(
-            complete("kind:c", &projects, &branches, &kinds),
+            complete("kind:c", &projects, &branches, &kinds, &[]),
             ["kind:claude", "kind:codex"],
             "the kinds given, when there are any"
         );

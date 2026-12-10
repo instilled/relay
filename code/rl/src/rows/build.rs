@@ -3,7 +3,8 @@
 use super::*;
 
 /// What a search matches a row on: its words, its project, how it stands,
-/// and what it is — an agent, and whose (`kind:claude`).
+/// and what it is — an agent, and whose (`kind:claude`) — and the topic
+/// it is filed under.
 pub fn subject<'a>(
     r: &'a Row,
     title: &'a str,
@@ -11,6 +12,7 @@ pub fn subject<'a>(
     on: Option<&'a str>,
     pinned: bool,
     hidden: bool,
+    topic: Option<&'a str>,
 ) -> Subject<'a> {
     let mut is = vec![is_word(r.state)];
     if pinned {
@@ -33,6 +35,7 @@ pub fn subject<'a>(
         is,
         kind,
         on,
+        topic,
     }
 }
 
@@ -75,6 +78,7 @@ pub fn head(folder: &Path, names: &Names, checkouts: &Checkouts, attention: usiz
         to_read: 0,
         empty: false,
         heading: None,
+        color: None,
     }
 }
 
@@ -97,11 +101,13 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
     // off the list now. Its header hints at them.
     let mut buried: HashMap<PathBuf, usize> = HashMap::new();
     let mut buried_under: HashMap<Heading, usize> = HashMap::new();
+    let mut buried_in: HashMap<Option<String>, usize> = HashMap::new();
     // Of those, how many wait for a file to be read.
     let mut buried_to_read: HashMap<PathBuf, usize> = HashMap::new();
     let mut bury = |project: &Path, r: &Row| {
         *buried.entry(project.to_path_buf()).or_insert(0) += 1;
         *buried_under.entry(Heading::of_row(r)).or_insert(0) += 1;
+        *buried_in.entry(topic_of(r, prefs)).or_insert(0) += 1;
         if to_read(r) {
             *buried_to_read.entry(project.to_path_buf()).or_insert(0) += 1;
         }
@@ -124,6 +130,7 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
                 on,
                 is_pinned,
                 since.is_some(),
+                prefs.topic(&r.key).map(|t| t.name.as_str()),
             ))
         };
         let kept = keeps(r, prefs.show_agents, prefs.show_shells);
@@ -160,6 +167,7 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
     match prefs.grouping {
         Grouping::Project => lines.extend(by_project(groups, (&buried, &buried_to_read), &held, cx, &query)),
         Grouping::State => lines.extend(by_state(groups, &buried_under)),
+        Grouping::Topic => lines.extend(by_topic(groups, &buried_in, prefs)),
     }
     lines
 }
@@ -256,6 +264,42 @@ fn by_state<'a>(groups: Vec<(PathBuf, Vec<&'a Row>)>, buried: &HashMap<Heading, 
             continue;
         }
         lines.push(Line::Group(Head::heading(heading, attention)));
+        lines.extend(under.into_iter().map(Line::Session));
+    }
+    lines
+}
+
+/// The topic a row is filed under, if it is one of the topics in use.
+fn topic_of(r: &Row, prefs: &ListPrefs) -> Option<String> {
+    prefs.topic(&r.key).map(|t| t.name.clone())
+}
+
+/// Each topic in the order they stand, then `no topic`, each with its rows
+/// as the state view orders them: needs you first, then oldest first. A
+/// topic with nothing under it and nothing buried is left out.
+fn by_topic<'a>(
+    groups: Vec<(PathBuf, Vec<&'a Row>)>,
+    buried: &HashMap<Option<String>, usize>,
+    prefs: &ListPrefs,
+) -> Vec<Line<'a>> {
+    let mut all: Vec<&'a Row> = groups.into_iter().flat_map(|(_, rows)| rows).collect();
+    all.sort_by_cached_key(|r| (Heading::of_row(r), came(r)));
+    let topics = prefs
+        .topics
+        .iter()
+        .map(|t| (Some(t.name.as_str()), Some(t.color.as_str())));
+    let mut lines = Vec::new();
+    for (name, color) in topics.chain([(None, None)]) {
+        let attention = buried.get(&name.map(String::from)).copied().unwrap_or(0);
+        let under: Vec<&'a Row> = all
+            .iter()
+            .copied()
+            .filter(|r| topic_of(r, prefs).as_deref() == name)
+            .collect();
+        if under.is_empty() && attention == 0 {
+            continue;
+        }
+        lines.push(Line::Group(Head::topic(name, color, attention)));
         lines.extend(under.into_iter().map(Line::Session));
     }
     lines
