@@ -249,6 +249,7 @@ impl ListPrefs {
         if let Some(t) = self.topic_of.remove(from) {
             self.topic_of.entry(to.to_string()).or_insert(t);
         }
+        self.prune_topics();
         self.hidden.retain(|h| h.key != from);
         self.hidden.push(Hidden {
             key: from.to_string(),
@@ -495,6 +496,16 @@ pub(crate) fn default_file() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carry_onto_a_row_with_a_topic_lets_go_of_the_sources_emptied_one() {
+        let mut p = ListPrefs::default();
+        p.set_topic("r:a", Some("billing"));
+        p.set_topic("r:b", Some("auth"));
+        p.carry("r:a", "r:b", Timestamp::now());
+        assert_eq!(p.topic_of.get("r:b").map(String::as_str), Some("auth"));
+        assert!(p.topics.iter().all(|t| t.name != "billing"), "no row names it");
+    }
 
     #[test]
     fn topics_are_one_per_row_and_kept_while_a_row_names_them() {

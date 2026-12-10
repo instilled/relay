@@ -6,7 +6,7 @@ pub fn valid(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// A line without its `topic:<name>` words, and the last valid name found.
@@ -20,6 +20,7 @@ pub fn take(line: &str) -> (String, Option<String>) {
     let mut out = String::with_capacity(line.len());
     let mut found = None;
     let mut rest = line;
+    let mut held = "";
     while !rest.is_empty() {
         let space = rest.len() - rest.trim_start().len();
         let (gap, word_on) = rest.split_at(space);
@@ -28,15 +29,19 @@ pub fn take(line: &str) -> (String, Option<String>) {
         match word.strip_prefix("topic:").filter(|n| valid(n)) {
             Some(name) => {
                 found = Some(name.to_string());
-                // The gap before it stays only where something went before
-                // and something follows.
-                if !out.is_empty() && !after.trim().is_empty() {
-                    out.push_str(gap);
+                // Of the gaps around the removed words, the longest stays.
+                if held.len() < gap.len() {
+                    held = gap;
                 }
-                rest = after.trim_start();
+                rest = after;
             }
             None => {
-                out.push_str(gap);
+                out.push_str(if held.len() > gap.len() && !out.is_empty() {
+                    held
+                } else {
+                    gap
+                });
+                held = "";
                 out.push_str(word);
                 rest = after;
             }
@@ -72,6 +77,12 @@ mod tests {
             take("agy do topic:billing this"),
             ("agy do this".into(), Some("billing".into()))
         );
+        assert_eq!(
+            take("a topic:x\n\nb"),
+            ("a\n\nb".into(), Some("x".into())),
+            "the longer gap stays"
+        );
+        assert!(!valid("é"));
         assert_eq!(take("agy topic:a topic:b x"), ("agy x".into(), Some("b".into())));
     }
 
