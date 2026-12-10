@@ -729,6 +729,9 @@ impl App {
         if self.command_menu().is_some_and(|(cmds, _)| cmds.is_empty()) {
             return "no such command · esc clears".into();
         }
+        if self.command_menu().is_some() {
+            return "↑↓ picks a command · enter runs it on the row · tab completes · esc clears".into();
+        }
         if super::slash::is_command(self.cmd.line.text()) {
             return "enter runs it on the row · tab completes · ↑↓ picks the row · esc clears".into();
         }
