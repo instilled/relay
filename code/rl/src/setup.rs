@@ -6,10 +6,7 @@
 //! mcp`, which owns `~/.gemini/config/mcp_config.json`; Codex's, and that
 //! of a profile whose `mcp` names no CLI, are written into their own files
 //! (`rl_detect::mcp_entry`).
-//! Last, the keys a harness's profile `settings` names in its own global
-//! config (Claude's `leftArrowOpensAgents: false`), written into the file by
-//! `rl_detect::settings`: Claude has no command that sets them.
-//! Then ctrl+g annotate: Relay's editor as `env.VISUAL` in Claude's user
+//! Last, ctrl+g annotate: Relay's editor as `env.VISUAL` in Claude's user
 //! settings (`What::Editor`), `setup.annotate` turned on, and the editor it
 //! replaced kept as `setup.editor_was` — where there was none of yours,
 //! your shell's `$VISUAL` (else `$EDITOR`) as `setup.editor_found`, a
@@ -17,8 +14,7 @@
 //! declined `claude/annotate`. Edits keep everything else in them; a file
 //! that does not read is left as it was. `--remove` takes out only Relay's
 //! hooks, server and editor (`editor_was` put back where it is not Relay's
-//! own), clears both, deletes `replies/`, and turns annotate off; the
-//! settings stay.
+//! own), clears both, deletes `replies/`, and turns annotate off.
 //!
 //! Each part answers "would a run change this?" from its files alone
 //! (`Place::need`); a run writes only what that names, and `--check`
@@ -268,13 +264,9 @@ pub struct Part {
     pub file: String,
 }
 
-/// `hooks missing`, `mcp relay stale (points at /old/rl)`, `← opens agents
-/// on`.
+/// `hooks missing`, `mcp relay stale (points at /old/rl)`.
 impl std::fmt::Display for Part {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let What::Setting { says, .. } = &self.what {
-            return f.write_str(says);
-        }
         match &self.state {
             State::Missing => write!(f, "{} missing", self.what),
             State::Stale { was: None } => write!(f, "{} stale", self.what),
@@ -420,11 +412,7 @@ pub fn apply(home: &Home, name: &str, what: &What, host: &Host) -> Result<String
     let h = harness::of(profile, (host.bin_of)(profile));
     let place = Place::of(h.as_ref(), &env)?;
     let want = want(home, &host.rl_bin, &env);
-    let same = |p: &&Piece| match (p.what(), what) {
-        (What::Setting { key: a, .. }, What::Setting { key: b, .. }) => a == *b,
-        (a, b) => a == *b,
-    };
-    let Some(p) = place.parts.iter().find(same) else {
+    let Some(p) = place.parts.iter().find(|p| p.what() == *what) else {
         bail!("{name}: has no {what} to set up");
     };
     let (changed, was) = p.apply_was(&want).with_context(|| name.to_string())?;
@@ -434,9 +422,8 @@ pub fn apply(home: &Home, name: &str, what: &What, host: &Host) -> Result<String
     Ok(match p.what() {
         What::Hooks => "hooks installed".into(),
         What::Mcp => format!("mcp {SERVER} registered"),
-        What::Setting { key, .. } if changed => format!("{key} set to {}", p.value().unwrap_or_default()),
         What::Editor if changed => "ctrl+g annotate set".into(),
-        What::Setting { .. } | What::Editor => "already set".into(),
+        What::Editor => "already set".into(),
     })
 }
 
@@ -520,7 +507,6 @@ fn one(
                     What::Hooks => parts.push("hooks removed".to_string()),
                     What::Mcp => parts.push(mcp_line(p, "removed")),
                     What::Editor => parts.push(format!("ctrl+g annotate removed ({})", tilde(p.file(), env))),
-                    What::Setting { .. } => {}
                 }
             }
         }
@@ -541,21 +527,13 @@ fn one(
                     p.apply(want).with_context(|| name.to_string())?;
                     parts.push(mcp_line(p, "registered"));
                 }
-                What::Setting { .. } | What::Editor => {}
+                What::Editor => {}
             }
         }
     }
     // Last, and as the file is now: a harness's own CLI may have just
-    // written the same file (its hooks, the editor's).
+    // written the same file (its hooks).
     if !remove {
-        for p in place.parts.iter().filter(|p| matches!(p.what(), What::Setting { .. })) {
-            if p.apply(want).with_context(|| name.to_string())?
-                && let What::Setting { key, .. } = p.what()
-            {
-                let value = p.value().unwrap_or_default();
-                parts.push(format!("{key} set to {value} ({})", tilde(p.file(), env)));
-            }
-        }
         for p in place.parts.iter().filter(|p| p.what() == What::Editor) {
             let (changed, had) = p.apply_was(want).with_context(|| name.to_string())?;
             if changed {
@@ -774,13 +752,15 @@ mod tests {
         assert!(
             lines.contains(
                 &"claude: hooks installed · mcp relay registered (~/.claude.json) · \
-                  leftArrowOpensAgents set to false (~/.claude.json) · \
                   ctrl+g annotate set (~/.claude/settings.json)"
                     .to_string()
             ),
             "{lines:?}"
         );
-        assert_eq!(f.json(".claude.json")["leftArrowOpensAgents"], json!(false));
+        assert!(
+            f.json(".claude.json").get("leftArrowOpensAgents").is_none(),
+            "Relay sets no key of Claude's"
+        );
         assert!(lines.iter().any(|l| l.starts_with("codex: hooks installed")));
         assert!(lines.iter().all(|l| !l.contains("skill")), "{lines:?}");
         for dir in [".claude", ".codex", ".agents", ".gemini", ".gemini/config"] {
@@ -870,7 +850,7 @@ mod tests {
             f.check(RL),
             [
                 "antigravity: hooks missing · mcp relay missing",
-                "claude: hooks missing · mcp relay missing · ← opens agents on · ctrl+g annotate missing",
+                "claude: hooks missing · mcp relay missing · ctrl+g annotate missing",
                 "codex: hooks missing · mcp relay missing",
             ]
         );
@@ -878,7 +858,7 @@ mod tests {
         let claude = &f.try_check(&["claude"], RL).unwrap()[0];
         assert_eq!(
             claude.touches(),
-            "claude: ~/.claude/settings.json (hooks, ctrl+g annotate) · ~/.claude.json (mcp relay, ← opens agents on)"
+            "claude: ~/.claude/settings.json (hooks, ctrl+g annotate) · ~/.claude.json (mcp relay)"
         );
         assert!(f.claude_calls().is_empty() && f.agy_calls().is_empty(), "no CLI run");
         let codex = &f.try_check(&["codex"], RL).unwrap()[0];
@@ -956,13 +936,6 @@ mod tests {
         );
         assert_eq!(host.need_of(&f.home, "codex").unwrap(), None);
 
-        let claude = host.need_of(&f.home, "claude").unwrap().unwrap();
-        let setting = claude.items[claude.items.len() - 2].what.clone();
-        assert_eq!(
-            apply(&f.home, "claude", &setting, &host).unwrap(),
-            "leftArrowOpensAgents set to false"
-        );
-        assert!(f.claude_calls().is_empty(), "a setting runs no claude");
         assert_eq!(
             apply(&f.home, "claude", &What::Editor, &host).unwrap(),
             "ctrl+g annotate set"
@@ -971,16 +944,8 @@ mod tests {
         assert!(Config::load(&f.home).unwrap().setup.annotate, "and turned on");
         std::fs::remove_file(f.home.config_json()).unwrap();
         assert!(
-            apply(
-                &f.home,
-                "codex",
-                &What::Setting {
-                    key: "x".into(),
-                    says: "x".into()
-                },
-                &host
-            )
-            .is_err()
+            apply(&f.home, "codex", &What::Editor, &host).is_err(),
+            "codex has no editor to set"
         );
 
         assert!(!f.home.config_json().exists());
@@ -993,26 +958,25 @@ mod tests {
     #[test]
     fn a_declined_change_is_neither_made_nor_named_until_ticked_again() {
         let f = Fixture::new();
-        let left = "claude/settings/leftArrowOpensAgents".to_string();
-        set_declined(&f.home, std::slice::from_ref(&left), &[]).unwrap();
-        assert_eq!(declined(&f.home).unwrap(), std::slice::from_ref(&left));
+        let mcp = "codex/mcp".to_string();
+        set_declined(&f.home, std::slice::from_ref(&mcp), &[]).unwrap();
+        assert_eq!(declined(&f.home).unwrap(), std::slice::from_ref(&mcp));
         assert!(
-            f.check(RL)
-                .contains(&"claude: hooks missing · mcp relay missing · ctrl+g annotate missing".to_string()),
+            f.check(RL).contains(&"codex: hooks missing".to_string()),
             "{:?}",
             f.check(RL)
         );
         f.run(&[], false);
         assert!(f.check(RL).is_empty(), "set up, but for what was declined");
-        assert!(f.json(".claude.json").get("leftArrowOpensAgents").is_none());
+        assert!(!f.dir.join(".codex/config.toml").exists(), "declined: not made");
         // The wizard still sees it, to show it unticked.
-        let all = f.host().need_of(&f.home, "claude").unwrap().unwrap();
+        let all = f.host().need_of(&f.home, "codex").unwrap().unwrap();
         assert_eq!(all.items.len(), 1);
-        assert_eq!(all.items[0].what.id("claude"), left);
+        assert_eq!(all.items[0].what.id("codex"), mcp);
 
-        set_declined(&f.home, &[], std::slice::from_ref(&left)).unwrap();
+        set_declined(&f.home, &[], std::slice::from_ref(&mcp)).unwrap();
         assert!(declined(&f.home).unwrap().is_empty());
-        assert_eq!(f.check(RL), ["claude: ← opens agents on"]);
+        assert_eq!(f.check(RL), ["codex: mcp relay missing"]);
     }
 
     #[test]
@@ -1223,47 +1187,6 @@ mod tests {
     }
 
     #[test]
-    fn claudes_left_arrow_is_turned_off_keeping_the_rest_and_left_off_on_remove() {
-        let f = Fixture::new();
-        f.run(&["claude"], false);
-        // As the real `claude` leaves it: its own keys, the shortcut on.
-        let mut doc = f.json(".claude.json");
-        doc["numStartups"] = json!(7);
-        doc["leftArrowOpensAgents"] = json!(true);
-        f.put(".claude.json", &doc.to_string());
-        let check = |f: &Fixture| -> Vec<String> {
-            f.try_check(&["claude"], RL)
-                .unwrap()
-                .iter()
-                .map(Need::to_string)
-                .collect()
-        };
-        assert_eq!(check(&f), ["claude: ← opens agents on"]);
-        assert_eq!(
-            f.run(&["claude"], false),
-            ["claude: leftArrowOpensAgents set to false (~/.claude.json)"]
-        );
-        let doc = f.json(".claude.json");
-        assert_eq!(doc["leftArrowOpensAgents"], json!(false));
-        assert_eq!(doc["numStartups"], json!(7), "the rest kept");
-        assert_eq!(doc["mcpServers"]["relay"]["command"], json!(RL));
-        assert!(check(&f).is_empty());
-        assert_eq!(
-            f.claude_calls().len(),
-            2,
-            "no claude run for it: one remove, one add, the first time"
-        );
-        // Taking Relay out leaves it: it is yours by then. (The stand-in
-        // `claude mcp remove` keeps no other key; the real one does.)
-        let removed = f.run(&["claude"], true);
-        assert_eq!(
-            removed,
-            ["claude: hooks removed · mcp relay removed (~/.claude.json) · \
-              ctrl+g annotate removed (~/.claude/settings.json)"]
-        );
-    }
-
-    #[test]
     fn setup_yes_applies_annotate_unless_declined() {
         let f = Fixture::new();
         f.put(".claude/settings.json", r#"{"model": "opus"}"#);
@@ -1283,9 +1206,10 @@ mod tests {
 
         // `--check` names it while it is not so.
         let g = Fixture::new();
-        assert!(g.check(RL).contains(
-            &"claude: hooks missing · mcp relay missing · ← opens agents on · ctrl+g annotate missing".to_string()
-        ));
+        assert!(
+            g.check(RL)
+                .contains(&"claude: hooks missing · mcp relay missing · ctrl+g annotate missing".to_string())
+        );
 
         // Declined: neither made, nor named, nor turned on.
         set_declined(&g.home, &["claude/annotate".to_string()], &[]).unwrap();
@@ -1375,13 +1299,6 @@ mod tests {
         .unwrap();
         assert_eq!(changes(&r), 2, "{r:?}");
         assert!(other.join("c/.claude.json").exists() && other.join("c/settings.json").exists());
-        let global: Value =
-            serde_json::from_str(&std::fs::read_to_string(other.join("c/.claude.json")).unwrap()).unwrap();
-        assert_eq!(
-            global["leftArrowOpensAgents"],
-            json!(false),
-            "its global config there too"
-        );
         assert!(other.join("x/config.toml").exists() && other.join("x/hooks.json").exists());
         assert!(!f.dir.join(".claude.json").exists() && !f.dir.join(".codex").exists());
     }

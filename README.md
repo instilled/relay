@@ -97,8 +97,6 @@ setup does:
   `~/.claude/settings.json` (a `VISUAL` you had is kept and put back; without one, your shell's `$VISUAL`, else
   `$EDITOR`, is kept as `setup.editor_found` for `rl edit` to open other files in, and never written back), and
   Codex's and agy's editor variable in the terminals Relay starts or attaches. Undo it by unticking the step in `rl setup`, or with `rl setup --remove`.
-- for Claude, sets `leftArrowOpensAgents: false` in `~/.claude.json`, so `←` doesn't open Claude's
-  agents view: Relay's list is that view.
 - writes `config.schema.json` and `config.md` beside `config.json` (the list rewrites them when
   missing or stale): put `"$schema": "./config.schema.json"` in your config for an editor to check
   it; `config.md` is the guide an agent reads to change your config for you (`/config` below).
@@ -126,8 +124,7 @@ rl setup --remove   # take the hooks, the server and the annotate editor out aga
    ```
 
    This removes Relay's hooks and its `relay` MCP server, takes Relay's `rl edit` out of Claude's
-   `env.VISUAL` (putting back the `VISUAL` you had there, if any) and deletes `~/.relay/replies/`. It leaves Claude's
-   `leftArrowOpensAgents: false`; delete that key from `~/.claude.json` if you want `←` back.
+   `env.VISUAL` (putting back the `VISUAL` you had there, if any) and deletes `~/.relay/replies/`.
 3. Remove `rl` and `rl-session`:
 
    ```sh
@@ -140,7 +137,9 @@ rl setup --remove   # take the hooks, the server and the annotate editor out aga
 ## The list
 
 `rl` opens the list. Rows are agents and shells under their project (a folder you named, else its
-git checkout, worktrees under their main one), or grouped by state: Needs input, Working, Done.
+git checkout, worktrees under their main one), grouped by state (Needs input, Working, Done), or
+grouped by topic (each topic's header in its colour, `no topic` last). By project or by state, a
+session's topic stands on its row in the topic's colour, before its pull request's `#N`.
 Claude's background sessions and Codex's threads are on it as their own tools show them, and
 agents in other terminals are on it through their hooks (a Claude open in another terminal by the
 name Claude gives it). `/project <folder>` adds a project with nothing running in it yet; the
@@ -189,6 +188,13 @@ The right end of the line says what it will start (`agent · claude`, `shell`, `
 `agy not found`). `tab` completes harnesses, programs, paths and commands. A prompt can have
 several lines, and a paste keeps its newlines.
 
+A `topic:<name>` word anywhere on the line files what it starts under that topic, and is not part of
+the prompt or the shell command (`claude fix the invoices topic:billing`). In the topic view, a line
+typed on a topic's header or on a row in it starts in that topic; on `no topic`, in none. A
+`topic:` word wins over the view. The right end says where it goes (`agent · claude · in
+billing`). A `/` command keeps its `topic:` words as typed. A session that begins here in the
+terminal, with no id yet (a bare `codex`), is not filed: `/topic` files it once it is listed.
+
 ### Keys
 
 `ctrl+h` (or `f1`) shows them all as a grid under the command line. Every letter types; the list's
@@ -209,13 +215,13 @@ own keys are ctrl keys, the arrows, `enter` and `space`.
 | `↑↓` `ctrl+j` `ctrl+k` | move |
 | `pgup` `pgdn` `home` `end` | page |
 | `shift+↑↓` | reorder |
-| `ctrl+f` | find |
+| `ctrl+f` | find; `topic:billing` narrows to a topic (`tab` completes it), as `in:`, `is:`, `kind:` and `on:` do to a project, state, kind and branch |
 | `ctrl+r` | rename: the name stands selected, type over it or edit it; `enter` keeps, `esc` cancels |
 | `ctrl+t` | pin |
 | `ctrl+g` | answer the row's last reply: it opens in the reader, and `s` sends your notes on it to the session as a message (nothing is typed into its prompt). Needs annotate on (`rl setup`); otherwise, or before a turn has ended, it says why |
 | `ctrl+x ctrl+x` | on a session: `s` stop (while it runs) or `r` remove for good; on anything else, hide (or bring back) |
 | `ctrl+a` `ctrl+l` `ctrl+o` | show agents, shells, hidden (`ctrl+a` goes to the start of a line with text instead, as in a shell). Hidden rows stay off the list until `ctrl+o`, even when one needs you: the header counts those (`◌ hidden 2`), and shown, a hidden row or project says `◌ hidden` |
-| `ctrl+s` | group by project or by state |
+| `ctrl+s` | group by project, by state or by topic, in turn |
 | `ctrl+h` `f1` | the keys |
 | `ctrl+c ctrl+c` | quit |
 
@@ -240,7 +246,8 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 
 | command | does |
 | --- | --- |
-| `/colour [name\|#rrggbb\|none]` (`/color`) | your colour for the row (a colour the harness set wins on screen); alone, the next colour of the palette, each `/colour` once |
+| `/colour [name\|#rrggbb\|none]` (`/color`) | your colour for the row (a colour the harness set wins on screen); alone, the next colour of the palette, each `/colour` once; on a topic's header (topic view), the topic's colour |
+| `/topic [name]` | file the session under a topic (one word; `tab` completes the ones there); with no name, take it out of its topic. `shift+↑↓` on a topic's header moves it among the topics |
 | `/rename [name]` | rename the row or project; with no name, as `ctrl+r` |
 | `/pin` | pin or unpin |
 | `/hide` | hide the row or project, or bring it back; an empty project you added comes off the list |
@@ -248,7 +255,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/stop` | stop a live session at once, no question |
 | `/rm` | remove the session for good, asked first |
 | `/agents` `/shells` `/hidden` | show agents, shells, hidden |
-| `/group` | by project or by state |
+| `/group [project\|state\|topic]` | the next view, as `ctrl+s`; with a view, that one |
 | `/default <harness\|shell>` | what a line naming no harness starts (`list.default` in `config.json`) |
 | `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |

@@ -109,6 +109,9 @@ pub struct Done {
     pub carried: Option<(String, String)>,
     /// A reply that did not go: put back in the line, if it is still empty.
     pub unsent: Option<String>,
+    /// The topic what was started is filed under, once it is there: under
+    /// `select`'s key. A start that came to nothing has none to file.
+    pub topic: Option<String>,
 }
 
 /// How setup stands, as `setup::check` last said: what needs setting up, or
@@ -131,6 +134,7 @@ impl Done {
             renamed: None,
             carried: None,
             unsent: None,
+            topic: None,
         }
     }
 
@@ -654,14 +658,19 @@ impl App {
         self.change_prefs(|p| p.show_hidden = !p.show_hidden);
     }
 
-    /// `^s`: by project, or by state.
+    /// `^s`: by project, then by state, then by topic, and round again.
     pub fn toggle_grouping(&mut self) {
-        self.change_prefs(|p| {
-            p.grouping = match p.grouping {
-                Grouping::Project => Grouping::State,
-                Grouping::State => Grouping::Project,
-            }
-        });
+        let next = match self.prefs().grouping {
+            Grouping::Project => Grouping::State,
+            Grouping::State => Grouping::Topic,
+            Grouping::Topic => Grouping::Project,
+        };
+        self.group_by(next);
+    }
+
+    /// The list grouped by `g`.
+    pub fn group_by(&mut self, g: Grouping) {
+        self.change_prefs(|p| p.grouping = g);
     }
 
     pub fn say(&mut self, s: impl Into<String>) {
@@ -697,13 +706,40 @@ impl App {
         }
     }
 
-    /// What the line would start, or nothing; `PATH` is not wanted while
-    /// nothing is typed.
+    /// What the line would start, its `topic:` words aside (`topics::take`),
+    /// or nothing; `PATH` is not wanted while nothing is typed.
     fn detected_in(&self, text: &str) -> Option<cmdline::Detected<'static>> {
+        let text = crate::topics::take(text).0;
         if text.trim().is_empty() {
             return None;
         }
-        cmdline::detect(text, rows::registry(), self.commands(), &self.config.list.default)
+        cmdline::detect(&text, rows::registry(), self.commands(), &self.config.list.default)
+    }
+
+    /// The topic a line typed now files what it starts under: its
+    /// `topic:<name>` word, else, in the topic view, the topic of the header
+    /// or row under the cursor. None for a `/` command, or on `no topic`.
+    /// A name that is a topic's already, whatever its case, is that topic.
+    pub fn filing(&self) -> Option<String> {
+        let text = self.cmd.line.text();
+        if super::slash::is_command(text.trim()) {
+            return None;
+        }
+        let name = match crate::topics::take(text).1 {
+            Some(n) => n,
+            None if self.config.list.grouping == Grouping::Topic => match self.selected()? {
+                Line::Group(h) => h.key.strip_prefix("t:").filter(|n| !n.is_empty())?.to_string(),
+                Line::Session(r) => self.config.list.topic_of.get(&r.key)?.clone(),
+            },
+            None => return None,
+        };
+        let kept = self
+            .config
+            .list
+            .topics
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(&name));
+        Some(kept.map_or(name, |t| t.name.clone()))
     }
 
     /// Where a line typed now starts: the project root of the row under the
@@ -755,6 +791,7 @@ impl App {
             reg: rows::registry(),
             cmds,
             name: name.as_deref(),
+            topics: &self.config.list.topics,
             default: &self.config.list.default,
         });
     }

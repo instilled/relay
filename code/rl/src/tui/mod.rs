@@ -1,6 +1,6 @@
 //! The list: every session — Relay's, those an agent's hooks told of, and
 //! the harnesses' own — live from the files under the Relay home, grouped by
-//! project or by state (see `rows`). It reads again when a file under
+//! project, by state or by topic (see `rows`). It reads again when a file under
 //! `sessions/` or `state/` changes, everything (git and badges too) every few
 //! seconds, and asks the harnesses for their own sessions in the background;
 //! all of it only while the list is open.

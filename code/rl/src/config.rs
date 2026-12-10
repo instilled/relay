@@ -106,7 +106,7 @@ impl ReaderPrefs {
 #[serde(deny_unknown_fields, default)]
 pub struct SetupPrefs {
     /// The changes you unticked in the wizard, by id (`setup::Part::id`:
-    /// `claude/settings/leftArrowOpensAgents`): never made, and never
+    /// `codex/mcp`): never made, and never
     /// named as needed, until you tick them again.
     pub declined: Vec<String>,
     /// ctrl+g annotates the agent's last reply (`rl edit`): Relay's editor
@@ -143,6 +143,8 @@ pub enum Grouping {
     Project,
     /// Under Needs input · Working · Done, as `claude agents` has them.
     State,
+    /// Under the topics you filed them in.
+    Topic,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +172,19 @@ pub struct ListPrefs {
     /// Folders you added (`/project`): each a project on the list, with a
     /// header even with nothing in it. In the order they were added.
     pub projects: Vec<String>,
+    /// The topic each row is filed under, by row key. One per row.
+    pub topic_of: BTreeMap<String, String>,
+    /// The topics in use, in the order they were first named, each with the
+    /// colour it was given. A topic lives while some row is filed under it.
+    pub topics: Vec<Topic>,
+}
+
+/// A topic and the colour it was given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Topic {
+    pub name: String,
+    pub color: String,
 }
 
 /// `list.default` for a typed line run in a shell.
@@ -189,6 +204,8 @@ impl Default for ListPrefs {
             colors: BTreeMap::new(),
             default: SHELL_DEFAULT.into(),
             projects: Vec::new(),
+            topic_of: BTreeMap::new(),
+            topics: Vec::new(),
         }
     }
 }
@@ -229,11 +246,61 @@ impl ListPrefs {
                 }
             }
         }
+        if let Some(t) = self.topic_of.remove(from) {
+            self.topic_of.entry(to.to_string()).or_insert(t);
+        }
+        self.prune_topics();
         self.hidden.retain(|h| h.key != from);
         self.hidden.push(Hidden {
             key: from.to_string(),
             at,
         });
+    }
+
+    /// Files a row under a topic, or with `None` takes it out of its topic.
+    /// A name matching a topic already there, whatever its case, is that
+    /// topic, kept as first spelled; a new one goes last, with the palette
+    /// colour after the last topic's. Returns the topic's spelling. A topic
+    /// left with no row is gone.
+    pub fn set_topic(&mut self, key: &str, name: Option<&str>) -> Option<String> {
+        let kept = name.map(|n| match self.topics.iter().find(|t| t.name.eq_ignore_ascii_case(n)) {
+            Some(t) => t.name.clone(),
+            None => {
+                let palette = crate::colour::PALETTE;
+                let after = self
+                    .topics
+                    .last()
+                    .and_then(|t| palette.iter().position(|c| *c == t.color))
+                    .map_or(0, |i| i + 1);
+                self.topics.push(Topic {
+                    name: n.to_string(),
+                    color: palette[after % palette.len()].to_string(),
+                });
+                n.to_string()
+            }
+        });
+        match &kept {
+            Some(n) => {
+                self.topic_of.insert(key.to_string(), n.clone());
+            }
+            None => {
+                self.topic_of.remove(key);
+            }
+        }
+        self.prune_topics();
+        kept
+    }
+
+    /// The topic a row is filed under.
+    pub fn topic(&self, key: &str) -> Option<&Topic> {
+        let name = self.topic_of.get(key)?;
+        self.topics.iter().find(|t| &t.name == name)
+    }
+
+    /// Lets go of the topics no row is filed under.
+    pub fn prune_topics(&mut self) {
+        let of = &self.topic_of;
+        self.topics.retain(|t| of.values().any(|n| n == &t.name));
     }
 }
 
@@ -383,6 +450,7 @@ pub(crate) fn full_file() -> serde_json::Value {
     });
     list.names.insert("r:a".into(), "a".into());
     list.colors.insert("r:a".into(), "pink".into());
+    list.set_topic("r:a", Some("billing"));
     let file = File {
         schema: None,
         harnesses: Some(vec!["claude".into()]),
@@ -428,6 +496,36 @@ pub(crate) fn default_file() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carry_onto_a_row_with_a_topic_lets_go_of_the_sources_emptied_one() {
+        let mut p = ListPrefs::default();
+        p.set_topic("r:a", Some("billing"));
+        p.set_topic("r:b", Some("auth"));
+        p.carry("r:a", "r:b", Timestamp::now());
+        assert_eq!(p.topic_of.get("r:b").map(String::as_str), Some("auth"));
+        assert!(p.topics.iter().all(|t| t.name != "billing"), "no row names it");
+    }
+
+    #[test]
+    fn topics_are_one_per_row_and_kept_while_a_row_names_them() {
+        let mut p = ListPrefs::default();
+        assert_eq!(p.set_topic("r:a", Some("billing")).as_deref(), Some("billing"));
+        assert_eq!(
+            p.set_topic("r:b", Some("Billing")).as_deref(),
+            Some("billing"),
+            "same topic, first spelling"
+        );
+        assert_eq!(p.topics.len(), 1);
+        let first = p.topics[0].color.clone();
+        p.set_topic("r:c", Some("auth"));
+        assert_ne!(p.topics[1].color, first, "next colour");
+        p.carry("r:a", "n:claude:x", Timestamp::now());
+        assert_eq!(p.topic_of.get("n:claude:x").map(String::as_str), Some("billing"));
+        assert_eq!(p.topic("n:claude:x").map(|t| t.color.as_str()), Some(first.as_str()));
+        p.set_topic("r:c", None);
+        assert!(p.topics.iter().all(|t| t.name != "auth"), "emptied topic is gone");
+    }
 
     #[test]
     fn a_schema_is_kept_and_nothing_else_unknown_is() {
@@ -485,7 +583,7 @@ mod tests {
         c.list.pins.push("r:a".into());
         c.list.names.insert("g:/w/api".into(), "the api".into());
         c.list.colors.insert("r:a".into(), "pink".into());
-        c.setup.declined.push("claude/settings/leftArrowOpensAgents".into());
+        c.setup.declined.push("codex/mcp".into());
         c.list.default = "codex".into();
         c.list.projects = vec!["/w/docs".into(), "/w/api".into()];
         c.save(&home).unwrap();

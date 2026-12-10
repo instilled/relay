@@ -196,7 +196,9 @@ impl App {
     /// `!` line always is) — in the folder under the cursor. A line of
     /// several lines goes whole: an agent's prompt keeps its newlines, a
     /// shell runs them in order. The line is cleared once it is on its way;
-    /// a harness that is not here keeps it, and says so.
+    /// a harness that is not here keeps it, and says so. What it starts is
+    /// filed under the topic it names, or the one it is typed in
+    /// (`filing`); its `topic:` words are not part of it.
     pub(super) fn run_line(&mut self) {
         let text = self.cmd.line.text().trim().to_string();
         if slash::is_command(&text) {
@@ -225,6 +227,8 @@ impl App {
         let Some(d) = self.detected() else {
             return;
         };
+        let topic = self.filing();
+        let text = crate::topics::take(&text).0;
         let payload = cmdline::payload(&text, &d).to_string();
         match d {
             // A `/` line went to `run_command` above.
@@ -241,11 +245,11 @@ impl App {
                     return self.say("a prompt can't start with `-`: the agent would read it as a flag");
                 }
                 self.cmd.clear();
-                self.start_agent(profile, &payload, cwd);
+                self.start_agent(profile, &payload, cwd, topic);
             }
             Detected::Shell => {
                 self.cmd.clear();
-                self.start_shell(&payload, cwd);
+                self.start_shell(&payload, cwd, topic);
             }
         }
     }
@@ -254,8 +258,10 @@ impl App {
     /// to it once it is there. Its harness says where (`Harness::start`): in
     /// a background of its own, not held by Relay; where it begins one only
     /// in a terminal (Codex with no prompt), here, handed the terminal as an
-    /// attach is; else held by Relay.
-    fn start_agent(&mut self, profile: &Profile, prompt: &str, cwd: PathBuf) {
+    /// attach is; else held by Relay. Once it is there, it is filed under
+    /// `topic` — not one begun here in the terminal (bare `codex`), which
+    /// has no id yet to file by: `/topic` files it once it is listed.
+    fn start_agent(&mut self, profile: &Profile, prompt: &str, cwd: PathBuf, topic: Option<String>) {
         let what = profile.name.clone();
         self.say(format!("starting {what}…"));
         let prompt = (!prompt.is_empty()).then(|| prompt.to_string());
@@ -269,7 +275,7 @@ impl App {
         };
         let Some(a) = sources::harness(&what) else {
             let start = held(profile.prompt_args(prompt.as_deref().unwrap_or("")));
-            return self.hold(start, what);
+            return self.hold(start, what, topic);
         };
         let held = held(Vec::new());
         let home = self.home.clone();
@@ -281,7 +287,7 @@ impl App {
                 ..Default::default()
             };
             let started = tokio::task::spawn_blocking(move || a.start(&start)).await;
-            match started {
+            let d = match started {
                 Ok(Ok(Started::Background(id))) => Done {
                     select: Some(native_key(&a.info().name, &id)),
                     ..Done::said(format!("started {what} {id} in its background · enter attaches"))
@@ -300,13 +306,14 @@ impl App {
                 Err(e) => Done::gave_up(format!("start {what}: {e}")),
                 // No background: Relay holds it.
                 Ok(Ok(Started::Held(argv))) => held_start(&home, Start { argv, ..held }, size, &what).await,
-            }
+            };
+            Done { topic, ..d }
         });
     }
 
     /// Runs `line` in a shell Relay holds, in `cwd`, which stays a shell
-    /// once the line is done.
-    fn start_shell(&mut self, line: &str, cwd: PathBuf) {
+    /// once the line is done; filed under `topic` once it is there.
+    fn start_shell(&mut self, line: &str, cwd: PathBuf, topic: Option<String>) {
         self.say("starting a shell…");
         let start = Start {
             harness: None,
@@ -316,16 +323,20 @@ impl App {
             cols: 0,
             rows: 0,
         };
-        self.hold(start, "a shell".into());
+        self.hold(start, "a shell".into(), topic);
     }
 
     /// Starts a session Relay holds, at this terminal's size, in the
-    /// background; the cursor goes to it.
-    fn hold(&mut self, start: Start, what: String) {
+    /// background; the cursor goes to it, and it is filed under `topic`.
+    fn hold(&mut self, start: Start, what: String, topic: Option<String>) {
         let home = self.home.clone();
         let size = crossterm::terminal::size().unwrap_or(DEFAULT_SIZE);
-        self.work
-            .spawn(async move { held_start(&home, start, size, &what).await });
+        self.work.spawn(async move {
+            Done {
+                topic,
+                ..held_start(&home, start, size, &what).await
+            }
+        });
     }
 
     /// What background work came to: the list read again, and the cursor
@@ -352,6 +363,13 @@ impl App {
         if let Some((from, to)) = &d.carried {
             let at = Timestamp::now();
             self.change_prefs(|p| p.carry(from, to, at));
+        }
+        // What was started is filed under its topic, by the key the cursor
+        // goes to: listed yet or not. A start with no key files nothing.
+        if let (Some(key), Some(topic)) = (&d.select, &d.topic) {
+            self.change_prefs(|p| {
+                p.set_topic(key, Some(topic));
+            });
         }
         if let Some(key) = &d.forget {
             let key = key.clone();
@@ -743,12 +761,48 @@ impl App {
     /// and after the last none. A harness's colour for the row still wins
     /// on screen, and the footer says so.
     pub(super) fn cycle_colour(&mut self, by: &str) {
+        if let Some(name) = self.topic_here() {
+            let own = self.config.list.topics.iter().find(|t| t.name == name);
+            let next = theme::next_colour(own.map(|t| t.color.as_str())).unwrap_or(crate::colour::PALETTE[0]);
+            return self.set_topic_colour(&name, next);
+        }
         let (key, harness) = match self.colour_target(by) {
             Ok(t) => t,
             Err(why) => return self.say(why),
         };
         let next = theme::next_colour(self.config.list.colors.get(&key).map(String::as_str));
         self.set_colour(key, harness, next.map(str::to_string));
+    }
+
+    /// The name of the topic whose header the cursor is on; none on a row, a
+    /// project or state header, or the header of no topic.
+    pub(super) fn topic_here(&self) -> Option<String> {
+        match self.selected() {
+            Some(Line::Group(h)) if h.key.starts_with("t:") && !h.is_no_topic() => Some(h.name.clone()),
+            _ => None,
+        }
+    }
+
+    /// `/colour <colour>` on a topic's header: the topic's colour. A topic
+    /// always has one, so `none` is refused.
+    pub(super) fn colour_topic(&mut self, colour: &str) {
+        let Some(name) = self.topic_here() else { return };
+        if colour == "none" {
+            return self.say("a topic keeps a colour · pick another");
+        }
+        self.set_topic_colour(&name, colour);
+    }
+
+    /// The topic `name`'s colour, kept; the cursor stays on its header.
+    fn set_topic_colour(&mut self, name: &str, colour: &str) {
+        // Said first: a config.json that does not take it says so after.
+        self.say(format!("{name}: {colour}"));
+        self.change_prefs(|p| {
+            if let Some(t) = p.topics.iter_mut().find(|t| t.name == name) {
+                t.color = colour.to_string();
+            }
+        });
+        self.select(Some(rows::topic_key(Some(name))));
     }
 
     /// The row under the cursor's key, and the colour its harness picked for
@@ -791,6 +845,9 @@ impl App {
         let Some(key) = self.sel.clone() else {
             return self.say("nothing here to move");
         };
+        if self.config.list.grouping == crate::config::Grouping::Topic {
+            return self.reorder_topic(&key, up);
+        }
         let order = {
             let shown = self.lines();
             // Every row, nothing narrowing it — hidden ones too — so what a
@@ -821,6 +878,40 @@ impl App {
             Err(why) => self.say(why),
         }
     }
+
+    /// `⇧↑↓` in the topic view: a topic's header one place up or down among
+    /// the topics, which keeps that order. Rows stay as they are there; they
+    /// move in the project view.
+    fn reorder_topic(&mut self, key: &str, up: bool) {
+        let Some(name) = self.topic_here().filter(|n| rows::topic_key(Some(n)) == key) else {
+            return self.say("rows move in the project view");
+        };
+        // Past the neighbour shown, as a search may leave topics out between.
+        let shown: Vec<String> = self
+            .lines()
+            .iter()
+            .filter_map(|l| match l {
+                Line::Group(h) if h.key.starts_with("t:") && !h.is_no_topic() => Some(h.name.clone()),
+                _ => None,
+            })
+            .collect();
+        let i = shown.iter().position(|n| *n == name).unwrap_or(0);
+        let other = if up { i.checked_sub(1) } else { Some(i + 1) }.and_then(|j| shown.get(j));
+        let Some(other) = other.cloned() else {
+            return self.say(if up {
+                "already the first topic"
+            } else {
+                "already the last topic"
+            });
+        };
+        self.change_prefs(|p| {
+            let at = p.topics.iter().position(|t| t.name == name);
+            let to = p.topics.iter().position(|t| t.name == other);
+            if let (Some(at), Some(to)) = (at, to) {
+                p.topics.swap(at, to);
+            }
+        });
+    }
 }
 
 /// Starts a session Relay holds, at `size`, and says how it went; the cursor
@@ -850,6 +941,8 @@ pub struct RenameTarget {
 fn forget(p: &mut ListPrefs, key: &str) {
     p.names.remove(key);
     p.colors.remove(key);
+    p.topic_of.remove(key);
+    p.prune_topics();
     p.pins.retain(|k| k != key);
     p.hidden.retain(|h| h.key != key);
     for o in &mut p.order {

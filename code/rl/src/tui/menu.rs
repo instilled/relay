@@ -1,7 +1,9 @@
 //! The menu `/` shows: while the command line holds a command still being
-//! named (`/`, `/co`), the commands it may be, in `slash::CMDS`' order, each
-//! with what it takes and what it does, by the line; the one `tab` would
-//! complete to lit (and, while `tab` cycles, the one it is on). Gone once an
+//! named (`/`, `/co`), the commands it may be (`slash::menu`), each with
+//! what it takes and what it does, by the line; the one `tab` would
+//! complete to lit (and, while `tab` cycles, the one it is on). `↑↓` and
+//! `^k^j` move the light, `enter` runs what is lit (or, where it takes
+//! words, puts its name on the line for them), `tab` takes it. Gone once an
 //! argument is begun, or when nothing matches (the footer says so then).
 //! It stands where it covers no row under the cursor: over the list's foot,
 //! by the line, where there is room, else just over that row, else on the
@@ -18,7 +20,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 /// The most rows the menu stands on, `…` among them where there are more.
-pub const MOST: usize = 8;
+pub const MOST: usize = 12;
 
 /// Where the menu's rows go: `h` rows within the list's `area`, covering
 /// no row at `sel` (the row under the cursor, where it shows). By the line
@@ -99,12 +101,46 @@ impl App {
         let text = self.cmd.line.text();
         let cmds = slash::menu(text)?;
         let (word, _) = slash::split(text);
-        let hi = cmds
-            .iter()
-            .position(|c| c.name == word || c.alias == Some(word))
-            .or_else(|| cmds.iter().position(|c| c.name.starts_with(word)))
+        let hi = self
+            .cmd
+            .pick
+            .filter(|p| *p < cmds.len())
+            .or_else(|| cmds.iter().position(|c| c.name == word || c.alias == Some(word)))
             .or((!cmds.is_empty()).then_some(0));
         Some((cmds, hi))
+    }
+
+    /// The command lit in the menu, while it shows.
+    pub fn menu_lit(&self) -> Option<&'static Cmd> {
+        let (cmds, hi) = self.command_menu()?;
+        cmds.get(hi?).copied()
+    }
+
+    /// `↓` (or `↑`) in the menu: the light to the next command, round the
+    /// ends; a `tab` cycle under way moves on instead. False where no menu
+    /// shows, so the key is the list's.
+    pub(super) fn menu_step(&mut self, down: bool) -> bool {
+        if self.cmd.step_cycle(down) {
+            return true;
+        }
+        let Some((cmds, Some(at))) = self.command_menu() else {
+            return false;
+        };
+        let n = cmds.len();
+        self.cmd.pick = Some(if down { (at + 1) % n } else { (at + n - 1) % n });
+        true
+    }
+
+    /// The lit command on the line: its name and a space, for what it takes.
+    pub(super) fn take_lit(&mut self) -> bool {
+        let Some(c) = self.menu_lit() else {
+            return false;
+        };
+        let text = format!("/{} ", c.name);
+        let at = text.len();
+        self.cmd.line.set_with_cursor(text, at);
+        self.retyped();
+        true
     }
 
     /// The menu over the list's `area`, the row under the cursor at `sel`.
@@ -163,8 +199,8 @@ mod tests {
         assert_eq!(r.len(), MOST);
         let text = |l: &Line| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
         assert!(text(&r[0]).starts_with(" /colour <colour>"), "{}", text(&r[0]));
-        assert!(text(&r[MOST - 1]).contains("… 12 more"), "{}", text(&r[MOST - 1]));
-        let r = rows(&all, Some(18), MOST, 60);
+        assert!(text(&r[MOST - 1]).contains("… 9 more"), "{}", text(&r[MOST - 1]));
+        let r = rows(&all, Some(19), MOST, 60);
         assert!(text(&r[MOST - 2]).starts_with(" /quit"), "the lit one in sight");
     }
 }
