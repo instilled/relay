@@ -943,6 +943,7 @@ async fn ctrl_g_on_a_row_reads_its_last_reply_and_s_mails_the_notes_to_it() {
     let first = s.lines().next().unwrap();
     assert!(first.contains("claude · last reply · shop ⎇ trunk"), "{s}");
     assert!(s.contains("The login is fixed."), "{s}");
+    assert!(s.lines().last().unwrap().contains("s sends the notes to it"), "{s}");
     // No one else to send them to, no copy to switch to.
     let only = Some(super::REPLY_ONLY);
     press(&mut app, KeyCode::Char('t'));
