@@ -405,7 +405,7 @@ impl App {
             vec![
                 "↑↓ paragraph".into(),
                 "j/k extend".into(),
-                if r.note_here().is_some() { "c edit" } else { "c note" }.into(),
+                if r.note_to_edit().is_some() { "c edit" } else { "c note" }.into(),
                 "x delete".into(),
                 send,
                 "t to".into(),

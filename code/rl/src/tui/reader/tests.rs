@@ -820,7 +820,43 @@ async fn edit_a_reworded_note_goes_on_top() {
         std::fs::read_to_string(&into).unwrap(),
         "> # Plan\n\nwhy early?!\n\nhand-written"
     );
-    assert!(app.flashing().unwrap().contains("its old wording is still there"));
+    assert!(app.flashing().unwrap().contains("note put in the prompt"));
+}
+
+#[tokio::test]
+async fn edit_a_note_sent_to_another_session_leaves_the_prompt() {
+    let f = fixture();
+    let (mut app, into) = sent_again(&f);
+    let path = app.reader.as_ref().unwrap().path.clone();
+    notes::change(&f.home, &path, |ns| {
+        for n in ns.iter_mut() {
+            n.sent_to = Some("other".into());
+        }
+    })
+    .unwrap();
+    app.reader.as_mut().unwrap().notes_again(&f.home);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "!");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        std::fs::read_to_string(&into).unwrap(),
+        "> # Plan\n\nwhy early?\n\ntyped"
+    );
+    assert_eq!(app.flashing(), Some("note changed"));
+}
+
+#[tokio::test]
+async fn c_over_two_paragraphs_with_a_note_makes_a_new_note() {
+    let f = fixture();
+    let (mut app, _) = editing(&f);
+    draft(&mut app, "first");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "second");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(reply_notes(&f, &app).len(), 2);
 }
 
 #[tokio::test]

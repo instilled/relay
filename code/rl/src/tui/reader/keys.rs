@@ -101,7 +101,7 @@ impl App {
             }
             KeyCode::Char('c') => match r.sel {
                 // A noted paragraph: `c` changes its note.
-                Some(_) if r.note_here().is_some() => self.edit_note(),
+                Some(_) if r.note_to_edit().is_some() => self.edit_note(),
                 Some(s) => {
                     r.input = Some(Input {
                         line: line::Line::default(),
@@ -324,7 +324,7 @@ impl App {
         let home = self.home.clone();
         let Some(r) = self.reader.as_mut() else { return };
         let Some(n) = r.note_here() else {
-            return self.say("no note here · v and j/k put the cursor on one");
+            return self.say("no note here · ↑↓ put the cursor on one");
         };
         let old = r.notes[n].clone();
         let done = notes::change(&home, &r.path, |ns| ns.retain(|x| x.id != old.id));
@@ -342,7 +342,7 @@ impl App {
     fn edit_note(&mut self) {
         let Some(r) = self.reader.as_mut() else { return };
         let Some(n) = r.note_here() else {
-            return self.say("no note here · v and j/k put the cursor on one");
+            return self.say("no note here · ↑↓ put the cursor on one");
         };
         let Some(at) = r.shown().anchors[n] else {
             return self.say("its text is gone from the file · x deletes it");
