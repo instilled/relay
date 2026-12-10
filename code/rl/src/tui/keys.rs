@@ -100,6 +100,17 @@ impl App {
         // The command line, once it has text, has the keys it edits with;
         // the rest are the list's as ever.
         if !self.cmd.is_empty() {
+            // While the `/` menu shows, `↑↓` and `^k^j` move its light.
+            let step = match (k.code, k.modifiers) {
+                (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => Some(true),
+                (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('k'), KeyModifiers::CONTROL) => Some(false),
+                _ => None,
+            };
+            if let Some(down) = step
+                && self.menu_step(down)
+            {
+                return;
+            }
             // `home` and `end` go to the line's ends while it has text.
             match k.code {
                 KeyCode::Home | KeyCode::End => {
@@ -342,6 +353,17 @@ impl App {
 
     /// `tab` on the command line: the word under the cursor completed.
     fn complete_line(&mut self) {
+        // A command lit by `↑↓`, or one the name only matches inside: `tab`
+        // takes the one lit.
+        let text = self.cmd.line.text();
+        let (word, _) = super::slash::split(text);
+        let starts = |c: &super::slash::Cmd| c.name.starts_with(word) || c.alias.is_some_and(|a| a.starts_with(word));
+        // Those whose name it starts come first: where the first is not
+        // one, none is.
+        let inside = super::slash::menu(text).is_some_and(|m| m.first().is_some_and(|c| !starts(c)));
+        if (self.cmd.pick.is_some() || inside) && self.take_lit() {
+            return;
+        }
         let (folder, name) = (self.line_folder(), self.name_here());
         let cmds = super::app::commands_of(&self.commands, &self.scanning);
         self.cmd.complete(&super::cmdline::Ctx {
