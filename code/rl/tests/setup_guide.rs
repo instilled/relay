@@ -100,7 +100,7 @@ async fn the_first_starts_quick_way_ends_with_what_you_can_do_now() {
     .unwrap();
     let mut out = Vec::new();
     assert!(
-        until(&mut sp, &mut out, "Yes, just get me there").await,
+        until(&mut sp, &mut out, "tab to set up everything").await,
         "not asked: {}",
         String::from_utf8_lossy(&out)
     );
@@ -115,7 +115,7 @@ async fn the_first_starts_quick_way_ends_with_what_you_can_do_now() {
     assert!(said.contains(" · done"), "{said}");
     assert!(said.contains("codex asks you to trust it once"), "{said}");
     assert!(said.contains(MESSAGING_GUIDE), "{said}");
-    assert!(!said.contains("Your turn"), "no steps after the quick way: {said}");
+    assert!(!said.contains("You're set"), "no screens after the quick way: {said}");
     assert!(home.join(".codex/hooks.json").exists());
     kill(Pid::from_raw(sp.pid as i32), Signal::SIGTERM).unwrap();
     let _ = tokio::time::timeout(Duration::from_secs(20), &mut sp.exit).await;

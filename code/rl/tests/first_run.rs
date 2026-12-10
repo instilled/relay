@@ -94,12 +94,12 @@ async fn q_on_the_first_start_changes_nothing_but_the_config_and_opens_the_list(
     let mut sp = spawn(&home, &bin);
     let mut out = Vec::new();
     assert!(
-        until(&mut sp, &mut out, "Walk me through it").await,
+        until(&mut sp, &mut out, "Update automatically").await,
         "no wizard: {}",
         String::from_utf8_lossy(&out)
     );
     let said = String::from_utf8_lossy(&out).into_owned();
-    assert!(said.contains("relay setup") && said.contains("1/8"), "{said}");
+    assert!(said.contains("relay setup") && said.contains("1/3"), "{said}");
     assert!(said.contains("codex"), "{said}");
     sp.input.send(b"q".to_vec()).await.unwrap();
     assert!(until(&mut sp, &mut out, "\x1b[?1049h").await, "the list never opened");
@@ -116,7 +116,7 @@ async fn q_on_the_first_start_changes_nothing_but_the_config_and_opens_the_list(
     let mut sp = spawn(&home, &bin);
     let mut out = Vec::new();
     assert!(until(&mut sp, &mut out, "\x1b[?1049h").await);
-    assert!(!String::from_utf8_lossy(&out).contains("Walk me through it"));
+    assert!(!String::from_utf8_lossy(&out).contains("Update automatically"));
     stop(&mut sp).await;
 }
 
@@ -125,22 +125,20 @@ async fn enter_through_the_first_start_sets_up_and_opens_the_list() {
     let (_tmp, home, bin) = machine();
     let mut sp = spawn(&home, &bin);
     let mut out = Vec::new();
-    assert!(until(&mut sp, &mut out, "Walk me through it").await);
+    assert!(until(&mut sp, &mut out, "Update automatically").await);
     for (key, next) in [
-        // Words of one colour each that only that step shows: the screen
-        // is written by what changed, colour by colour, so a step's number
-        // never comes whole.
-        (&b"\r"[..], "~/.codex/hooks.json"),
-        (b"\r", "transcript"),
-        (b"\r", "Update automatically"),
-        (b"\r", "all set up"),
-        (b"\r", "Relay can't do this part"),
-        (b"\r", "press ctrl+j to go on"),
-        // ctrl+j goes on, as it moves on the list.
-        (b"\n", "──send──▶"),
+        // Words of one colour each that only that screen shows: the screen
+        // is written by what changed, colour by colour, so a screen's
+        // number never comes whole. What is left for you comes right under
+        // how it went.
+        (&b"\r"[..], "all set up"),
+        (b"", "Relay can't do this part"),
+        (b"\r", "──send──▶"),
         (b"\r", "\x1b[?1049h"),
     ] {
-        sp.input.send(key.to_vec()).await.unwrap();
+        if !key.is_empty() {
+            sp.input.send(key.to_vec()).await.unwrap();
+        }
         assert!(
             until(&mut sp, &mut out, next).await,
             "not at {next:?}: {}",

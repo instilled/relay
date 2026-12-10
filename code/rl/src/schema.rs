@@ -200,7 +200,7 @@ const SETUP: &[Key] = &[
         "annotate",
         Ty::Bool,
         "false",
-        "ctrl+g in a Claude, Codex or agy session opens its last reply in Relay's reader (`rl edit`). Set by `rl setup`'s \"Annotate with ctrl+g\" step; `rl setup --remove` turns it off.",
+        "ctrl+g in a Claude, Codex or agy session opens its last reply in Relay's reader (`rl edit`). Set by the `ctrl+g annotate` row on `rl setup`'s first screen; `rl setup --remove` turns it off.",
         "true",
     ),
     key(
@@ -221,7 +221,7 @@ const SETUP: &[Key] = &[
         "update",
         Ty::Enum(&["auto", "notify", "off"]),
         "null",
-        "How a release install keeps up with new releases. `auto`: once a day, while the list runs, Relay asks GitHub for the latest release and installs it (`/whatsnew` says what arrived). `notify`: it asks, and the footer says a release is out (`/update` installs it). `off`: GitHub is never asked. Unset: as `notify`. Set by `rl setup`'s \"Updates\" step. A build from a checkout never updates itself.",
+        "How a release install keeps up with new releases. `auto`: once a day, while the list runs, Relay asks GitHub for the latest release and installs it (`/whatsnew` says what arrived). `notify`: it asks, and the footer says a release is out (`/update` installs it). `off`: GitHub is never asked. Unset: as `notify`. Set by the `Update automatically` row on `rl setup`'s first screen. A build from a checkout never updates itself.",
         r#""auto""#,
     ),
 ];

@@ -1,9 +1,9 @@
-//! The wizard step by step: drawn at 100 and at 60 columns, every way
+//! The wizard screen by screen: drawn at 100 and at 60 columns, every way
 //! through it, and the changes made through the stand-ins (`claude` and
 //! `agy`; codex's are files) in a HOME of its own.
 
 use super::engine;
-use super::model::{Came, Effect, Ended, Progress, Run, Step, Wizard, open};
+use super::model::{Came, Effect, Ended, Progress, Row, Run, Step, Wizard, open};
 use super::view::{self, Drawn};
 use crate::config::UpdateMode;
 use crate::setup::{self, Host};
@@ -119,28 +119,70 @@ fn fits(text: &str, w: usize) {
     }
 }
 
+use Came::Command;
+
+/// The checklist's row that `is` picks.
+fn row_of(wz: &Wizard, is: impl Fn(&Wizard, Row) -> bool) -> usize {
+    wz.rows().into_iter().position(|r| is(wz, r)).expect("a row")
+}
+
+/// A harness's header row, by name.
+fn header(wz: &Wizard, name: &str) -> usize {
+    row_of(wz, |wz, r| matches!(r, Row::Header(h) if wz.harns[h].name == name))
+}
+
+/// A harness's change row, by name and what it changes.
+fn change(wz: &Wizard, name: &str, what: setup::What) -> usize {
+    row_of(
+        wz,
+        |wz, r| matches!(r, Row::Change(h, c) if wz.harns[h].name == name && wz.harns[h].changes()[c].part.what == what),
+    )
+}
+
+fn annotate_row(wz: &Wizard) -> usize {
+    row_of(wz, |_, r| r == Row::Annotate)
+}
+
+fn update_row(wz: &Wizard) -> usize {
+    row_of(wz, |_, r| r == Row::Update)
+}
+
 #[test]
-fn step_1_lists_every_agent_harness_and_the_two_ways_on() {
+fn the_first_screen_lists_the_harnesses_and_every_choice() {
     let f = Fixture::new();
-    let wz = f.wizard(Came::Command);
+    let wz = f.wizard(Command);
+    assert_eq!(wz.step, Step::Choose);
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  1/8"), "{s}");
+        assert!(s.contains("relay setup  1/3"), "{s}");
+        assert!(s.contains("Set up"), "{s}");
         assert!(s.contains("✻ claude"), "claude's icon: {s}");
         assert!(s.contains("⬡ codex"), "{s}");
         assert!(s.contains("found"), "{s}");
         assert!(s.contains("not installed"), "cursor and opencode: {s}");
         assert!(!s.contains(" sh "), "no shells: {s}");
-        assert!(s.contains("▸ Walk me through it"), "{s}");
-        assert!(s.contains("Yes, just get me there"), "{s}");
-        assert!(s.contains("enter to walk through · tab to just get me there"), "{s}");
+        assert!(s.contains("[x] + hook"), "{s}");
+        assert!(s.contains("[x] + mcp relay"), "{s}");
+        assert!(s.contains("~/.codex/hooks.json"), "{s}");
+        assert!(!s.contains("leftArrowOpensAgents"), "{s}");
+        assert!(s.contains("[x] ctrl+g annotate"), "{s}");
+        assert!(s.contains("[x] Update automatically"), "{s}");
+        assert!(s.contains("enter to apply · tab to set up everything"), "{s}");
+        assert!(
+            !s.contains("ctrl+g annotates the agent's last reply"),
+            "said only on its row: {s}"
+        );
     }
     let (wide, _) = screen(&wz, 100, 30);
     assert!(wide.contains("One list for every agent. Let's connect your harnesses."));
-    assert!(wide.contains("hooks · mcp relay"), "{wide}");
     assert!(!wide.contains("back to list"), "Relay sets no key of Claude's: {wide}");
     assert!(wide.contains(crate::tui::mark::SMALL[1]), "the list's mark: {wide}");
+    assert!(
+        wide.contains("▸ [x] ✦ antigravity"),
+        "the cursor on the first card: {wide}"
+    );
+    assert!(wide.contains("so agents can message each other"), "{wide}");
 }
 
 #[test]
@@ -160,18 +202,10 @@ fn the_icons_wear_their_harness_colour() {
     assert_eq!(buf[at].fg, ratatui::style::Color::Rgb(0xd9, 0x77, 0x57));
 }
 
-use Came::Command;
-
 #[test]
-fn enter_walks_through_and_quitting_before_step_3_changes_nothing() {
+fn quitting_the_first_screen_changes_nothing() {
     let f = Fixture::new();
     let mut wz = f.wizard(Command);
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Changes);
-    f.press(&mut wz, key(KeyCode::Esc));
-    assert_eq!(wz.step, Step::Found, "esc goes back");
-    f.press(&mut wz, key(KeyCode::Char('w')));
-    assert_eq!(wz.step, Step::Changes, "w walks too");
     f.press(&mut wz, key(KeyCode::Char(' ')));
     f.press(&mut wz, key(KeyCode::Char('q')));
     assert_eq!(wz.ended, Some(Ended::Skipped));
@@ -182,39 +216,21 @@ fn enter_walks_through_and_quitting_before_step_3_changes_nothing() {
     assert!(sum[0].contains("nothing changed · rl setup any time"), "{sum:?}");
 
     let mut wz = f.wizard(Command);
+    f.press(&mut wz, key(KeyCode::Esc));
+    assert_eq!(wz.ended, Some(Ended::Skipped), "esc too");
+
+    let mut wz = f.wizard(Command);
     wz.key(ctrl('c'));
     assert_eq!(wz.ended, Some(Ended::Interrupted));
 }
 
 #[test]
-fn step_2_has_a_box_per_change_and_space_or_a_click_ticks_it() {
+fn space_or_a_click_ticks_the_row_under_it() {
     let f = Fixture::new();
     let mut wz = f.wizard(Command);
-    f.press(&mut wz, key(KeyCode::Enter));
-    for w in [100, 60] {
-        let (s, _) = screen(&wz, w, 30);
-        fits(&s, w as usize);
-        assert!(s.contains("relay setup  2/8"), "{s}");
-        assert!(s.contains("[x] + hook"), "{s}");
-        assert!(s.contains("[x] + mcp relay"), "{s}");
-        assert!(!s.contains("leftArrowOpensAgents"), "{s}");
-        assert!(s.contains("~/.codex/hooks.json"), "{s}");
-    }
-    let (wide, _) = screen(&wz, 100, 30);
-    assert!(
-        wide.contains("▸ [x] ✦ antigravity"),
-        "the cursor on the first card: {wide}"
-    );
-    assert!(wide.contains("so agents can message each other"), "{wide}");
 
     // Space on a change: that one alone.
-    let rows = wz.rows();
-    let mcp = rows
-        .iter()
-        .position(|(h, c)| {
-            wz.harns[*h].name == "claude" && c.is_some_and(|c| wz.harns[*h].changes()[c].label.starts_with("mcp"))
-        })
-        .unwrap();
+    let mcp = change(&wz, "claude", setup::What::Mcp);
     wz.cursor = mcp;
     f.press(&mut wz, key(KeyCode::Char(' ')));
     let (s, drawn) = screen(&wz, 100, 30);
@@ -232,11 +248,7 @@ fn step_2_has_a_box_per_change_and_space_or_a_click_ticks_it() {
     assert!(!screen(&wz, 100, 30).0.contains("[ ] + mcp relay"));
 
     // The header ticks all of its changes.
-    let claude = rows
-        .iter()
-        .position(|(h, c)| wz.harns[*h].name == "claude" && c.is_none())
-        .unwrap();
-    wz.cursor = claude;
+    wz.cursor = header(&wz, "claude");
     f.press(&mut wz, key(KeyCode::Char(' ')));
     let (s, _) = screen(&wz, 100, 30);
     assert!(s.contains("[ ] ✻ claude"), "{s}");
@@ -244,7 +256,23 @@ fn step_2_has_a_box_per_change_and_space_or_a_click_ticks_it() {
     f.press(&mut wz, key(KeyCode::Char(' ')));
     assert!(screen(&wz, 100, 30).0.contains("[x] ✻ claude"));
 
-    // ↑↓ and ctrl+j/k move among the lines.
+    // The annotate row and the updates row: a yes or no each.
+    wz.cursor = annotate_row(&wz);
+    f.press(&mut wz, key(KeyCode::Char(' ')));
+    assert!(!wz.annotate);
+    assert!(screen(&wz, 100, 30).0.contains("[ ] ctrl+g annotate"));
+    wz.cursor = update_row(&wz);
+    f.press(&mut wz, key(KeyCode::Char(' ')));
+    assert!(!wz.update);
+    let (s, drawn) = screen(&wz, 100, 30);
+    assert!(s.contains("[ ] Update automatically"), "{s}");
+    let y = drawn.rows.iter().find(|(_, r)| *r == annotate_row(&wz)).unwrap().0;
+    wz.click(drawn.row_at(y).unwrap());
+    assert!(wz.annotate, "a click too");
+    assert_eq!(wz.cursor, annotate_row(&wz));
+    assert_eq!(f.check().len(), 3, "nothing made yet");
+
+    // ↑↓ and ctrl+j/k move among the rows, and no further.
     wz.cursor = 0;
     f.press(&mut wz, key(KeyCode::Down));
     f.press(&mut wz, ctrl('j'));
@@ -253,27 +281,22 @@ fn step_2_has_a_box_per_change_and_space_or_a_click_ticks_it() {
     f.press(&mut wz, key(KeyCode::Up));
     f.press(&mut wz, key(KeyCode::Up));
     assert_eq!(wz.cursor, 0);
+    for _ in 0..20 {
+        f.press(&mut wz, key(KeyCode::Down));
+    }
+    assert_eq!(wz.cursor, update_row(&wz), "the last row");
 }
 
 #[test]
 fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     let f = Fixture::new();
     let mut wz = f.wizard(Command);
-    f.press(&mut wz, key(KeyCode::Enter));
-    // Claude off altogether; antigravity's one change stays on.
-    let claude = wz
-        .rows()
-        .iter()
-        .position(|(h, c)| wz.harns[*h].name == "claude" && c.is_none())
-        .unwrap();
-    wz.cursor = claude;
+    // Claude off altogether; antigravity's one change stays on; and no to
+    // ctrl+g annotate, which is Claude's too.
+    wz.cursor = header(&wz, "claude");
     f.press(&mut wz, key(KeyCode::Char(' ')));
-    f.press(&mut wz, key(KeyCode::Enter));
-    // And no to ctrl+g annotate, which is Claude's too.
-    assert_eq!(wz.step, Step::Annotate);
+    wz.cursor = annotate_row(&wz);
     f.press(&mut wz, key(KeyCode::Char(' ')));
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Updates);
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Applying);
     assert!(wz.all_done);
@@ -299,35 +322,29 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     );
     assert!(f.check().is_empty(), "declined, so not named: {:?}", f.check());
 
+    // How it went, and right under it what only you can do.
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  5/8"), "{s}");
+        assert!(s.contains("relay setup  2/3"), "{s}");
         assert!(s.contains("✓ ⬡ codex"), "{s}");
         assert!(s.contains("✓ all set up"), "{s}");
+        assert!(s.contains("Relay can't do this part for you"), "{s}");
+        assert!(s.contains("[ ] ⬡ codex"), "{s}");
+        assert!(s.contains("/hooks"), "codex's note: {s}");
+        assert!(s.contains("enter to go on"), "{s}");
     }
-    // No going back past what is done.
+    // Nothing goes back past what is done.
     f.press(&mut wz, key(KeyCode::Esc));
+    f.press(&mut wz, key(KeyCode::Left));
     assert_eq!(wz.step, Step::Applying);
 
-    // Step 5: what only you can do.
     f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::YourTurn);
-    for w in [100, 60] {
-        let (s, _) = screen(&wz, w, 30);
-        fits(&s, w as usize);
-        assert!(s.contains("6/8") && s.contains("[ ] ⬡ codex"), "{s}");
-        assert!(s.contains("/hooks"), "codex's note: {s}");
-    }
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Keys);
+    assert_eq!(wz.step, Step::Ready);
+    let (s, _) = screen(&wz, 100, 30);
+    assert!(s.contains("relay setup  3/3") && !s.contains("already set up"), "{s}");
     f.press(&mut wz, key(KeyCode::Esc));
-    assert_eq!(wz.step, Step::YourTurn, "back once more");
-    f.press(&mut wz, key(KeyCode::Enter));
-
-    // Step 6: ctrl+j goes on, as it will move on the list.
-    f.press(&mut wz, ctrl('j'));
-    assert_eq!(wz.step, Step::Now);
+    assert_eq!(wz.step, Step::Ready);
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.ended, Some(Ended::Finished));
     let sum: Vec<String> = view::summary(&wz).iter().map(|l| l.to_string()).collect();
@@ -337,6 +354,34 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     assert!(all.contains(crate::guide::MESSAGING_GUIDE), "{all}");
     assert!(!all.contains("claude"), "{all}");
     assert_eq!(wz.said(), "set up: antigravity, codex");
+}
+
+#[test]
+fn once_done_the_second_screen_shows_its_end() {
+    let f = Fixture::new();
+    let mut wz = f.wizard(Command);
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert!(wz.all_done);
+    // Too long for the wizard's 24 rows: the jobs go up, the notes stay.
+    let (s, _) = screen(&wz, 100, 24);
+    assert!(s.contains("✓ all set up"), "{s}");
+    assert!(s.contains("codex asks you to trust it once"), "{s}");
+}
+
+#[test]
+fn without_notes_the_second_screen_says_only_how_it_went() {
+    let f = Fixture::new();
+    let mut wz = f.wizard(Command);
+    // The hooks that have notes, Claude's and Codex's, unticked.
+    for name in ["claude", "codex"] {
+        wz.cursor = change(&wz, name, setup::What::Hooks);
+        f.press(&mut wz, key(KeyCode::Char(' ')));
+    }
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert!(wz.all_done && wz.notes().is_empty());
+    let (s, _) = screen(&wz, 100, 30);
+    assert!(s.contains("✓ all set up"), "{s}");
+    assert!(!s.contains("Relay can't do this part"), "{s}");
 }
 
 #[test]
@@ -357,15 +402,12 @@ fn a_declined_change_comes_back_unticked_and_ticking_it_makes_it() {
     assert!(!f.dir.join(".codex/config.toml").exists());
     assert_eq!(setup::declined(&f.home).unwrap(), std::slice::from_ref(&mcp));
 
-    // The walkthrough shows it unticked; ticked, it is made.
+    // The checklist shows it unticked; ticked, it is made.
     let mut wz = f.wizard(Command);
-    f.press(&mut wz, key(KeyCode::Enter));
     let (s, _) = screen(&wz, 100, 30);
     assert!(s.contains("[ ] + mcp relay"), "{s}");
-    let row = wz.rows().iter().position(|(_, c)| c.is_some()).unwrap();
+    let row = row_of(&wz, |_, r| matches!(r, Row::Change(..)));
     wz.click(row);
-    f.press(&mut wz, key(KeyCode::Enter));
-    f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Enter));
     assert!(wz.all_done);
     let toml = std::fs::read_to_string(f.dir.join(".codex/config.toml")).unwrap();
@@ -380,14 +422,14 @@ fn tab_sets_up_everything_and_leaves_a_summary() {
     let e = wz.key(key(KeyCode::Tab));
     assert!(wz.fast);
     assert_eq!(wz.step, Step::Applying);
-    // Drawn while it runs: the spinner, no step number.
+    // Drawn while it runs: the spinner, no screen number.
     wz.progress(Progress::Started(0));
     let (s, _) = screen(&wz, 60, 30);
-    assert!(s.contains("Setting up everything") && !s.contains("5/8"), "{s}");
+    assert!(s.contains("Setting up everything") && !s.contains("2/3"), "{s}");
     assert!(s.contains("⠋"), "{s}");
     assert!(s.contains("setting up…"), "{s}");
     f.effect(&mut wz, e);
-    assert_eq!(wz.ended, Some(Ended::Finished), "over once done: no steps 5 to 7");
+    assert_eq!(wz.ended, Some(Ended::Finished), "over once done: no screens after");
     assert!(f.check().is_empty());
     assert_eq!(f.claude_calls().len(), 2);
     let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
@@ -428,41 +470,30 @@ fn tab_sets_up_everything_and_leaves_a_summary() {
 }
 
 #[test]
-fn with_nothing_to_do_the_walk_goes_to_the_keys() {
+fn with_nothing_to_do_enter_goes_to_the_last_screen() {
     let f = Fixture::new();
     let mut wz = f.wizard(Command);
     f.press(&mut wz, key(KeyCode::Tab));
     let mut wz = f.wizard(Came::List);
+    assert_eq!(wz.rows(), [Row::Annotate, Row::Update], "the rows there are always");
+    assert_eq!(wz.cursor, annotate_row(&wz), "the cursor on the annotate row");
+    let (s, _) = screen(&wz, 100, 30);
+    assert!(s.contains("✓ already set up"), "{s}");
+    assert!(s.contains("▸ [x] ctrl+g annotate"), "{s}");
     f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Annotate, "the one step there is always");
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Updates, "and the other");
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Keys);
+    assert_eq!(wz.step, Step::Ready);
     for w in [100, 60] {
-        let (s, _) = screen(&wz, w, 30);
+        let (s, drawn) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  7/8"), "{s}");
+        assert!(s.contains("relay setup  3/3"), "{s}");
+        assert!(s.contains("You're set"), "{s}");
         assert!(s.contains("✓ already set up"), "{s}");
-        assert!(s.contains("try it: press ctrl+j to go on"), "{s}");
+        assert!(!s.contains("try it"), "{s}");
         for (id, does) in crate::tui::help::ESSENTIAL {
             assert!(s.contains(crate::tui::help::get(id).keys), "{s}");
             assert!(s.contains(does), "{s}");
         }
         assert!(s.contains("the session keeps running"), "{s}");
-    }
-    let (wide, _) = screen(&wz, 100, 30);
-    assert!(wide.contains("↑↓ ctrl+j/k  move"), "two columns: {wide}");
-    assert!(
-        wide.contains("enter      attach") || wide.contains("enter       attach"),
-        "{wide}"
-    );
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Now);
-    for w in [100, 60] {
-        let (s, drawn) = screen(&wz, w, 30);
-        fits(&s, w as usize);
-        assert!(s.contains("relay setup  8/8"), "{s}");
         assert!(
             s.contains("✻ api") && s.contains("──send──▶") && s.contains("⬡ web"),
             "{s}"
@@ -474,9 +505,21 @@ fn with_nothing_to_do_the_walk_goes_to_the_keys() {
         let row: String = s.lines().nth(r.y as usize).unwrap().to_string();
         assert!(row.contains(view::LINK_TEXT), "{row}");
     }
+    let (wide, drawn) = screen(&wz, 100, 30);
+    assert!(wide.contains("↑↓ ctrl+j/k  move"), "two columns: {wide}");
+    assert!(
+        wide.contains("enter      attach") || wide.contains("enter       attach"),
+        "{wide}"
+    );
+    // In the wizard's 24 rows too.
+    let (s, small) = screen(&wz, 100, 24);
+    let r = small.link.expect("the link is on screen in 24 rows");
+    assert!(s.lines().nth(r.y as usize).unwrap().contains(view::LINK_TEXT), "{s}");
+    assert!(drawn.link.is_some());
     f.press(&mut wz, key(KeyCode::Esc));
-    assert_eq!(wz.step, Step::Keys);
-    f.press(&mut wz, key(KeyCode::Right));
+    f.press(&mut wz, ctrl('j'));
+    assert_eq!(wz.step, Step::Ready, "neither goes anywhere");
+    assert_eq!(wz.ended, None);
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.ended, Some(Ended::Finished));
     assert_eq!(wz.said(), "setup: already set up");
@@ -488,11 +531,8 @@ fn a_change_that_fails_says_why_and_the_rest_go_on() {
     std::fs::create_dir_all(f.dir.join(".codex")).unwrap();
     let mut wz = f.wizard(Command);
     // Codex's files go bad between the check and the run.
-    f.press(&mut wz, key(KeyCode::Enter));
     std::fs::write(f.dir.join(".codex/hooks.json"), "{ nope").unwrap();
     std::fs::write(f.dir.join(".codex/config.toml"), "mcp_servers = 3\n").unwrap();
-    f.press(&mut wz, key(KeyCode::Enter));
-    f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Enter));
     assert!(wz.all_done);
     assert_eq!(wz.failed(), 2, "{:?}", wz.jobs);
@@ -507,18 +547,17 @@ fn a_change_that_fails_says_why_and_the_rest_go_on() {
 fn nothing_runs_while_changes_are_made() {
     let f = Fixture::new();
     let mut wz = f.wizard(Command);
-    let _ = wz.key(key(KeyCode::Enter));
-    assert_eq!(wz.key(key(KeyCode::Enter)), None, "on to the annotate step");
-    assert_eq!(wz.key(key(KeyCode::Enter)), None, "on to the updates step");
     let e = wz.key(key(KeyCode::Enter));
     assert!(matches!(e, Some(Effect::Apply { .. })));
     assert!(wz.running());
     assert_eq!(wz.key(key(KeyCode::Char('q'))), None);
     wz.key(ctrl('c'));
     assert_eq!(wz.ended, None, "not while files are written");
+    wz.key(key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Applying, "nor on before they are");
 }
 
-/// The step's words, as the spec has them, without their markup.
+/// The annotate row's words, as the spec has them, without their markup.
 const ANNOTATE_WORDS: &str = "ctrl+g annotates the agent's last reply. In a Claude or Codex session, \
 ctrl+g opens what it last said in Relay's reader: mark a passage, c to comment, s to put your notes \
 in the prompt (not sent). What it changes - Claude: sets env.VISUAL to rl edit in \
@@ -526,7 +565,7 @@ in the prompt (not sent). What it changes - Claude: sets env.VISUAL to rl edit i
 file that isn't a Claude or Codex prompt opens in your own editor (hx). - Codex and agy: Relay sets \
 their editor variable (VISUAL, EDITOR) for the sessions it starts or attaches. Nothing is written. - \
 Each session's last reply (agy: where its transcript is) is kept by Relay's hooks under \
-~/.relay/replies/, until the session ends. To undo: run rl setup and untick this step, or rl setup \
+~/.relay/replies/, until the session ends. To undo: run rl setup and untick this row, or rl setup \
 --remove. Either one takes env.VISUAL back out of ~/.claude/settings.json, or puts back the one you had.";
 
 /// `s`'s words, one space between each.
@@ -535,42 +574,31 @@ fn words(s: &str) -> String {
 }
 
 #[test]
-fn wizard_annotate_step_after_changes() {
+fn the_annotate_row_says_it_all_and_a_no_takes_it_out() {
     let f = Fixture::new();
     let mut wz = f.wizard(Command);
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Changes);
-    let (s, _) = screen(&wz, 100, 30);
-    assert!(!s.contains("annotate"), "never in the Changes list: {s}");
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Annotate, "after the changes, before they are made");
-    assert!(wz.annotate, "the cursor on yes");
-    assert_eq!(f.check().len(), 3, "nothing made yet");
+    assert!(wz.annotate, "yes to start with");
+    wz.cursor = annotate_row(&wz);
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  3/8"), "{s}");
-        assert!(s.contains("Annotate with ctrl+g"), "{s}");
-        assert!(s.contains("[x]"), "{s}");
-        assert!(s.contains("space to toggle"), "{s}");
+        assert!(s.contains("▸ [x] ctrl+g annotate"), "{s}");
     }
-    // The spec's words, all of them, with what Relay found for your editor:
-    // in the wizard's 24 rows, at 100 columns.
+    // The spec's words, all of them, with what Relay found for your editor,
+    // and the row they are of: in the wizard's 24 rows, at 100 columns.
     wz.own_editor = "hx".into();
-    let (s, _) = screen(&wz, 100, 24);
+    let (s, drawn) = screen(&wz, 100, 24);
     let all = words(&s);
+    assert!(s.contains("▸ [x] ctrl+g annotate"), "{s}");
+    assert!(drawn.rows.iter().any(|(_, r)| *r == wz.cursor), "{drawn:?}");
     let from = all.find("ctrl+g annotates").expect(&s);
     assert!(all[from..].starts_with(ANNOTATE_WORDS), "{s}");
     wz.own_editor = "vi".into();
-    f.press(&mut wz, key(KeyCode::Esc));
-    assert_eq!(wz.step, Step::Changes, "esc goes back");
-    f.press(&mut wz, key(KeyCode::Enter));
 
     // No: nothing in Claude's settings, declined, and off.
     f.press(&mut wz, key(KeyCode::Char(' ')));
     assert!(!wz.annotate);
-    assert!(screen(&wz, 100, 30).0.contains("[ ]"));
-    f.press(&mut wz, key(KeyCode::Enter));
+    assert!(screen(&wz, 100, 30).0.contains("[ ] ctrl+g annotate"));
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Applying);
     assert!(wz.all_done);
@@ -591,16 +619,14 @@ fn wizard_annotate_step_after_changes() {
     assert!(!crate::config::Config::load(&f.home).unwrap().setup.annotate);
     assert!(f.check().is_empty(), "declined, so not named: {:?}", f.check());
 
-    // Again, and yes: the walk comes to it with nothing else to do; made,
-    // and no longer declined.
+    // Again, and yes: the cursor starts on it with nothing else to do;
+    // made, and no longer declined.
     let mut wz = f.wizard(Command);
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Annotate, "the one way to undo it, or do it");
-    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.cursor, annotate_row(&wz), "the one way to undo it, or do it");
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Applying);
     let (s, _) = screen(&wz, 100, 30);
-    assert!(s.contains("ctrl+g annotate") && s.contains("5/8"), "{s}");
+    assert!(s.contains("ctrl+g annotate") && s.contains("2/3"), "{s}");
     assert_eq!(settings()["env"]["VISUAL"], serde_json::json!(format!("'{RL}' edit")));
     assert!(
         !setup::declined(&f.home)
@@ -611,11 +637,9 @@ fn wizard_annotate_step_after_changes() {
 
     // And no once more: what is there is taken out.
     let mut wz = f.wizard(Command);
-    f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Char(' ')));
     f.press(&mut wz, key(KeyCode::Enter));
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Keys, "nothing to run");
+    assert_eq!(wz.step, Step::Ready, "nothing to run");
     assert!(settings().get("env").is_none(), "{}", settings());
     assert!(!crate::config::Config::load(&f.home).unwrap().setup.annotate);
 }
@@ -628,12 +652,12 @@ fn claude_settings(f: &Fixture, body: &str) {
 }
 
 #[test]
-fn the_step_names_the_editor_claudes_settings_hold_before_visual() {
+fn the_row_names_the_editor_claudes_settings_hold_before_visual() {
     let f = Fixture::new();
     // Nothing anywhere: vi.
     assert_eq!(f.wizard(Command).own_editor, "vi");
     // Claude's settings name one, not Relay's: that is what the fallback
-    // will be, so that is what the step says.
+    // will be, so that is what the row says.
     claude_settings(&f, r#"{"env": {"VISUAL": "hx"}}"#);
     assert_eq!(f.wizard(Command).own_editor, "hx");
     // What Relay kept as the one it replaced comes first.
@@ -646,35 +670,6 @@ fn the_step_names_the_editor_claudes_settings_hold_before_visual() {
     c.save(&f.home).unwrap();
     claude_settings(&f, r#"{"env": {"VISUAL": "'/opt/relay/bin/rl' edit"}}"#);
     assert_eq!(f.wizard(Command).own_editor, "vi");
-}
-
-#[test]
-fn a_no_is_kept_where_no_harness_has_an_editor_part() {
-    let f = Fixture::new();
-    // Only codex is found: no user-settings editor to change anywhere.
-    let mut host = f.host();
-    host.bin_of = Arc::new(|p| (p.name == "codex").then(|| PathBuf::from("/nowhere/codex")));
-    let mut wz = open(Command, &f.home, &host).unwrap();
-    let press = |wz: &mut Wizard, k: KeyEvent| {
-        if let Some(e) = wz.key(k)
-            && let Some(jobs) = super::keep(e, &f.home, &host)
-        {
-            engine::work(&f.home, &host, &jobs, |p| wz.progress(p));
-        }
-    };
-    press(&mut wz, key(KeyCode::Enter));
-    press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Annotate);
-    press(&mut wz, key(KeyCode::Char(' ')));
-    press(&mut wz, key(KeyCode::Enter));
-    press(&mut wz, key(KeyCode::Enter));
-    let declined = setup::declined(&f.home).unwrap();
-    assert!(declined.contains(&"codex/annotate".to_string()), "{declined:?}");
-    assert!(setup::annotate_declined(&declined));
-    assert!(!crate::config::Config::load(&f.home).unwrap().setup.annotate);
-    // The quick way, the next time, leaves it so.
-    let wz = open(Command, &f.home, &host).unwrap();
-    assert!(wz.annotate_declined);
 }
 
 #[test]
@@ -692,39 +687,57 @@ fn the_summary_makes_the_guide_a_link() {
     assert!(a.contains(crate::guide::MESSAGING_GUIDE));
 }
 
+#[test]
+fn a_no_is_kept_where_no_harness_has_an_editor_part() {
+    let f = Fixture::new();
+    // Only codex is found: no user-settings editor to change anywhere.
+    let mut host = f.host();
+    host.bin_of = Arc::new(|p| (p.name == "codex").then(|| PathBuf::from("/nowhere/codex")));
+    let mut wz = open(Command, &f.home, &host).unwrap();
+    let press = |wz: &mut Wizard, k: KeyEvent| {
+        if let Some(e) = wz.key(k)
+            && let Some(jobs) = super::keep(e, &f.home, &host)
+        {
+            engine::work(&f.home, &host, &jobs, |p| wz.progress(p));
+        }
+    };
+    wz.cursor = annotate_row(&wz);
+    press(&mut wz, key(KeyCode::Char(' ')));
+    press(&mut wz, key(KeyCode::Enter));
+    let declined = setup::declined(&f.home).unwrap();
+    assert!(declined.contains(&"codex/annotate".to_string()), "{declined:?}");
+    assert!(setup::annotate_declined(&declined));
+    assert!(!crate::config::Config::load(&f.home).unwrap().setup.annotate);
+    // The quick way, the next time, leaves it so.
+    let wz = open(Command, &f.home, &host).unwrap();
+    assert!(wz.annotate_declined);
+}
+
 const HOOKS_OFF: &str = "Claude's hooks are off, so ctrl+g only finds replies in sessions Relay starts.";
 
 #[test]
-fn annotate_step_says_when_claudes_hooks_are_off() {
+fn the_annotate_row_says_when_claudes_hooks_are_off() {
     let f = Fixture::new();
     let mut wz = f.wizard(Command);
-    f.press(&mut wz, key(KeyCode::Enter));
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Annotate);
+    wz.cursor = annotate_row(&wz);
     assert!(
         !words(&screen(&wz, 100, 30).0).contains(HOOKS_OFF),
         "hooks on: not said"
     );
-    f.press(&mut wz, key(KeyCode::Esc));
-    // Claude's hooks unticked on step 2.
-    let hooks = wz
-        .rows()
-        .iter()
-        .position(|(h, c)| {
-            let h = &wz.harns[*h];
-            h.name == "claude" && c.is_some_and(|c| h.changes()[c].part.what == setup::What::Hooks)
-        })
-        .unwrap();
-    wz.cursor = hooks;
+    // Claude's hooks unticked.
+    wz.cursor = change(&wz, "claude", setup::What::Hooks);
     f.press(&mut wz, key(KeyCode::Char(' ')));
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Annotate);
+    assert!(
+        !words(&screen(&wz, 100, 30).0).contains(HOOKS_OFF),
+        "said only on the annotate row"
+    );
+    wz.cursor = annotate_row(&wz);
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
         let all = words(&s);
         assert!(all.contains(HOOKS_OFF), "{s}");
-        let below = all.find("Annotate with ctrl+g").unwrap();
+        let below = all.find("ctrl+g annotates").unwrap();
         assert!(all.find(HOOKS_OFF).unwrap() > below, "below the spec's words: {s}");
         assert_eq!(all.matches("hooks are off").count(), 1, "only Claude's: {s}");
     }
@@ -780,7 +793,7 @@ fn shell_visual_is_named_kept_as_found_and_never_put_back() {
     assert_eq!(
         runtime_editor(&f, Some("nano")),
         wz.own_editor,
-        "what the step named is what runs"
+        "what the row named is what runs"
     );
     // Taken out: Claude's settings lose Relay's VISUAL and get none back.
     let rl = std::path::Path::new(RL);
@@ -792,7 +805,7 @@ fn shell_visual_is_named_kept_as_found_and_never_put_back() {
 }
 
 #[test]
-fn the_step_names_what_runs_whatever_the_editors_are() {
+fn the_row_names_what_runs_whatever_the_editors_are() {
     let both: &[(&str, &str)] = &[("VISUAL", "code -w"), ("EDITOR", "nano")];
     for (settings, shell, runs) in [
         // One of yours in Claude's settings comes first.
@@ -815,7 +828,7 @@ fn the_step_names_what_runs_whatever_the_editors_are() {
     }
 }
 
-/// The updates step's words, without their markup.
+/// The updates row's words, without their markup.
 const UPDATES_WORDS: &str = "Keep Relay up to date automatically? Yes: once a day, while the list runs, \
 Relay asks GitHub for the latest release and installs it the way install.sh does. The footer says what \
 arrived (/whatsnew). No: the footer only says a release is out (/update). Builds from a checkout never \
@@ -826,41 +839,30 @@ fn update_mode(f: &Fixture) -> Option<UpdateMode> {
     crate::config::Config::load(&f.home).unwrap().setup.update
 }
 
-/// The wizard walked to the updates step: past step 2 where there is one.
+/// The wizard with its cursor on the updates row.
 fn to_updates(f: &Fixture) -> Wizard {
     let mut wz = f.wizard(Command);
-    while wz.step != Step::Updates && wz.step != Step::Applying {
-        f.press(&mut wz, key(KeyCode::Enter));
-    }
-    assert_eq!(wz.step, Step::Updates);
+    wz.cursor = update_row(&wz);
     wz
 }
 
 #[test]
-fn updates_step_after_annotate_says_yes_to_start_with() {
+fn the_updates_row_says_it_all_and_yes_to_start_with() {
     let f = Fixture::new();
-    let mut wz = f.wizard(Command);
+    let wz = to_updates(&f);
     assert!(wz.update, "yes to start with");
-    f.press(&mut wz, key(KeyCode::Enter));
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Annotate);
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Updates, "right after annotate");
-    assert_eq!(f.check().len(), 3, "nothing made yet");
-    assert_eq!(update_mode(&f), None, "nothing written yet");
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  4/8"), "{s}");
-        assert!(s.contains("[x] Update automatically"), "{s}");
-        assert!(s.contains("space to toggle · enter to apply"), "{s}");
+        assert!(s.contains("▸ [x] Update automatically"), "{s}");
     }
-    let (s, _) = screen(&wz, 100, 24);
+    let (s, drawn) = screen(&wz, 100, 24);
+    assert!(s.contains("▸ [x] Update automatically"), "{s}");
+    assert!(drawn.rows.iter().any(|(_, r)| *r == wz.cursor), "{drawn:?}");
     let all = words(&s);
     let from = all.find("Keep Relay up to date").expect(&s);
     assert!(all[from..].starts_with(UPDATES_WORDS), "{s}");
-    f.press(&mut wz, key(KeyCode::Esc));
-    assert_eq!(wz.step, Step::Annotate, "esc goes back");
+    assert_eq!(update_mode(&f), None, "nothing written yet");
 }
 
 #[test]
@@ -872,23 +874,18 @@ fn updates_yes_writes_auto_and_no_writes_notify() {
     assert_eq!(update_mode(&f), Some(UpdateMode::Auto));
     f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Enter));
-    f.press(&mut wz, key(KeyCode::Enter));
-    f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.ended, Some(Ended::Finished));
     let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
     assert!(all.contains("✓ updates  installed as they come (/whatsnew)"), "{all}");
 
     // Again, and no: the footer only says.
-    let mut wz = f.wizard(Command);
+    let mut wz = to_updates(&f);
     assert!(wz.update, "preselected from config.json: auto");
-    f.press(&mut wz, key(KeyCode::Enter));
-    f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Updates);
     f.press(&mut wz, key(KeyCode::Char(' ')));
     assert!(!wz.update);
     assert!(screen(&wz, 100, 30).0.contains("[ ] Update automatically"));
     f.press(&mut wz, key(KeyCode::Enter));
-    assert_eq!(wz.step, Step::Keys, "nothing to run");
+    assert_eq!(wz.step, Step::Ready, "nothing to run");
     assert_eq!(update_mode(&f), Some(UpdateMode::Notify));
     let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
     assert!(
@@ -898,7 +895,7 @@ fn updates_yes_writes_auto_and_no_writes_notify() {
 }
 
 #[test]
-fn updates_step_preselects_from_config_and_keeps_off() {
+fn the_updates_row_preselects_from_config_and_keeps_off() {
     for (was, yes) in [
         (UpdateMode::Auto, true),
         (UpdateMode::Notify, false),
@@ -911,7 +908,7 @@ fn updates_step_preselects_from_config_and_keeps_off() {
         assert_eq!(wz.update_chosen(), None, "{was:?}: the same answer writes nothing");
     }
 
-    // Off, and left at no: still off, and the step says so.
+    // Off, and left at no: still off, and the row says so.
     let f = Fixture::new();
     setup::set_update(&f.home, UpdateMode::Off).unwrap();
     let mut wz = to_updates(&f);
