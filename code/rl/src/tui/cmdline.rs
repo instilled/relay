@@ -197,6 +197,8 @@ pub struct Ctx<'a> {
     pub reg: &'a Registry,
     pub cmds: &'a Commands,
     pub name: Option<&'a str>,
+    /// The topics there are, for `/topic`.
+    pub topics: &'a [crate::config::Topic],
     pub default: &'a str,
 }
 
@@ -219,15 +221,17 @@ pub fn defaults(reg: &Registry, cmds: &Commands) -> Vec<String> {
 /// the programs on `PATH` — only the harnesses where the default is an agent
 /// (a program would be its prompt), only the programs after a `!`; a later
 /// one: the paths under the folder (`~` is home), a folder's with its `/`.
+/// A `topic:<name>` word is not one of the words before.
 pub fn candidates(text: &str, cur: usize, ctx: &Ctx) -> (usize, Vec<String>) {
     if slash::is_command(text) {
         let found = defaults(ctx.reg, ctx.cmds);
-        return slash::candidates(text, cur, ctx.name, &found, ctx.folder);
+        return slash::candidates(text, cur, ctx.name, &found, ctx.topics, ctx.folder);
     }
     let (folder, reg, cmds) = (ctx.folder, ctx.reg, ctx.cmds);
     let start = word_start(text, cur);
     let word = &text[start..cur];
-    let before = text[..start].trim();
+    let before = crate::topics::take(&text[..start]).0;
+    let before = before.trim();
     let bang = before == "!";
     let first = before.is_empty() || bang;
     let mut out: Vec<String> = Vec::new();
@@ -509,11 +513,14 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "claude",
         };
         let c = |t: &str| candidates(t, t.len(), &ctx).1;
         assert_eq!(c("cl"), ["claude"], "clang would be the prompt");
         assert_eq!(c("! cl"), ["clang", "claude"], "after a !, the programs");
+        assert_eq!(c("topic:billing cl"), ["claude"], "a topic: word is not the first");
+        assert_eq!(c("! topic:billing cl"), ["clang", "claude"]);
         assert_eq!(c("/default c"), ["claude", "codex"]);
         assert_eq!(c("/default s"), ["shell"]);
     }
@@ -532,6 +539,7 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "shell",
         };
         let c = |t: &str| candidates(t, t.len(), &ctx).1;
@@ -557,6 +565,7 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "shell",
         };
         let mut l = CmdLine::default();
