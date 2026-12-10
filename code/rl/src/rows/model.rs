@@ -6,14 +6,14 @@ use super::*;
 /// One line of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Line<'a> {
-    /// A group: a project, or a state heading.
+    /// A group: a project, a state heading or a topic.
     Group(Head),
     Session(&'a Row),
 }
 
 impl<'a> Line<'a> {
     /// A stable key, so the cursor survives a rebuild: a row's own, a
-    /// project's `g:<folder>`, a heading's `s:<state>`.
+    /// project's `g:<folder>`, a heading's `s:<state>`, a topic's `t:<name>`.
     pub fn key(&self) -> String {
         match self {
             Line::Group(h) => h.key.clone(),
@@ -80,13 +80,15 @@ impl Heading {
 /// A group's header line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Head {
-    /// `g:<folder>`, or a heading's `s:<state>`.
+    /// `g:<folder>`, a heading's `s:<state>`, or a topic's `t:<name>`.
     pub key: String,
-    /// The folder, with `~` for home; empty for a heading.
+    /// The folder, with `~` for home; empty for a heading or a topic.
     pub place: String,
-    /// The folder itself, so actions can act on it; empty for a heading.
+    /// The folder itself, so actions can act on it; empty for a heading or
+    /// a topic.
     pub workspace: PathBuf,
-    /// The folder by your name for it, else its own; or the heading's words.
+    /// The folder by your name for it, else its own; the heading's words;
+    /// or the topic's name, `no topic` for the rows in none.
     pub name: String,
     /// Your name for it, where that is not its folder's own.
     pub own: Option<String>,
@@ -103,6 +105,8 @@ pub struct Head {
     pub heading: Option<Heading>,
     /// The folder's checkout, when it is in a repo.
     pub checkout: Option<Box<Checkout>>,
+    /// The topic's colour, a palette name; none for anything else.
+    pub color: Option<String>,
 }
 
 impl Head {
@@ -118,13 +122,44 @@ impl Head {
             empty: false,
             heading: Some(h),
             checkout: None,
+            color: None,
+        }
+    }
+
+    /// A topic's header, in its colour; `name` `no topic` with none.
+    pub fn topic(name: Option<&str>, color: Option<&str>, attention: usize) -> Self {
+        Self {
+            key: topic_key(name),
+            place: String::new(),
+            workspace: PathBuf::new(),
+            name: name.unwrap_or(NO_TOPIC).into(),
+            own: None,
+            attention,
+            to_read: 0,
+            empty: false,
+            heading: None,
+            checkout: None,
+            color: color.map(Into::into),
         }
     }
 
     /// Whether it is a project's header, with a folder to act on.
     pub fn is_project(&self) -> bool {
-        self.heading.is_none()
+        self.key.starts_with("g:")
     }
+
+    /// Whether it is the header of the rows in no topic.
+    pub fn is_no_topic(&self) -> bool {
+        self.key == topic_key(None)
+    }
+}
+
+/// What the rows in no topic stand under.
+pub const NO_TOPIC: &str = "no topic";
+
+/// A topic's header's key: `t:<name>`, or `t:` for no topic.
+pub fn topic_key(name: Option<&str>) -> String {
+    format!("t:{}", name.unwrap_or(""))
 }
 
 /// What the list is built from besides its rows: the prefs (grouping,
