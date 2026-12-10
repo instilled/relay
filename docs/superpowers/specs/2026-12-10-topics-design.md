@@ -24,8 +24,20 @@ view grouped by topic shows each stack together.
    ● flaky e2e          claude  working       web  · 1m
   ```
   Each row shows its project (its name as the project view's header would) before its age. Topic headers carry the topic's colour. Sessions with no topic sit last
-  under a dim `no topic` header (the user's call). The project and state views do not show topics
-  (the user chose the view alone, not a column on every row).
+  under a dim `no topic` header (the user's call).
+- **A badge in the other views** (the user's call). In the project and state views a session's
+  topic stands as a badge where its PR's `#N` stands, before it, in the topic's colour, no
+  brackets. The badges stand in aligned columns: the topic column as wide as the widest topic
+  among the rows shown (capped), the `#N` column after it, then the age; a row with no topic or no
+  PR leaves its column blank.
+  ```
+  api  main
+   ● migrate invoices   codex   needs input   moves rows…   billing  #42  9m
+   ● sso spike          agy     idle          spike done    auth          3d
+   ● flaky e2e          claude  working       retries…               #57  1m
+  ```
+  Narrow rows cut the summary first; past that the topic badge goes before the `#N`. Not in the
+  topic view, whose headers say it.
 - **Filing.**
   - `/topic <name>` on a session's row files it; `tab` completes the topics there are; `/topic`
     alone takes it out of its topic.
@@ -92,8 +104,7 @@ view grouped by topic shows each stack together.
 
 ## Non-goals
 
-- Several topics per session; a topic column in the project and state views; topic tabs that
-  filter the list (a `topic:` search covers it).
+- Several topics per session; topic tabs that filter the list (a `topic:` search covers it).
 - Topics for projects (headers) — only sessions have one.
 
 ## Constraints
