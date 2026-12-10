@@ -8,7 +8,6 @@ daemon: `rl`, `rl-session` holders and plain files. What is done is in git.
 
 * Antigravity hooks — its `hooks.json` events have no permission event,
   so its rows can't say "needs input" (today its state is a guess from the screen: `working?`).
-* Reply from the peek pane without attaching (peek itself shipped in #237).
 
 ## Later
 
