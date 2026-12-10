@@ -267,8 +267,12 @@ pub fn prompt_block(n: &Note) -> String {
 /// no longer in the prompt.
 pub fn prompt_swap(had: &str, old: &Note, new: Option<&Note>) -> Option<String> {
     let block = prompt_block(old);
-    let at = had.find(&block)?;
-    let end = at + block.len();
+    // A match counts only where the block ends: a shorter text's block can
+    // sit inside a longer one's.
+    let (at, end) = had.match_indices(&block).find_map(|(at, _)| {
+        let end = at + block.len();
+        (end == had.len() || had[end..].starts_with('\n')).then_some((at, end))
+    })?;
     let (from, to, with) = match new {
         Some(n) => (at, end, prompt_block(n)),
         None if had[end..].starts_with("\n\n") => (at, end + 2, String::new()),
@@ -391,6 +395,15 @@ mod tests {
         assert_eq!(
             prompt_swap(&had, &note("same", "two"), Some(&note("same", "2"))).unwrap(),
             prompt_text("", &[note("same", "one"), note("same", "2")])
+        );
+    }
+
+    #[test]
+    fn prompt_swap_skips_a_longer_texts_block() {
+        let had = prompt_text("", &[note("same", "foobar"), note("same", "foo")]);
+        assert_eq!(
+            prompt_swap(&had, &note("same", "foo"), Some(&note("same", "baz"))).unwrap(),
+            prompt_text("", &[note("same", "foobar"), note("same", "baz")])
         );
     }
 
