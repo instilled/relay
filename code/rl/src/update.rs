@@ -26,7 +26,7 @@ pub const EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 
 /// first.
 pub const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
-/// This build's version: `2026.12-10-8bfda4ff2`, a release's tag.
+/// This build's version: `2026.12100820-8bfda4ff2`, a release's tag.
 pub fn ours() -> &'static str {
     env!("RL_VERSION")
 }
@@ -93,18 +93,19 @@ fn save(home: &Home, s: &State) -> Result<()> {
     Ok(())
 }
 
-/// The day a tag is of: `2026.12-10` of `2026.12-10-8bfda4ff2`.
-pub fn day(tag: &str) -> Option<&str> {
-    let d = tag.get(..10)?;
+/// When a tag was released, to the minute (UTC): `2026.12101448` of
+/// `2026.12101448-73aad0daa`. Fixed width, so they sort as text.
+pub fn stamp(tag: &str) -> Option<&str> {
+    let d = tag.get(..13)?;
     let b = d.as_bytes();
     let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
-    (digits(0..4) && b[4] == b'.' && digits(5..7) && b[7] == b'-' && digits(8..10)).then_some(d)
+    (digits(0..4) && b[4] == b'.' && digits(5..13)).then_some(d)
 }
 
-/// Whether `tag` is a release to update `ours` to: another, and of a day
-/// not before ours (never a step back).
+/// Whether `tag` is a release to update `ours` to: another, and released
+/// no earlier than ours (never a step back).
 pub fn newer(tag: &str, ours: &str) -> bool {
-    tag != ours && day(tag).zip(day(ours)).is_some_and(|(t, o)| t >= o)
+    tag != ours && stamp(tag).zip(stamp(ours)).is_some_and(|(t, o)| t >= o)
 }
 
 /// Where releases are: `RELAY_RELEASE_URL` (as for `install.sh`), else the
@@ -382,16 +383,18 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_tag_is_another_of_a_day_not_before_ours() {
-        let ours = "2026.12-10-8bfda4ff2";
-        assert_eq!(day(ours), Some("2026.12-10"));
-        assert_eq!(day("v1"), None);
-        assert!(newer("2026.12-14-aaaaaaaaa", ours));
-        assert!(newer("2026.12-10-bbbbbbbbb", ours), "the same day, another commit");
+    fn a_newer_tag_is_another_released_no_earlier_than_ours() {
+        let ours = "2026.12101448-8bfda4ff2";
+        assert_eq!(stamp(ours), Some("2026.12101448"));
+        assert_eq!(stamp("v1"), None);
+        assert_eq!(stamp("2026.12-10-8bfda4ff2"), None, "the old scheme is not a release");
+        assert!(newer("2026.12140900-aaaaaaaaa", ours));
+        assert!(newer("2026.12101530-bbbbbbbbb", ours), "later the same day");
         assert!(!newer(ours, ours));
-        assert!(!newer("2026.11-27-d07c18115", ours), "never a step back");
+        assert!(!newer("2026.12100820-ccccccccc", ours), "earlier the same day");
+        assert!(!newer("2026.11271000-d07c18115", ours), "never a step back");
         assert!(!newer("latest", ours));
-        assert!(!newer("2026.12-14-aaaaaaaaa", "dev-abc"), "a dev build has no day");
+        assert!(!newer("2026.12140900-aaaaaaaaa", "dev-abc"), "a dev build has no stamp");
     }
 
     struct Run {
@@ -416,7 +419,7 @@ mod tests {
             mode,
             force,
             &World {
-                ours: "2026.12-10-8bfda4ff2",
+                ours: "2026.12100820-8bfda4ff2",
                 dev: false,
                 now: at(now),
                 fetch: &fetch,
@@ -437,23 +440,23 @@ mod tests {
     fn auto_installs_once_a_day_and_says_what_arrived() {
         let (_t, h) = home();
         let r = fresh();
-        let new = "2026.12-14-aaaaaaaaa";
+        let new = "2026.12141000-aaaaaaaaa";
         let o = run(&h, UpdateMode::Auto, false, "2026-12-14T10:00:00Z", new, true, &r);
         assert_eq!(o, Outcome::Installed(new.into()));
         assert_eq!(*r.installed.borrow(), [new]);
         let notes = std::fs::read_to_string(whats_new(&h)).unwrap();
         assert_eq!(
             notes,
-            "# What's new in relay 2026.12-14-aaaaaaaaa\n\n* ctrl+g annotates by @a in #258\n"
+            "# What's new in relay 2026.12141000-aaaaaaaaa\n\n* ctrl+g annotates by @a in #258\n"
         );
         let s = load(&h);
         assert_eq!(
-            notice_of(&s, "2026.12-10-8bfda4ff2", at("2026-12-14T11:00:00Z"), false).as_deref(),
-            Some("updated to relay 2026.12-14-aaaaaaaaa · /whatsnew · /restart")
+            notice_of(&s, "2026.12100820-8bfda4ff2", at("2026-12-14T11:00:00Z"), false).as_deref(),
+            Some("updated to relay 2026.12141000-aaaaaaaaa · /whatsnew · /restart")
         );
         assert_eq!(
             notice_of(&s, new, at("2026-12-14T11:00:00Z"), false).as_deref(),
-            Some("updated to relay 2026.12-14-aaaaaaaaa · /whatsnew"),
+            Some("updated to relay 2026.12141000-aaaaaaaaa · /whatsnew"),
             "restarted: no /restart"
         );
         assert_eq!(
@@ -477,16 +480,16 @@ mod tests {
     fn notify_says_a_release_is_out_and_off_asks_nothing() {
         let (_t, h) = home();
         let r = fresh();
-        let new = "2026.12-14-aaaaaaaaa";
+        let new = "2026.12141000-aaaaaaaaa";
         let o = run(&h, UpdateMode::Notify, false, "2026-12-14T10:00:00Z", new, true, &r);
         assert_eq!(o, Outcome::Out(new.into()));
         assert!(r.installed.borrow().is_empty());
         assert_eq!(
-            notice_of(&load(&h), "2026.12-10-8bfda4ff2", at("2026-12-14T10:00:00Z"), false).as_deref(),
-            Some("relay 2026.12-14-aaaaaaaaa is out · /update")
+            notice_of(&load(&h), "2026.12100820-8bfda4ff2", at("2026-12-14T10:00:00Z"), false).as_deref(),
+            Some("relay 2026.12141000-aaaaaaaaa is out · /update")
         );
         assert_eq!(
-            notice_of(&load(&h), "2026.12-10-8bfda4ff2", at("2026-12-14T10:00:00Z"), true),
+            notice_of(&load(&h), "2026.12100820-8bfda4ff2", at("2026-12-14T10:00:00Z"), true),
             None,
             "a dev build is told nothing"
         );
@@ -506,12 +509,12 @@ mod tests {
     fn a_failed_install_is_said_and_tried_again_next_time() {
         let (_t, h) = home();
         let r = fresh();
-        let new = "2026.12-14-aaaaaaaaa";
+        let new = "2026.12141000-aaaaaaaaa";
         let o = run(&h, UpdateMode::Auto, false, "2026-12-14T10:00:00Z", new, false, &r);
         assert_eq!(o, Outcome::Failed(new.into(), "no network".into()));
         assert_eq!(
-            notice_of(&load(&h), "2026.12-10-8bfda4ff2", at("2026-12-14T10:00:00Z"), false).as_deref(),
-            Some("relay 2026.12-14-aaaaaaaaa is out (it did not install) · /update")
+            notice_of(&load(&h), "2026.12100820-8bfda4ff2", at("2026-12-14T10:00:00Z"), false).as_deref(),
+            Some("relay 2026.12141000-aaaaaaaaa is out (it did not install) · /update")
         );
         let o = run(&h, UpdateMode::Auto, false, "2026-12-15T10:00:00Z", new, true, &r);
         assert_eq!(o, Outcome::Installed(new.into()));
@@ -527,14 +530,14 @@ mod tests {
             UpdateMode::Auto,
             false,
             "2026-12-14T10:00:00Z",
-            "2026.12-10-8bfda4ff2",
+            "2026.12100820-8bfda4ff2",
             true,
             &r,
         );
         assert_eq!(o, Outcome::Latest);
         assert!(r.installed.borrow().is_empty());
         assert_eq!(
-            notice_of(&load(&h), "2026.12-10-8bfda4ff2", at("2026-12-14T10:00:00Z"), false),
+            notice_of(&load(&h), "2026.12100820-8bfda4ff2", at("2026-12-14T10:00:00Z"), false),
             None
         );
     }

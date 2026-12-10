@@ -43,7 +43,7 @@ rl
 
 It downloads `rl` and `rl-session` for your machine, checks their sha256 and puts both in
 `~/.local/bin`. It warns when that folder isn't on your `PATH`, or when another `rl` comes first.
-`--bin-dir DIR` (or `RELAY_BIN_DIR`) installs elsewhere, `--version 2026.11-17-a1b2c3d4e` (or
+`--bin-dir DIR` (or `RELAY_BIN_DIR`) installs elsewhere, `--version 2026.11170930-a1b2c3d4e` (or
 `RELAY_VERSION`) a given release; pass them as `sh -s -- --bin-dir DIR`. It keeps itself up to
 date: see [Update](#update). Everything Relay keeps is in `~/.relay` (`RELAY_HOME` moves it). `rl --version` names
 the release and commit; put it in bug reports. To take it out again, see [Uninstall](#uninstall).
@@ -89,8 +89,8 @@ inbox, …) without a restart. The list says `rl was rebuilt · /restart` in its
 `/restart` runs the new build in place, keeping your row, view and search. Held sessions keep
 running on the `rl-session` they started with, and the new list attaches to them as before.
 
-**Releasing:** `gh workflow run release` on main. A release is its day and commit: `rl --version`
-says `2026.11-17-a1b2c3d4e`, which is also its tag (`dev-…` for a build of your own). The workflow
+**Releasing:** `gh workflow run release` on main. A release is its minute (UTC) and commit: `rl --version`
+says `2026.11170930-a1b2c3d4e`, which is also its tag (`dev-…` for a build of your own). The workflow
 builds the four targets with `scripts/package` and opens a draft release with the tarballs, their
 sha256 and `install.sh` (`scripts/install-release`); publish the draft once it looks right.
 
