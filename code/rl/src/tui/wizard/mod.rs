@@ -1,9 +1,10 @@
-//! `rl setup` as a walk through seven steps, on the terminal it was started
+//! `rl setup` as a walk through eight steps, on the terminal it was started
 //! on: what is found, what setup changes (each harness on or off), ctrl+g
-//! annotate (yes or no, and how to undo it), the changes being made, what
-//! is left for you, the keys you will use, and what you can do now. Or the
-//! quick way: `tab` on the first step applies everything not declined and
-//! leaves a short summary.
+//! annotate (yes or no, and how to undo it), updates (installed as they
+//! come, or only said), the changes being made, what is left for you, the
+//! keys you will use, and what you can do now. Or the quick way: `tab` on
+//! the first step applies everything not declined and leaves a short
+//! summary.
 //!
 //! It draws in an inline viewport, under whatever the terminal showed, not
 //! on the alternate screen, and when it is over leaves its summary in the
@@ -163,14 +164,15 @@ fn effect(e: Effect, home: &Home, host: &Host, tx: &std::sync::mpsc::Sender<mode
     }
 }
 
-/// What was declined and ticked again kept, and ctrl+g annotate turned on
-/// or off; the jobs left to run, if any.
+/// What was declined and ticked again kept, ctrl+g annotate turned on or
+/// off, and how updates go kept; the jobs left to run, if any.
 fn keep(e: Effect, home: &Home, host: &Host) -> Option<Vec<(String, setup::What)>> {
     let Effect::Apply {
         jobs,
         decline,
         accept,
         annotate,
+        update,
     } = e;
     if let Err(e) = setup::set_declined(home, &decline, &accept) {
         tracing::debug!("declined not kept: {e:#}");
@@ -179,6 +181,11 @@ fn keep(e: Effect, home: &Home, host: &Host) -> Option<Vec<(String, setup::What)
         && let Err(e) = setup::set_annotate(home, host, on)
     {
         tracing::debug!("annotate not turned {}: {e:#}", if on { "on" } else { "off" });
+    }
+    if let Some(mode) = update
+        && let Err(e) = setup::set_update(home, mode)
+    {
+        tracing::debug!("updates not kept as {mode:?}: {e:#}");
     }
     (!jobs.is_empty()).then_some(jobs)
 }

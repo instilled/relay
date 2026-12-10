@@ -30,6 +30,7 @@ mod restart;
 mod select;
 mod slash;
 pub(crate) mod theme;
+mod update;
 pub mod wizard;
 
 #[cfg(test)]
@@ -82,6 +83,8 @@ pub async fn run(home: &Home) -> Result<()> {
         app.resume_from(blob);
     }
     drop(made);
+    // Once a day while the list runs: a newer release, installed or said.
+    update::watch(home.clone());
     // Listened for before the screen is taken: a signal that comes while the
     // terminal is being set up waits for the loop, which gives it back.
     let mut stop = attach::Stop::new()?;

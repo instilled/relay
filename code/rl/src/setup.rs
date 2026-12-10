@@ -178,6 +178,17 @@ pub fn set_annotate(home: &Home, host: &Host, on: bool) -> Result<()> {
     Ok(())
 }
 
+/// How updates go (`config.json`'s `setup.update`), as the wizard's
+/// "Updates" step says.
+pub fn set_update(home: &Home, mode: crate::config::UpdateMode) -> Result<()> {
+    let mut config = Config::load(home)?;
+    if config.setup.update != Some(mode) || !home.config_json().exists() {
+        config.setup.update = Some(mode);
+        config.save(home)?;
+    }
+    Ok(())
+}
+
 /// Your own editor as setup finds it in its shell kept as
 /// `setup.editor_found` (`annotate::editor_found`), where the settings had
 /// none of yours (`setup.editor_was`): Claude's settings hide your shell's

@@ -3746,7 +3746,7 @@ async fn slash_lists_every_command_and_typing_narrows_them() {
     assert_eq!(lit, Some("colour"), "what tab takes first");
     let s = screen(&app, 100, 40).join("\n");
     assert!(s.contains("/colour <colour>") && s.contains("to colour"), "{s}");
-    assert!(s.contains("… 9 more"), "{s}");
+    assert!(s.contains("… 11 more"), "{s}");
     typed(&mut app, "co");
     assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
     let s = shown(&app);
@@ -3795,7 +3795,7 @@ async fn arrows_and_ctrl_j_k_move_the_light_and_enter_runs_what_is_lit() {
     typed(&mut app, "/h");
     assert_eq!(
         menu_names(&app),
-        (vec!["hide", "hidden", "help", "shells"], Some("hide"))
+        (vec!["hide", "hidden", "help", "shells", "whatsnew"], Some("hide"))
     );
     press(&mut app, KeyCode::Down);
     assert_eq!(menu_names(&app).1, Some("hidden"));
@@ -3803,9 +3803,11 @@ async fn arrows_and_ctrl_j_k_move_the_light_and_enter_runs_what_is_lit() {
     assert_eq!(menu_names(&app).1, Some("help"));
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
     assert_eq!(menu_names(&app).1, Some("hide"), "round the end");
     ctrl(&mut app, 'k');
-    assert_eq!(menu_names(&app).1, Some("shells"), "and back round");
+    assert_eq!(menu_names(&app).1, Some("whatsnew"), "and back round");
+    ctrl(&mut app, 'k');
     ctrl(&mut app, 'k');
     assert_eq!(app.sel.as_deref(), Some(NATIVE), "the row stays");
     assert_eq!(app.cmd.line.text(), "/h", "the line stays");

@@ -2,6 +2,7 @@
 //! and every way through them is a test. What it shows is `view`; what runs
 //! the changes is `engine`.
 
+use crate::config::UpdateMode;
 use crate::rows::AGENT;
 use crate::setup::{Host, Need, Part, State, What};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -20,7 +21,7 @@ pub enum Came {
     List,
 }
 
-/// The seven steps, in order.
+/// The eight steps, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Found,
@@ -28,25 +29,29 @@ pub enum Step {
     /// ctrl+g annotate, yes or no: a step of its own, never a row of
     /// `Changes`.
     Annotate,
+    /// Updates, yes or no: installed as they come (`UpdateMode::Auto`), or
+    /// only said (`Notify`).
+    Updates,
     Applying,
     YourTurn,
     Keys,
     Now,
 }
 
-pub const STEPS: usize = 7;
+pub const STEPS: usize = 8;
 
 impl Step {
-    /// Its place among the seven: 1 to 7.
+    /// Its place among the eight: 1 to 8.
     pub fn number(self) -> usize {
         match self {
             Step::Found => 1,
             Step::Changes => 2,
             Step::Annotate => 3,
-            Step::Applying => 4,
-            Step::YourTurn => 5,
-            Step::Keys => 6,
-            Step::Now => 7,
+            Step::Updates => 4,
+            Step::Applying => 5,
+            Step::YourTurn => 6,
+            Step::Keys => 7,
+            Step::Now => 8,
         }
     }
 
@@ -55,6 +60,7 @@ impl Step {
             Step::Found => "Your harnesses",
             Step::Changes => "What setup changes",
             Step::Annotate => "Annotate with ctrl+g",
+            Step::Updates => "Updates",
             Step::Applying => "Setting up",
             Step::YourTurn => "Your turn",
             Step::Keys => "Keys you'll use",
@@ -203,12 +209,14 @@ pub enum Effect {
     /// (`accept`), by id; then apply `jobs`, in order: a harness and one of
     /// its parts each (none: nothing to run).
     /// And ctrl+g annotate turned on or off (`setup::set_annotate`), where
-    /// it is said: off takes Relay's editor back out.
+    /// it is said: off takes Relay's editor back out. And how updates go
+    /// (`setup::set_update`), where it is said.
     Apply {
         jobs: Vec<(String, What)>,
         decline: Vec<String>,
         accept: Vec<String>,
         annotate: Option<bool>,
+        update: Option<UpdateMode>,
     },
 }
 
@@ -238,6 +246,15 @@ pub struct Wizard {
     /// the one Claude's settings had before Relay's, else the one in them
     /// now (not Relay's), else `$VISUAL`, else `$EDITOR`, else `vi`.
     pub own_editor: String,
+    /// The updates step's answer: yes (`Auto`) to start with, or as
+    /// `config.json`'s `setup.update` has it.
+    pub update: bool,
+    /// `config.json`'s `setup.update` as the wizard found it: what is kept
+    /// where the answer says the same (`Off` stays off on a no).
+    pub update_was: Option<UpdateMode>,
+    /// How updates go, as the wizard said it on applying: what the summary
+    /// tells. None: left as it was.
+    pub update_kept: Option<UpdateMode>,
 }
 
 /// What setup does for a harness, in short, by its profile.
@@ -328,11 +345,14 @@ pub fn gather(home: &Home, host: &Host) -> anyhow::Result<Vec<Harn>> {
 }
 
 /// The wizard over `home` from `came`: what `gather` finds, what you
-/// declined of ctrl+g annotate, and your own editor as Relay finds it.
+/// declined of ctrl+g annotate, your own editor as Relay finds it, and how
+/// updates go now.
 pub fn open(came: Came, home: &Home, host: &Host) -> anyhow::Result<Wizard> {
     let mut wz = Wizard::new(came, gather(home, host)?);
     let setup = crate::config::Config::load(home)?.setup;
     wz.annotate_declined = crate::setup::annotate_declined(&setup.declined);
+    wz.update_was = setup.update;
+    wz.update = !matches!(setup.update, Some(UpdateMode::Notify | UpdateMode::Off));
     wz.own_editor = own_editor_after(home, host, setup);
     Ok(wz)
 }
@@ -391,6 +411,9 @@ impl Wizard {
             annotate: true,
             annotate_declined: false,
             own_editor: "vi".into(),
+            update: true,
+            update_was: None,
+            update_kept: None,
         }
     }
 
@@ -449,7 +472,9 @@ impl Wizard {
             (Step::Changes, KeyCode::Char(' ')) => self.toggle(),
             (Step::Changes, KeyCode::Enter | KeyCode::Right) => self.go(Step::Annotate),
             (Step::Annotate, KeyCode::Char(' ')) => self.annotate = !self.annotate,
-            (Step::Annotate, KeyCode::Enter | KeyCode::Right) => return self.apply_chosen(),
+            (Step::Annotate, KeyCode::Enter | KeyCode::Right) => self.go(Step::Updates),
+            (Step::Updates, KeyCode::Char(' ')) => self.update = !self.update,
+            (Step::Updates, KeyCode::Enter | KeyCode::Right) => return self.apply_chosen(),
             (Step::Keys, KeyCode::Char('j')) if ctrl => self.next(),
             (_, KeyCode::Esc | KeyCode::Left) => self.back(),
             (_, KeyCode::Enter | KeyCode::Right) => self.next(),
@@ -522,43 +547,63 @@ impl Wizard {
     }
 
     /// `tab` on step 1: every change not declined applied, ctrl+g annotate
-    /// with them unless you declined it; then the summary.
+    /// with them unless you declined it, and updates installed as they come
+    /// unless `config.json` already says how they go; then the summary.
     fn go_fast(&mut self) -> Option<Effect> {
         self.fast = true;
         let annotate = (!self.annotate_declined).then_some(true);
+        let update = self.update_was.is_none().then_some(UpdateMode::Auto);
+        self.update_kept = update;
         let (jobs, _, _) = self.start(None);
         if jobs.is_empty() {
             self.already = true;
             self.ended = Some(Ended::Finished);
-            return annotate.map(|a| Effect::Apply {
-                jobs,
-                decline: Vec::new(),
-                accept: Vec::new(),
-                annotate: Some(a),
-            });
+            if annotate.is_none() && update.is_none() {
+                return None;
+            }
         }
         Some(Effect::Apply {
             jobs,
             decline: Vec::new(),
             accept: Vec::new(),
             annotate,
+            update,
         })
     }
 
-    /// `enter` on the annotate step: what is ticked on step 2 applied, what
-    /// is not declined, and Relay's editor put in or taken out as it says;
-    /// with nothing to run, on to the keys.
+    /// `enter` on the updates step: what is ticked on step 2 applied, what
+    /// is not declined, Relay's editor put in or taken out as the annotate
+    /// step says, and updates as this one says; with nothing to run, on to
+    /// the keys.
     fn apply_chosen(&mut self) -> Option<Effect> {
         let (jobs, decline, accept) = self.start(Some(self.annotate));
         if jobs.is_empty() {
             self.already = self.annotate && self.needy().is_empty();
             self.go(Step::Keys);
         }
+        let update = self.update_chosen();
+        self.update_kept = update;
         Some(Effect::Apply {
             jobs,
             decline,
             accept,
             annotate: Some(self.annotate),
+            update,
+        })
+    }
+
+    /// How updates go, as the updates step's answer says it: yes `Auto`,
+    /// no `Notify`. None where `config.json` already says as much (an `Off`
+    /// is a no too, and stays).
+    pub fn update_chosen(&self) -> Option<UpdateMode> {
+        let was_yes = self.update_was.map(|m| m == UpdateMode::Auto);
+        if was_yes == Some(self.update) {
+            return None;
+        }
+        Some(if self.update {
+            UpdateMode::Auto
+        } else {
+            UpdateMode::Notify
         })
     }
 
@@ -616,7 +661,8 @@ impl Wizard {
         match self.step {
             Step::Found => self.walk(),
             Step::Changes => self.go(Step::Annotate),
-            Step::Annotate => {
+            Step::Annotate => self.go(Step::Updates),
+            Step::Updates => {
                 self.apply_chosen();
             }
             Step::Applying if self.notes().is_empty() => self.go(Step::Keys),

@@ -25,7 +25,9 @@ state.</sub>
 - **Nothing leaves your machine.** No account, no server, no daemon, no telemetry, and Relay calls
   no model. It runs your harnesses on your machine and reads what they already keep there; they
   talk to their models as they always do. `gh` is optional: signed in, a project shows its open
-  PR and `/report` can post an issue, only on your yes; without it, neither asks anything.
+  PR and `/report` can post an issue, only on your yes; without it, neither asks anything. The one
+  thing Relay asks of the network itself: once a day, while the list runs, GitHub's latest release
+  of Relay ([Update](#update)); `"update": "off"` in `config.json`'s `setup` stops it.
 
 For one person running several agents at once, in more than one harness, who wants to see which
 need them and get back into any of them. Not an orchestrator: no flows, schedules or summaries.
@@ -42,14 +44,28 @@ rl
 It downloads `rl` and `rl-session` for your machine, checks their sha256 and puts both in
 `~/.local/bin`. It warns when that folder isn't on your `PATH`, or when another `rl` comes first.
 `--bin-dir DIR` (or `RELAY_BIN_DIR`) installs elsewhere, `--version 2026.11-17-a1b2c3d4e` (or
-`RELAY_VERSION`) a given release; pass them as `sh -s -- --bin-dir DIR`. **Update:** run the same
-line again. Everything Relay keeps is in `~/.relay` (`RELAY_HOME` moves it). `rl --version` names
+`RELAY_VERSION`) a given release; pass them as `sh -s -- --bin-dir DIR`. It keeps itself up to
+date: see [Update](#update). Everything Relay keeps is in `~/.relay` (`RELAY_HOME` moves it). `rl --version` names
 the release and commit; put it in bug reports. To take it out again, see [Uninstall](#uninstall).
 
 The Linux binaries are static (musl), so any distribution runs them. The macOS ones are signed
 ad hoc, not notarized: installed this way macOS doesn't ask. Downloaded from the releases page in a
 browser instead, macOS says it can't verify them; `xattr -d com.apple.quarantine rl rl-session`
 lets them run.
+
+### Update
+
+`rl setup` asks once: **keep Relay up to date automatically?** (yes unless you say no). On yes,
+once a day while the list runs, Relay asks GitHub for its latest release and installs it as the
+install line does: next to the running `rl`, which keeps its file until you `/restart`; agents'
+Relay servers move to the new build on their own. The footer then says `updated to relay … ·
+/whatsnew`, and `/whatsnew` opens what the release brought in the reader.
+
+On no, the footer only says `relay … is out · /update`, and `/update` installs it. `rl update`
+installs the latest from the shell; `rl update --check` only says whether one is out. Change your
+answer in `config.json`'s `setup.update`: `auto`, `notify` or `off` (`off` never asks GitHub). An
+install from before this asked nothing and behaves as `notify`. A build from a clone never updates
+itself: `git pull` and `scripts/install`.
 
 ### From a clone
 
@@ -260,6 +276,8 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |
 | `/report [dismiss]` | report a bug or a harness change (below), or dismiss the changes |
+| `/update` | install the latest release now ([Update](#update)) |
+| `/whatsnew` | what the latest release brought, in the reader |
 | `/restart` | run `rl` anew in place, the new build where one came (`rl was rebuilt · /restart`), keeping the row, view and search; not while a stop or start is under way |
 | `/help` | the keys |
 | `/quit` | quit |
@@ -306,6 +324,7 @@ rl rm <name>                         # remove one that is not running
 rl color <session> <name|#rrggbb|none>   # a held name, or a row key (n:claude:<id>, o:claude:<id>)
 rl setup [--yes | --check | --remove] [--harness H]
 rl report [WORDS] [--no-doctor] [--dry-run | --dismiss]   # report a bug or a harness change, only on your yes
+rl update [--check]                  # install the latest release now (or only say if one is out)
 rl doctor                            # harnesses found, their versions, annotate on or off, every drift noticed
 rl edit FILE...                      # what ctrl+g runs: a harness's prompt opens its last reply; anything else your editor
 rl mcp --harness H                   # the MCP server agents run

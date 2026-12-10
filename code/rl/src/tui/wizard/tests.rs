@@ -5,6 +5,7 @@
 use super::engine;
 use super::model::{Came, Effect, Ended, Progress, Run, Step, Wizard, open};
 use super::view::{self, Drawn};
+use crate::config::UpdateMode;
 use crate::setup::{self, Host};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
@@ -125,7 +126,7 @@ fn step_1_lists_every_agent_harness_and_the_two_ways_on() {
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  1/7"), "{s}");
+        assert!(s.contains("relay setup  1/8"), "{s}");
         assert!(s.contains("✻ claude"), "claude's icon: {s}");
         assert!(s.contains("⬡ codex"), "{s}");
         assert!(s.contains("found"), "{s}");
@@ -193,7 +194,7 @@ fn step_2_has_a_box_per_change_and_space_or_a_click_ticks_it() {
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  2/7"), "{s}");
+        assert!(s.contains("relay setup  2/8"), "{s}");
         assert!(s.contains("[x] + hook"), "{s}");
         assert!(s.contains("[x] + mcp relay"), "{s}");
         assert!(!s.contains("leftArrowOpensAgents"), "{s}");
@@ -272,6 +273,8 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     assert_eq!(wz.step, Step::Annotate);
     f.press(&mut wz, key(KeyCode::Char(' ')));
     f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Updates);
+    f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Applying);
     assert!(wz.all_done);
     assert!(
@@ -299,7 +302,7 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  4/7"), "{s}");
+        assert!(s.contains("relay setup  5/8"), "{s}");
         assert!(s.contains("✓ ⬡ codex"), "{s}");
         assert!(s.contains("✓ all set up"), "{s}");
     }
@@ -313,7 +316,7 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("5/7") && s.contains("[ ] ⬡ codex"), "{s}");
+        assert!(s.contains("6/8") && s.contains("[ ] ⬡ codex"), "{s}");
         assert!(s.contains("/hooks"), "codex's note: {s}");
     }
     f.press(&mut wz, key(KeyCode::Enter));
@@ -363,6 +366,7 @@ fn a_declined_change_comes_back_unticked_and_ticking_it_makes_it() {
     wz.click(row);
     f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
     assert!(wz.all_done);
     let toml = std::fs::read_to_string(f.dir.join(".codex/config.toml")).unwrap();
     assert!(toml.contains("[mcp_servers.relay]"), "{toml}");
@@ -379,7 +383,7 @@ fn tab_sets_up_everything_and_leaves_a_summary() {
     // Drawn while it runs: the spinner, no step number.
     wz.progress(Progress::Started(0));
     let (s, _) = screen(&wz, 60, 30);
-    assert!(s.contains("Setting up everything") && !s.contains("4/7"), "{s}");
+    assert!(s.contains("Setting up everything") && !s.contains("5/8"), "{s}");
     assert!(s.contains("⠋"), "{s}");
     assert!(s.contains("setting up…"), "{s}");
     f.effect(&mut wz, e);
@@ -392,6 +396,12 @@ fn tab_sets_up_everything_and_leaves_a_summary() {
         "and ctrl+g annotate, not declined: {all}"
     );
     assert!(crate::config::Config::load(&f.home).unwrap().setup.annotate);
+    assert_eq!(
+        crate::config::Config::load(&f.home).unwrap().setup.update,
+        Some(UpdateMode::Auto),
+        "never said: installed as they come"
+    );
+    assert!(all.contains("✓ updates  installed as they come (/whatsnew)"), "{all}");
     assert!(
         all.contains("→ codex: codex asks you to trust it once: open codex, /hooks"),
         "{all}"
@@ -408,7 +418,7 @@ fn tab_sets_up_everything_and_leaves_a_summary() {
     let mut wz = f.wizard(Came::FirstRun);
     let e = wz.key(key(KeyCode::Char('y')));
     assert!(
-        matches!(&e, Some(Effect::Apply { jobs, annotate: Some(true), .. }) if jobs.is_empty()),
+        matches!(&e, Some(Effect::Apply { jobs, annotate: Some(true), update: None, .. }) if jobs.is_empty()),
         "{e:?}"
     );
     f.effect(&mut wz, e);
@@ -426,11 +436,13 @@ fn with_nothing_to_do_the_walk_goes_to_the_keys() {
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Annotate, "the one step there is always");
     f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Updates, "and the other");
+    f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Keys);
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  6/7"), "{s}");
+        assert!(s.contains("relay setup  7/8"), "{s}");
         assert!(s.contains("✓ already set up"), "{s}");
         assert!(s.contains("try it: press ctrl+j to go on"), "{s}");
         for (id, does) in crate::tui::help::ESSENTIAL {
@@ -450,7 +462,7 @@ fn with_nothing_to_do_the_walk_goes_to_the_keys() {
     for w in [100, 60] {
         let (s, drawn) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  7/7"), "{s}");
+        assert!(s.contains("relay setup  8/8"), "{s}");
         assert!(
             s.contains("✻ api") && s.contains("──send──▶") && s.contains("⬡ web"),
             "{s}"
@@ -481,6 +493,7 @@ fn a_change_that_fails_says_why_and_the_rest_go_on() {
     std::fs::write(f.dir.join(".codex/config.toml"), "mcp_servers = 3\n").unwrap();
     f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
     assert!(wz.all_done);
     assert_eq!(wz.failed(), 2, "{:?}", wz.jobs);
     assert!(f.dir.join(".claude/settings.json").exists(), "the rest went on");
@@ -496,6 +509,7 @@ fn nothing_runs_while_changes_are_made() {
     let mut wz = f.wizard(Command);
     let _ = wz.key(key(KeyCode::Enter));
     assert_eq!(wz.key(key(KeyCode::Enter)), None, "on to the annotate step");
+    assert_eq!(wz.key(key(KeyCode::Enter)), None, "on to the updates step");
     let e = wz.key(key(KeyCode::Enter));
     assert!(matches!(e, Some(Effect::Apply { .. })));
     assert!(wz.running());
@@ -535,7 +549,7 @@ fn wizard_annotate_step_after_changes() {
     for w in [100, 60] {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
-        assert!(s.contains("relay setup  3/7"), "{s}");
+        assert!(s.contains("relay setup  3/8"), "{s}");
         assert!(s.contains("Annotate with ctrl+g"), "{s}");
         assert!(s.contains("[x]"), "{s}");
         assert!(s.contains("space to toggle"), "{s}");
@@ -556,6 +570,7 @@ fn wizard_annotate_step_after_changes() {
     f.press(&mut wz, key(KeyCode::Char(' ')));
     assert!(!wz.annotate);
     assert!(screen(&wz, 100, 30).0.contains("[ ]"));
+    f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Applying);
     assert!(wz.all_done);
@@ -582,9 +597,10 @@ fn wizard_annotate_step_after_changes() {
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Annotate, "the one way to undo it, or do it");
     f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Applying);
     let (s, _) = screen(&wz, 100, 30);
-    assert!(s.contains("ctrl+g annotate") && s.contains("4/7"), "{s}");
+    assert!(s.contains("ctrl+g annotate") && s.contains("5/8"), "{s}");
     assert_eq!(settings()["env"]["VISUAL"], serde_json::json!(format!("'{RL}' edit")));
     assert!(
         !setup::declined(&f.home)
@@ -597,6 +613,7 @@ fn wizard_annotate_step_after_changes() {
     let mut wz = f.wizard(Command);
     f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Char(' ')));
+    f.press(&mut wz, key(KeyCode::Enter));
     f.press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Keys, "nothing to run");
     assert!(settings().get("env").is_none(), "{}", settings());
@@ -649,6 +666,7 @@ fn a_no_is_kept_where_no_harness_has_an_editor_part() {
     press(&mut wz, key(KeyCode::Enter));
     assert_eq!(wz.step, Step::Annotate);
     press(&mut wz, key(KeyCode::Char(' ')));
+    press(&mut wz, key(KeyCode::Enter));
     press(&mut wz, key(KeyCode::Enter));
     let declined = setup::declined(&f.home).unwrap();
     assert!(declined.contains(&"codex/annotate".to_string()), "{declined:?}");
@@ -795,4 +813,147 @@ fn the_step_names_what_runs_whatever_the_editors_are() {
         let editor = shell.iter().find(|(k, _)| *k == "EDITOR").map(|(_, v)| *v);
         assert_eq!(runtime_editor(&f, editor), named, "{settings:?} {shell:?}");
     }
+}
+
+/// The updates step's words, without their markup.
+const UPDATES_WORDS: &str = "Keep Relay up to date automatically? Yes: once a day, while the list runs, \
+Relay asks GitHub for the latest release and installs it the way install.sh does. The footer says what \
+arrived (/whatsnew). No: the footer only says a release is out (/update). Builds from a checkout never \
+update themselves. Change it later in ~/.relay/config.json's setup.update (auto, notify, off).";
+
+/// How updates go, as `config.json` has them.
+fn update_mode(f: &Fixture) -> Option<UpdateMode> {
+    crate::config::Config::load(&f.home).unwrap().setup.update
+}
+
+/// The wizard walked to the updates step: past step 2 where there is one.
+fn to_updates(f: &Fixture) -> Wizard {
+    let mut wz = f.wizard(Command);
+    while wz.step != Step::Updates && wz.step != Step::Applying {
+        f.press(&mut wz, key(KeyCode::Enter));
+    }
+    assert_eq!(wz.step, Step::Updates);
+    wz
+}
+
+#[test]
+fn updates_step_after_annotate_says_yes_to_start_with() {
+    let f = Fixture::new();
+    let mut wz = f.wizard(Command);
+    assert!(wz.update, "yes to start with");
+    f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Annotate);
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Updates, "right after annotate");
+    assert_eq!(f.check().len(), 3, "nothing made yet");
+    assert_eq!(update_mode(&f), None, "nothing written yet");
+    for w in [100, 60] {
+        let (s, _) = screen(&wz, w, 30);
+        fits(&s, w as usize);
+        assert!(s.contains("relay setup  4/8"), "{s}");
+        assert!(s.contains("[x] Update automatically"), "{s}");
+        assert!(s.contains("space to toggle · enter to apply"), "{s}");
+    }
+    let (s, _) = screen(&wz, 100, 24);
+    let all = words(&s);
+    let from = all.find("Keep Relay up to date").expect(&s);
+    assert!(all[from..].starts_with(UPDATES_WORDS), "{s}");
+    f.press(&mut wz, key(KeyCode::Esc));
+    assert_eq!(wz.step, Step::Annotate, "esc goes back");
+}
+
+#[test]
+fn updates_yes_writes_auto_and_no_writes_notify() {
+    let f = Fixture::new();
+    let mut wz = to_updates(&f);
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Applying);
+    assert_eq!(update_mode(&f), Some(UpdateMode::Auto));
+    f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.ended, Some(Ended::Finished));
+    let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
+    assert!(all.contains("✓ updates  installed as they come (/whatsnew)"), "{all}");
+
+    // Again, and no: the footer only says.
+    let mut wz = f.wizard(Command);
+    assert!(wz.update, "preselected from config.json: auto");
+    f.press(&mut wz, key(KeyCode::Enter));
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Updates);
+    f.press(&mut wz, key(KeyCode::Char(' ')));
+    assert!(!wz.update);
+    assert!(screen(&wz, 100, 30).0.contains("[ ] Update automatically"));
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(wz.step, Step::Keys, "nothing to run");
+    assert_eq!(update_mode(&f), Some(UpdateMode::Notify));
+    let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
+    assert!(
+        all.contains("✓ updates  the footer says when one is out (/update)"),
+        "{all}"
+    );
+}
+
+#[test]
+fn updates_step_preselects_from_config_and_keeps_off() {
+    for (was, yes) in [
+        (UpdateMode::Auto, true),
+        (UpdateMode::Notify, false),
+        (UpdateMode::Off, false),
+    ] {
+        let f = Fixture::new();
+        setup::set_update(&f.home, was).unwrap();
+        let wz = f.wizard(Command);
+        assert_eq!(wz.update, yes, "{was:?}");
+        assert_eq!(wz.update_chosen(), None, "{was:?}: the same answer writes nothing");
+    }
+
+    // Off, and left at no: still off, and the step says so.
+    let f = Fixture::new();
+    setup::set_update(&f.home, UpdateMode::Off).unwrap();
+    let mut wz = to_updates(&f);
+    let (s, _) = screen(&wz, 100, 30);
+    assert!(words(&s).contains("setup.update is off"), "{s}");
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(update_mode(&f), Some(UpdateMode::Off));
+    assert_eq!(wz.update_kept, None);
+
+    // Off, and yes: auto.
+    let mut wz = to_updates(&f);
+    f.press(&mut wz, key(KeyCode::Char(' ')));
+    assert!(!words(&screen(&wz, 100, 30).0).contains("setup.update is off"));
+    f.press(&mut wz, key(KeyCode::Enter));
+    assert_eq!(update_mode(&f), Some(UpdateMode::Auto));
+}
+
+#[test]
+fn tab_sets_updates_to_auto_unless_config_says() {
+    let f = Fixture::new();
+    let mut wz = f.wizard(Command);
+    let e = wz.key(key(KeyCode::Tab));
+    assert!(
+        matches!(
+            &e,
+            Some(Effect::Apply {
+                update: Some(UpdateMode::Auto),
+                ..
+            })
+        ),
+        "{e:?}"
+    );
+    f.effect(&mut wz, e);
+    assert_eq!(update_mode(&f), Some(UpdateMode::Auto));
+
+    let f = Fixture::new();
+    setup::set_update(&f.home, UpdateMode::Off).unwrap();
+    let mut wz = f.wizard(Command);
+    let e = wz.key(key(KeyCode::Tab));
+    assert!(matches!(&e, Some(Effect::Apply { update: None, .. })), "{e:?}");
+    f.effect(&mut wz, e);
+    assert_eq!(update_mode(&f), Some(UpdateMode::Off), "left as it was");
+    let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
+    assert!(!all.contains("updates"), "nothing said of it: {all}");
 }
