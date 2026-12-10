@@ -8,6 +8,7 @@
 use super::app::{App, Arm, Done, Hand, Mode, Renaming, To};
 use super::cmdline::{self, Detected};
 use super::line;
+use super::peek::ReplyLine;
 use super::remove::{self, Removal};
 use super::slash;
 use super::theme;
@@ -203,6 +204,25 @@ impl App {
         if slash::is_command(&text) {
             return self.run_command();
         }
+        if let Some(r) = self.reply_to() {
+            match self.reply_line(r) {
+                // A blank reply is an empty line: `enter` attaches.
+                ReplyLine::Blank => {
+                    self.cmd.clear();
+                    return self.enter();
+                }
+                ReplyLine::Permission => {
+                    return self.say("it waits on a permission prompt · enter on an empty line attaches to approve");
+                }
+                ReplyLine::Reply => {
+                    let reply = self.cmd.line.text().trim_matches(['\n', '\r']).to_string();
+                    self.cmd.clear();
+                    return self.send_reply(reply);
+                }
+                // A `/` line went to `run_command` above.
+                ReplyLine::Command => {}
+            }
+        }
         let cwd = self.line_folder();
         let Some(d) = self.detected() else {
             return;
@@ -374,6 +394,9 @@ impl App {
         }
         if d.gave_up {
             self.awaiting = None;
+        }
+        if let Some(text) = d.unsent.filter(|_| self.cmd.is_empty()) {
+            self.cmd.line.insert(&text);
         }
         if d.ask_native {
             self.ask_native = true;

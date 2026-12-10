@@ -3,7 +3,8 @@
 The [README](../README.md) says what Relay is for; this file says how `code/` is wired and names the
 code to read. The keys are one table in `rl/src/tui/help.rs`, the `/` commands one in
 `rl/src/tui/slash.rs` (each with the words the menu `/` shows, `tui/menu.rs`: while a command is
-still being named, the ones it may be, by prefix or alias, the one `tab` takes lit, at most
+still being named, the ones it may be — by prefix or alias, then inside a name, then by a word of
+what it does — the one `tab` takes lit, `↑↓`/`^k^j` moving the light and `enter` running it, at most
 `menu::MOST` rows, placed so it never covers the row under the cursor).
 
 ## Processes
