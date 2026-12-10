@@ -100,6 +100,17 @@ impl App {
         // The command line, once it has text, has the keys it edits with;
         // the rest are the list's as ever.
         if !self.cmd.is_empty() {
+            // While the `/` menu shows, `↑↓` and `^k^j` move its light.
+            let step = match (k.code, k.modifiers) {
+                (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => Some(true),
+                (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('k'), KeyModifiers::CONTROL) => Some(false),
+                _ => None,
+            };
+            if let Some(down) = step
+                && self.menu_step(down)
+            {
+                return;
+            }
             // `home` and `end` go to the line's ends while it has text.
             match k.code {
                 KeyCode::Home | KeyCode::End => {
@@ -208,7 +219,7 @@ impl App {
     }
 
     /// `tab` in a search: the token names, then a token's values — states,
-    /// kinds, projects, branches. One fits: taken. Several: what they share,
+    /// kinds, projects, branches, topics. One fits: taken. Several: what they share,
     /// and the rest shown in the footer. None — a plain word, or no word at
     /// all after one — and it goes to the next match instead.
     fn complete_search(&mut self) {
@@ -226,13 +237,14 @@ impl App {
         projects.dedup();
         let branches: Vec<String> = self.checkouts.values().filter_map(|c| c.branch.clone()).collect();
         let kinds = rows::list_kinds();
+        let topics: Vec<String> = self.prefs().topics.iter().map(|t| t.name.clone()).collect();
         let Some(s) = self.search.as_ref() else {
             return;
         };
         let (text, cur) = (s.line.text().to_string(), s.line.cursor());
         let start = text[..cur].rfind(' ').map_or(0, |i| i + 1);
         let word = &text[start..cur];
-        let cands = query::complete(word, &projects, &branches, &kinds);
+        let cands = query::complete(word, &projects, &branches, &kinds, &topics);
         if (cands.is_empty() || word.is_empty()) && self.next_match(false) {
             return;
         }
@@ -341,6 +353,17 @@ impl App {
 
     /// `tab` on the command line: the word under the cursor completed.
     fn complete_line(&mut self) {
+        // A command lit by `↑↓`, or one the name only matches inside: `tab`
+        // takes the one lit.
+        let text = self.cmd.line.text();
+        let (word, _) = super::slash::split(text);
+        let starts = |c: &super::slash::Cmd| c.name.starts_with(word) || c.alias.is_some_and(|a| a.starts_with(word));
+        // Those whose name it starts come first: where the first is not
+        // one, none is.
+        let inside = super::slash::menu(text).is_some_and(|m| m.first().is_some_and(|c| !starts(c)));
+        if (self.cmd.pick.is_some() || inside) && self.take_lit() {
+            return;
+        }
         let (folder, name) = (self.line_folder(), self.name_here());
         let cmds = super::app::commands_of(&self.commands, &self.scanning);
         self.cmd.complete(&super::cmdline::Ctx {
@@ -348,6 +371,7 @@ impl App {
             reg: crate::rows::registry(),
             cmds,
             name: name.as_deref(),
+            topics: &self.config.list.topics,
             default: &self.config.list.default,
         });
     }

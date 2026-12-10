@@ -197,6 +197,8 @@ pub struct Ctx<'a> {
     pub reg: &'a Registry,
     pub cmds: &'a Commands,
     pub name: Option<&'a str>,
+    /// The topics there are, for `/topic`.
+    pub topics: &'a [crate::config::Topic],
     pub default: &'a str,
 }
 
@@ -219,15 +221,17 @@ pub fn defaults(reg: &Registry, cmds: &Commands) -> Vec<String> {
 /// the programs on `PATH` — only the harnesses where the default is an agent
 /// (a program would be its prompt), only the programs after a `!`; a later
 /// one: the paths under the folder (`~` is home), a folder's with its `/`.
+/// A `topic:<name>` word is not one of the words before.
 pub fn candidates(text: &str, cur: usize, ctx: &Ctx) -> (usize, Vec<String>) {
     if slash::is_command(text) {
         let found = defaults(ctx.reg, ctx.cmds);
-        return slash::candidates(text, cur, ctx.name, &found, ctx.folder);
+        return slash::candidates(text, cur, ctx.name, &found, ctx.topics, ctx.folder);
     }
     let (folder, reg, cmds) = (ctx.folder, ctx.reg, ctx.cmds);
     let start = word_start(text, cur);
     let word = &text[start..cur];
-    let before = text[..start].trim();
+    let before = crate::topics::take(&text[..start]).0;
+    let before = before.trim();
     let bang = before == "!";
     let first = before.is_empty() || bang;
     let mut out: Vec<String> = Vec::new();
@@ -324,6 +328,9 @@ pub struct CmdLine {
     /// What the best completion adds, shown dim after the cursor.
     pub ghost: Option<String>,
     cycle: Option<Cycle>,
+    /// The command `↑↓` (or `^k^j`) lit in the `/` menu, by its place
+    /// there; typing ends it.
+    pub pick: Option<usize>,
 }
 
 impl CmdLine {
@@ -356,17 +363,7 @@ impl CmdLine {
     /// `tab`: the one completion taken whole, with a space after a word that
     /// is done; of several, the best, and the next at each `tab` after.
     pub fn complete(&mut self, ctx: &Ctx) {
-        if let Some(c) = self.cycle.as_mut()
-            && c.shown == self.line.text()
-        {
-            c.at = (c.at + 1) % c.cands.len();
-            let (text, at) = (
-                format!("{}{}{}", c.head, c.cands[c.at], c.tail),
-                c.head.len() + c.cands[c.at].len(),
-            );
-            c.shown = text.clone();
-            self.line.set_with_cursor(text, at);
-            self.ghost = None;
+        if self.step_cycle(true) {
             return;
         }
         self.cycle = None;
@@ -403,9 +400,28 @@ impl CmdLine {
         on.then_some((c.cands.as_slice(), c.at))
     }
 
-    /// Any key but `tab` ends a cycle.
+    /// A `tab` cycle under way moved on to the next (or, `!down`, the one
+    /// before), the line with it; false where none is under way.
+    pub fn step_cycle(&mut self, down: bool) -> bool {
+        let Some(c) = self.cycle.as_mut().filter(|c| c.shown == self.line.text()) else {
+            return false;
+        };
+        let n = c.cands.len();
+        c.at = if down { (c.at + 1) % n } else { (c.at + n - 1) % n };
+        let (text, at) = (
+            format!("{}{}{}", c.head, c.cands[c.at], c.tail),
+            c.head.len() + c.cands[c.at].len(),
+        );
+        c.shown = text.clone();
+        self.line.set_with_cursor(text, at);
+        self.ghost = None;
+        true
+    }
+
+    /// Any key but `tab` ends a cycle, and a pick in the menu.
     pub fn typed(&mut self, ctx: &Ctx) {
         self.cycle = None;
+        self.pick = None;
         self.refresh(ctx);
     }
 }
@@ -497,11 +513,14 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "claude",
         };
         let c = |t: &str| candidates(t, t.len(), &ctx).1;
         assert_eq!(c("cl"), ["claude"], "clang would be the prompt");
         assert_eq!(c("! cl"), ["clang", "claude"], "after a !, the programs");
+        assert_eq!(c("topic:billing cl"), ["claude"], "a topic: word is not the first");
+        assert_eq!(c("! topic:billing cl"), ["clang", "claude"]);
         assert_eq!(c("/default c"), ["claude", "codex"]);
         assert_eq!(c("/default s"), ["shell"]);
     }
@@ -520,6 +539,7 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "shell",
         };
         let c = |t: &str| candidates(t, t.len(), &ctx).1;
@@ -545,6 +565,7 @@ mod tests {
             reg: &reg,
             cmds: &cmds,
             name: None,
+            topics: &[],
             default: "shell",
         };
         let mut l = CmdLine::default();

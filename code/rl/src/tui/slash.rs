@@ -42,11 +42,14 @@ pub enum Arg {
     File,
     /// Words, not empty.
     Text,
+    /// Nothing, or a topic's name: one word, completed from the topics there.
+    Topic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     Colour,
+    Topic,
     Rename,
     Pin,
     Hide,
@@ -91,7 +94,7 @@ const fn cmd(name: &'static str, arg: Arg, verb: Verb, about: &'static str) -> C
 /// Every command, in the order `tab` offers them (and the menu lists
 /// them); what each does in the words the keys' grid has where a key does
 /// it too (`help::KEYS`).
-pub const CMDS: [Cmd; 19] = [
+pub const CMDS: [Cmd; 20] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
@@ -99,6 +102,7 @@ pub const CMDS: [Cmd; 19] = [
         verb: Verb::Colour,
         about: "to colour",
     },
+    cmd("topic", Arg::Topic, Verb::Topic, "to file in a topic"),
     cmd("rename", Arg::Name, Verb::Rename, "to rename"),
     cmd("pin", Arg::Nothing, Verb::Pin, "to pin to top"),
     cmd("hide", Arg::Nothing, Verb::Hide, "to hide, or bring back"),
@@ -110,7 +114,12 @@ pub const CMDS: [Cmd; 19] = [
     cmd("agents", Arg::Nothing, Verb::Agents, "to show agents"),
     cmd("shells", Arg::Nothing, Verb::Shells, "to show shells"),
     cmd("hidden", Arg::Nothing, Verb::Hidden, "to show hidden"),
-    cmd("group", Arg::Nothing, Verb::Group, "to switch views"),
+    cmd(
+        "group",
+        Arg::Words(&["project", "state", "topic"]),
+        Verb::Group,
+        "to switch views",
+    ),
     cmd("default", Arg::Harness, Verb::Default, "to set what a line starts"),
     cmd("setup", Arg::Nothing, Verb::Setup, "to set up relay"),
     cmd("report", Arg::Words(&["dismiss"]), Verb::Report, "to report drift"),
@@ -130,28 +139,46 @@ pub fn arg_hint(arg: Arg) -> &'static str {
         Arg::Nothing => "",
         Arg::Colour => "<colour>",
         Arg::Name => "<name>",
-        Arg::Words(_) => "<dismiss>",
+        Arg::Words(&["dismiss"]) => "<dismiss>",
+        Arg::Words(_) => "<view>",
         Arg::Harness => "<agent>",
         Arg::Folder => "<folder>",
         Arg::File => "<file>",
         Arg::Text => "<request>",
+        Arg::Topic => "<topic>",
     }
 }
 
-/// The commands a line still naming one may be, in `CMDS`' order: those
-/// whose name or alias starts with what follows the `/`. None where the
-/// line is no command, or its name is done and an argument begun (a space
-/// typed); empty where nothing matches.
+/// The commands a line still naming one may be: those whose name or alias
+/// starts with what follows the `/`, in `CMDS`' order; then those whose
+/// name has it inside; then those with a word in what they do that starts
+/// with it (`/show` finds `/agents`). None where the line is no command,
+/// or its name is done and an argument begun (a space typed); empty where
+/// nothing matches.
 pub fn menu(text: &str) -> Option<Vec<&'static Cmd>> {
     let word = text.strip_prefix('/')?;
     if word.contains(char::is_whitespace) {
         return None;
     }
-    Some(
-        CMDS.iter()
-            .filter(|c| c.name.starts_with(word) || c.alias.is_some_and(|a| a.starts_with(word)))
-            .collect(),
-    )
+    let names = |c: &Cmd| std::iter::once(c.name).chain(c.alias);
+    let rank = |c: &Cmd| {
+        if names(c).any(|n| n.starts_with(word)) {
+            Some(0)
+        } else if names(c).any(|n| n.contains(word)) {
+            Some(1)
+        } else if c
+            .about
+            .split(|ch: char| !ch.is_alphanumeric())
+            .any(|w| w.starts_with(word))
+        {
+            Some(2)
+        } else {
+            None
+        }
+    };
+    let mut hits: Vec<(u8, &'static Cmd)> = CMDS.iter().filter_map(|c| rank(c).map(|r| (r, c))).collect();
+    hits.sort_by_key(|(r, _)| *r);
+    Some(hits.into_iter().map(|(_, c)| c).collect())
 }
 
 /// The command `word` names, by its name or its alias.
@@ -187,7 +214,7 @@ pub fn typed(text: &str) -> Typed {
     let (word, _) = split(text);
     match lookup(word) {
         Some(c) => Typed::Known(c.name),
-        None if !text.contains(char::is_whitespace) && CMDS.iter().any(|c| c.name.starts_with(word)) => Typed::Partial,
+        None if menu(text).is_some_and(|m| !m.is_empty()) => Typed::Partial,
         None => Typed::Unknown,
     }
 }
@@ -203,6 +230,7 @@ pub fn candidates(
     cur: usize,
     name: Option<&str>,
     defaults: &[String],
+    topics: &[crate::config::Topic],
     folder: &Path,
 ) -> (usize, Vec<String>) {
     let head = &text[..cur];
@@ -233,6 +261,11 @@ pub fn candidates(
             .iter()
             .filter(|w| w.starts_with(arg) && **w != arg)
             .map(|w| w.to_string())
+            .collect(),
+        Some(Arg::Topic) => topics
+            .iter()
+            .filter(|t| t.name.to_ascii_lowercase().starts_with(&arg.to_ascii_lowercase()) && t.name != arg)
+            .map(|t| t.name.clone())
             .collect(),
         Some(Arg::Harness) => defaults.iter().filter(|d| d.starts_with(arg)).cloned().collect(),
         Some(Arg::Folder) => super::cmdline::paths(arg, folder, true),
@@ -316,6 +349,17 @@ impl App {
     /// it takes — keeps the line, and the footer says why; one that does is
     /// cleared from the line and run, and what it came to is in the footer.
     pub(super) fn run_command(&mut self) {
+        // While the menu shows, `enter` is for the command lit there: run,
+        // or where it wants words after it, put on the line for them.
+        // A name typed whole runs as typed.
+        let typed_whole = lookup(split(self.cmd.line.text()).0).is_some();
+        if let Some(c) = self.menu_lit().filter(|_| !typed_whole || self.cmd.pick.is_some()) {
+            if matches!(c.arg, Arg::Text | Arg::Harness | Arg::Folder) {
+                self.take_lit();
+                return;
+            }
+            self.cmd.line.set_with_cursor(format!("/{}", c.name), c.name.len() + 1);
+        }
         let text = self.cmd.line.text().trim().to_string();
         let (word, arg) = split(&text);
         let Some(c) = lookup(word) else {
@@ -329,6 +373,10 @@ impl App {
                 return self.say(format!("/{} takes nothing, or {}", c.name, words.join(" or ")));
             }
             Arg::Text if arg.is_empty() => return self.say(CONFIG),
+            Arg::Topic if arg.contains(char::is_whitespace) => return self.say("a topic is one word"),
+            Arg::Topic if !arg.is_empty() && !crate::topics::valid(arg) => {
+                return self.say("a topic is one word of letters, digits, - _ and .");
+            }
             Arg::Colour if !arg.is_empty() && arg != "none" && crate::colour::parse(arg).is_none() => {
                 return self.say(format!("not a colour: {arg} ({COLOURS})"));
             }
@@ -354,10 +402,12 @@ impl App {
         match c.verb {
             // No colour: the next one, as each `/colour` cycles once.
             Verb::Colour if arg.is_empty() => self.cycle_colour(&by),
+            Verb::Colour if self.topic_here().is_some() => self.colour_topic(&arg),
             Verb::Colour => match self.colour_target(&by) {
                 Ok((key, harness)) => self.set_colour(key, harness, (arg != "none").then_some(arg)),
                 Err(why) => self.say(why),
             },
+            Verb::Topic => self.file_topic(&by, &arg),
             // No name: typed where it stands, as `^r` does.
             Verb::Rename if arg.is_empty() => self.rename_here(&by),
             Verb::Rename => match self.rename_target(&by) {
@@ -375,7 +425,12 @@ impl App {
             Verb::Agents => self.toggle_agents(),
             Verb::Shells => self.toggle_shells(),
             Verb::Hidden => self.toggle_hidden(),
-            Verb::Group => self.toggle_grouping(),
+            Verb::Group => match arg.as_str() {
+                "project" => self.group_by(crate::config::Grouping::Project),
+                "state" => self.group_by(crate::config::Grouping::State),
+                "topic" => self.group_by(crate::config::Grouping::Topic),
+                _ => self.toggle_grouping(),
+            },
             Verb::Default => self.set_default(default.unwrap_or_default()),
             Verb::Setup => self.setup_now(),
             Verb::Report if arg == "dismiss" => self.dismiss_drift(),
@@ -406,6 +461,26 @@ impl App {
                 Err(e) => super::app::Done::said(format!("/config not sent: {e}")),
             }
         });
+    }
+
+    /// `/topic <name>`: the session under the cursor filed under that topic,
+    /// or with no name taken out of its topic. Kept in `config.json`.
+    fn file_topic(&mut self, by: &str, arg: &str) {
+        let Some(Line::Session(r)) = self.selected() else {
+            return self.say(format!("{by} files a session · put the cursor on one"));
+        };
+        let key = r.key.clone();
+        let title = Names::new(&self.config.list.names).title(r).to_string();
+        let to = (!arg.is_empty()).then_some(arg);
+        // Said first: a config.json that does not take it says so after.
+        self.say(match self.prefs().clone().set_topic(&key, to) {
+            Some(t) => format!("{title} is in {t}"),
+            None => format!("{title} is in no topic"),
+        });
+        self.change_prefs(|p| {
+            p.set_topic(&key, to);
+        });
+        self.select(Some(key));
     }
 
     /// `/default`: what a line naming no harness starts from now on, kept
@@ -458,7 +533,7 @@ impl App {
             return self.say(said);
         }
         let why = match self.prefs().grouping {
-            crate::config::Grouping::State => "ctrl+s groups by project to show it",
+            crate::config::Grouping::State | crate::config::Grouping::Topic => "/group project shows it",
             crate::config::Grouping::Project => "the search leaves it out",
         };
         self.say(format!("{said} · {why}"));
@@ -577,7 +652,7 @@ mod tests {
 
     #[test]
     fn the_name_completes_then_a_colour_or_the_rows_name() {
-        let c = |t: &str, name| candidates(t, t.len(), name, &[], Path::new("/"));
+        let c = |t: &str, name| candidates(t, t.len(), name, &[], &[], Path::new("/"));
         assert_eq!(
             c("/col", None),
             (0, vec!["/colour".to_string()]),
@@ -617,7 +692,7 @@ mod tests {
         }
         let found = ["claude".to_string(), "codex".into(), "shell".into()];
         assert_eq!(
-            candidates("/default c", 10, None, &found, Path::new("/")),
+            candidates("/default c", 10, None, &found, &[], Path::new("/")),
             (9, vec!["claude".into(), "codex".into()])
         );
         assert_eq!(typed("/default codex"), Typed::Known("default"));
@@ -630,7 +705,7 @@ mod tests {
         std::fs::create_dir_all(here.join("shop/src")).unwrap();
         std::fs::create_dir_all(here.join("shed")).unwrap();
         std::fs::write(here.join("shopping.txt"), "").unwrap();
-        let c = |t: &str| candidates(t, t.len(), None, &[], &here);
+        let c = |t: &str| candidates(t, t.len(), None, &[], &[], &here);
         assert_eq!(c("/pro").1, ["/project"]);
         assert_eq!(c("/project sh"), (9, vec!["shed/".into(), "shop/".into()]), "no files");
         assert_eq!(c("/project shop/").1, ["shop/src/"]);
@@ -648,7 +723,7 @@ mod tests {
         std::fs::write(here.join("docs/plan.md"), "").unwrap();
         std::fs::write(here.join("data.bin"), "").unwrap();
         std::fs::write(here.join("README.md"), "").unwrap();
-        let c = |t: &str| candidates(t, t.len(), None, &[], &here);
+        let c = |t: &str| candidates(t, t.len(), None, &[], &[], &here);
         assert_eq!(c("/op").1, ["/open"]);
         assert_eq!(
             c("/open "),
