@@ -127,8 +127,8 @@ pub struct SetupPrefs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor_found: Option<String>,
     /// How a release install keeps up with new releases (`crate::update`):
-    /// set by `rl setup`'s "Updates" step. None (never asked): as
-    /// `Notify`.
+    /// set by the `Update automatically` row on `rl setup`'s first
+    /// screen. None (never asked): as `Notify`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateMode>,
 }

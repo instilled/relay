@@ -1,10 +1,11 @@
-//! `rl setup` as a walk through eight steps, on the terminal it was started
-//! on: what is found, what setup changes (each harness on or off), ctrl+g
-//! annotate (yes or no, and how to undo it), updates (installed as they
-//! come, or only said), the changes being made, what is left for you, the
-//! keys you will use, and what you can do now. Or the quick way: `tab` on
-//! the first step applies everything not declined and leaves a short
-//! summary.
+//! `rl setup` in three screens, on the terminal it was started on. First,
+//! what is found and a checklist of what setup would do: each change of
+//! each harness (on or off), ctrl+g annotate (yes or no, and how to undo
+//! it), updates (installed as they come, or only said); the row under the
+//! cursor said in full under it. Then the changes being made, and what is
+//! left for you. Last, the keys you will use and what you can do now. Or
+//! the quick way: `tab` on the first screen applies everything not
+//! declined and leaves a short summary.
 //!
 //! It draws in an inline viewport, under whatever the terminal showed, not
 //! on the alternate screen, and when it is over leaves its summary in the

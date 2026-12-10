@@ -1,9 +1,10 @@
-//! What the wizard shows: the list's mark and name over each step, the
-//! step itself, and its keys at the foot; and the summary it leaves behind.
+//! What the wizard shows: the list's mark and name over each screen, the
+//! screen itself, and its keys at the foot; and the summary it leaves
+//! behind.
 //! The list's colours and glyphs: each harness's icon in its colour, the
 //! accent for what is Relay's, quiet text dimmed.
 
-use super::model::{Came, Ended, Harn, Job, Run, STEPS, Step, Wizard};
+use super::model::{Came, Ended, Harn, Job, Row, Run, STEPS, Step, Wizard};
 use crate::config::UpdateMode;
 use crate::guide::{EXAMPLES, MESSAGING_GUIDE};
 use crate::rows::fit;
@@ -118,24 +119,19 @@ fn last_enter(came: Came) -> &'static str {
     }
 }
 
-/// The step's keys, for the foot.
+/// The screen's keys, for the foot.
 fn foot(wz: &Wizard) -> Vec<&'static str> {
     match wz.step {
-        Step::Found => vec!["enter to walk through", "tab to just get me there", "q to quit"],
-        Step::Changes => vec![
+        Step::Choose => vec![
+            "enter to apply",
+            "tab to set up everything",
             "space or click to tick",
             "↑↓ to move",
-            "enter to apply",
-            "esc to go back",
             "q to quit",
         ],
-        Step::Annotate => vec!["space to toggle", "enter to go on", "esc to go back", "q to quit"],
-        Step::Updates => vec!["space to toggle", "enter to apply", "esc to go back", "q to quit"],
         Step::Applying if wz.running() => vec!["setting up…"],
         Step::Applying => vec!["enter to go on"],
-        Step::YourTurn => vec!["enter to go on", "esc to go back"],
-        Step::Keys => vec!["ctrl+j or enter to go on", "esc to go back"],
-        Step::Now => vec![last_enter(wz.came), "esc to go back"],
+        Step::Ready => vec![last_enter(wz.came)],
     }
 }
 
@@ -144,19 +140,21 @@ fn foot(wz: &Wizard) -> Vec<&'static str> {
 pub struct Drawn {
     /// The guide's link, where it is on screen.
     pub link: Option<Rect>,
-    /// Step 2's rows on screen: the screen row, and which row (`rows`).
+    /// The checklist's rows on screen: the screen row, and which row
+    /// (`rows`).
     pub rows: Vec<(u16, usize)>,
 }
 
 impl Drawn {
-    /// Step 2's row on the screen row `y`, if one is drawn there.
+    /// The checklist's row on the screen row `y`, if one is drawn there.
     pub fn row_at(&self, y: u16) -> Option<usize> {
         self.rows.iter().find(|(at, _)| *at == y).map(|(_, r)| *r)
     }
 }
 
 /// Draws the wizard into the frame: where the guide's link is, if it is on
-/// screen, for the terminal to make it one, and where step 2's rows are.
+/// screen, for the terminal to make it one, and where the checklist's rows
+/// are.
 pub fn draw(wz: &Wizard, f: &mut Frame) -> Drawn {
     let area = f.area();
     if area.height < 3 || area.width < 10 {
@@ -206,89 +204,99 @@ pub fn draw(wz: &Wizard, f: &mut Frame) -> Drawn {
     };
     let body_h = area.height.saturating_sub(head_h + 2);
     let body = Rect::new(area.x + INDENT, area.y + head_h, text_w as u16, body_h);
-    let (lines, focus, link, hits) = body_lines(wz, text_w);
-    // The window moves only to keep what has the focus in it.
-    let skip = (focus + 1).saturating_sub(body_h as usize);
-    let rows = hits
+    let b = body_lines(wz, text_w);
+    // The window moves only to keep what has the focus in it, and as much
+    // of what it wants seen under it as fits.
+    let skip = (b.want + 1).saturating_sub(body_h as usize).min(b.focus);
+    let rows = b
+        .hits
         .into_iter()
         .filter(|(line, _)| *line >= skip && *line < skip + body_h as usize)
         .map(|(line, row)| (body.y + (line - skip) as u16, row))
         .collect();
-    let shown: Vec<Line> = lines.into_iter().skip(skip).take(body_h as usize).collect();
+    let shown: Vec<Line> = b.lines.into_iter().skip(skip).take(body_h as usize).collect();
     f.render_widget(Paragraph::new(shown), body);
     let foot_at = Rect::new(area.x + INDENT, area.bottom() - 1, text_w as u16, 1);
     f.render_widget(
         Paragraph::new(Line::styled(hints(&foot(wz), text_w), theme::dim())),
         foot_at,
     );
-    let link = link.and_then(|(row, col)| {
+    let link = b.link.and_then(|(row, col)| {
         let row = row.checked_sub(skip)?;
         (row < body_h as usize).then(|| Rect::new(body.x + col as u16, body.y + row as u16, w(LINK_TEXT) as u16, 1))
     });
     Drawn { link, rows }
 }
 
-/// Lines, the one with the focus, where the link is (line, column), and
-/// where step 2's rows are (line, row).
-type Body = (Vec<Line<'static>>, usize, Option<(usize, usize)>, Vec<(usize, usize)>);
-
-/// The step's lines, `width` wide, and the rest of `Body`: the focus is
-/// step 2's cursor, else the top.
-fn body_lines(wz: &Wizard, width: usize) -> Body {
-    let mut link = None;
-    let mut hits = Vec::new();
-    let (lines, focus) = match wz.step {
-        Step::Found => (found(wz, width), 0),
-        Step::Changes => {
-            let (lines, focus, h) = changes(wz, width);
-            hits = h;
-            (lines, focus)
-        }
-        Step::Annotate => annotate(wz, width),
-        Step::Updates => updates(wz, width),
-        Step::Applying => (applying(wz, width), 0),
-        Step::YourTurn => (your_turn(wz, width), 0),
-        Step::Keys => (keys(wz, width), 0),
-        Step::Now => {
-            let (lines, at) = now(wz, width);
-            link = Some(at);
-            (lines, 0)
-        }
-    };
-    (lines, focus, link, hits)
+/// A screen's lines, and what the window keeps in sight of them.
+#[derive(Default)]
+struct Body {
+    lines: Vec<Line<'static>>,
+    /// The line that has the focus: always on screen.
+    focus: usize,
+    /// The last line it wants seen, where it fits under the focus.
+    want: usize,
+    /// Where the guide's link is: line, column.
+    link: Option<(usize, usize)>,
+    /// Where the checklist's rows are: line, row.
+    hits: Vec<(usize, usize)>,
 }
 
-/// Step 1: every agent harness, found or not, and what setup does for it;
-/// then the two ways on.
-fn found(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
-    let name_w = wz.harns.iter().map(|h| w(&h.name)).max().unwrap_or(0) + 2;
-    let mut out = Vec::new();
-    for h in &wz.harns {
-        let mut spans = vec![icon(h), Span::raw(" ")];
-        let (name_style, state, state_style) = if h.found {
-            (theme::name(), "found", ok())
-        } else {
-            (theme::dim(), "not installed", theme::dim())
-        };
-        spans.push(Span::styled(fit(&h.name, name_w), name_style));
-        spans.push(Span::styled(fit(state, 15), state_style));
-        let does = if h.does.is_empty() {
-            "nothing to set up".to_string()
-        } else {
-            h.does.join(" · ")
-        };
-        let room = width.saturating_sub(spans_w(&spans));
-        spans.push(Span::styled(fit(&does, room).trim_end().to_string(), theme::dim()));
-        out.push(Line::from(spans));
+/// The screen's lines, `width` wide: the focus is the checklist's cursor,
+/// else the top.
+fn body_lines(wz: &Wizard, width: usize) -> Body {
+    match wz.step {
+        Step::Choose => choose(wz, width),
+        Step::Applying => {
+            let lines = applying(wz, width);
+            // Once all is done, the end: how it went, and what is yours.
+            let end = if wz.all_done { lines.len().saturating_sub(1) } else { 0 };
+            Body {
+                lines,
+                focus: end,
+                want: end,
+                ..Body::default()
+            }
+        }
+        Step::Ready => {
+            let (lines, at) = ready(wz, width);
+            Body {
+                lines,
+                link: Some(at),
+                ..Body::default()
+            }
+        }
     }
-    out.push(Line::raw(""));
-    out.push(Line::from(vec![
-        Span::styled(" ▸ Walk me through it ", theme::selected().add_modifier(Modifier::BOLD)),
-        Span::raw("   "),
-        Span::styled("Yes, just get me there", theme::accent()),
-        Span::styled(" (tab)", theme::dim()),
-    ]));
-    out
+}
+
+/// Every agent harness in a line or so: those found, then those not
+/// installed, quiet.
+fn harness_line(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
+    let mut words: Vec<Vec<Span<'static>>> = Vec::new();
+    for found in [true, false] {
+        let these: Vec<&Harn> = wz.harns.iter().filter(|h| h.found == found).collect();
+        if these.is_empty() {
+            continue;
+        }
+        if !words.is_empty() {
+            words.push(vec![Span::styled("·", theme::dim())]);
+        }
+        for (n, h) in these.iter().enumerate() {
+            let style = if found { theme::name() } else { theme::dim() };
+            let comma = if n + 1 < these.len() { "," } else { "" };
+            words.push(vec![
+                icon(h),
+                Span::raw(" "),
+                Span::styled(format!("{}{comma}", h.name), style),
+            ]);
+        }
+        words.push(if found {
+            vec![Span::styled("found", ok())]
+        } else {
+            vec![Span::styled("not installed", theme::dim())]
+        });
+    }
+    wrap_words(words, "", width)
 }
 
 /// A tick box: `[x]`, `[ ]`, or `[-]` where some are ticked.
@@ -300,13 +308,17 @@ fn tick(on: Option<bool>) -> Span<'static> {
     }
 }
 
-/// Step 2: a card per harness found that setup has something for — its
-/// header ticks all of it — and each change with a tick box of its own:
-/// what, where, why. The line that has the focus; where each of `rows` is
-/// (line, row).
-fn changes(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize, Vec<(usize, usize)>) {
+/// The first screen: the harnesses; the checklist — a card per harness
+/// found that setup has something for (its header ticks all of it, each
+/// change a tick box of its own: what, where, why), then ctrl+g annotate
+/// and updates; and under it, what the row under the cursor is, where it
+/// takes more than a line.
+fn choose(wz: &Wizard, width: usize) -> Body {
     let rows = wz.rows();
     let at = rows.get(wz.cursor).copied();
+    let mut out = harness_line(wz, width);
+    out.push(Line::raw(""));
+    let top = out.len();
     let cards: Vec<usize> = wz.listed();
     let all = cards.iter().flat_map(|i| wz.harns[*i].changes());
     let label_w = all.clone().map(|c| w(&c.label)).max().unwrap_or(0);
@@ -317,17 +329,16 @@ fn changes(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize, Vec<(usize,
     let aligned = lead_w + label_w + 2 + file_w <= width;
     let why_room = width.saturating_sub(lead_w + label_w + 2 + file_w + 2);
     let inline = aligned;
-    let mut out = Vec::new();
     let mut hits = Vec::new();
     let mut focus = 0;
     let mut row = 0;
     let pointer = |here: bool| Span::styled(if here { "▸ " } else { "  " }, ok());
     for i in cards {
         let h = &wz.harns[i];
-        if !out.is_empty() {
+        if out.len() > top {
             out.push(Line::raw(""));
         }
-        let here = at == Some((i, None));
+        let here = at == Some(Row::Header(i));
         let mut head = vec![pointer(here)];
         if h.needs() {
             let changes = h.changes();
@@ -365,7 +376,7 @@ fn changes(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize, Vec<(usize,
         }
         row += 1;
         for (n, c) in h.changes().iter().enumerate() {
-            let here = at == Some((i, Some(n)));
+            let here = at == Some(Row::Change(i, n));
             let style = if c.on { Style::default() } else { theme::dim() };
             let mut l = vec![
                 pointer(here),
@@ -388,7 +399,7 @@ fn changes(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize, Vec<(usize,
             // Why, for what the cursor is on: the change, or all of its
             // harness's.
             let why = theme::dim().add_modifier(Modifier::ITALIC);
-            let says = here || at == Some((i, None));
+            let says = here || at == Some(Row::Header(i));
             let beside = inline && w(&c.why) + 2 <= why_room;
             if says && beside {
                 l.push(Span::styled(format!("— {}", c.why), why));
@@ -407,24 +418,77 @@ fn changes(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize, Vec<(usize,
         }
     }
     if wz.needy().is_empty() {
-        out.push(Line::raw(""));
+        if out.len() > top {
+            out.push(Line::raw(""));
+        }
         out.push(Line::styled("✓ already set up", ok()));
     }
-    (out, focus, hits)
+    out.push(Line::raw(""));
+    // ctrl+g annotate and updates: a row each, what each is beside it
+    // where that fits.
+    for (this, on, label, says) in [
+        (
+            Row::Annotate,
+            wz.annotate,
+            "ctrl+g annotate",
+            "opens an agent's last reply in Relay's reader",
+        ),
+        (
+            Row::Update,
+            wz.update,
+            "Update automatically",
+            "installs new releases as they come",
+        ),
+    ] {
+        let here = at == Some(this);
+        let style = if on { ok() } else { theme::dim() };
+        let mut l = vec![
+            pointer(here),
+            tick(Some(on)),
+            Span::styled(label, style.add_modifier(Modifier::BOLD)),
+        ];
+        if spans_w(&l) + 2 + w(says) <= width {
+            l.push(Span::styled(format!("  {says}"), theme::dim()));
+        }
+        out.push(Line::from(l));
+        hits.push((out.len() - 1, row));
+        if here {
+            focus = out.len() - 1;
+        }
+        row += 1;
+    }
+    let details = match at {
+        Some(Row::Annotate) => annotate(wz, width),
+        Some(Row::Update) => updates(wz, width),
+        _ => Vec::new(),
+    };
+    let want = if details.is_empty() {
+        focus
+    } else {
+        out.push(Line::raw(""));
+        out.extend(details);
+        out.len() - 1
+    };
+    Body {
+        lines: out,
+        focus,
+        want,
+        link: None,
+        hits,
+    }
 }
 
-/// The annotate step's words, a paragraph a line (`- ` a bullet), as the
+/// The annotate row's words, a paragraph a line (`- ` a bullet), as the
 /// spec has them: `**bold**`, `` `code` ``; `<what Relay found>` is your
-/// own editor (`Wizard::own_editor`).
+/// own editor (`Wizard::own_editor`). No blank line between: under the
+/// checklist, at 100 columns, all of it fits the wizard's 24 rows.
 pub const ANNOTATE: &[&str] = &[
     "**ctrl+g annotates the agent's last reply.** In a Claude or Codex session, ctrl+g opens what it last said in Relay's reader: mark a passage, `c` to comment, `s` to put your notes in the prompt (not sent).",
-    "",
     "**What it changes**",
     "- Claude: sets `env.VISUAL` to `rl edit` in `~/.claude/settings.json`. Every Claude session, and the commands Claude runs, sees that `VISUAL`. Any file that isn't a Claude or Codex prompt opens in your own editor (`<what Relay found>`).",
     "- Codex and agy: Relay sets their editor variable (`VISUAL`, `EDITOR`) for the sessions it starts or attaches. Nothing is written.",
     "- Each session's last reply (agy: where its transcript is) is kept by Relay's hooks under `~/.relay/replies/`, until the session ends.",
-    "",
-    "**To undo:** run `rl setup` and untick this step, or `rl setup --remove`. Either one takes `env.VISUAL` back out of `~/.claude/settings.json`, or puts back the one you had.",
+    "**To undo:** run `rl setup` and untick this row, or `rl setup --remove`. Either one takes `env.VISUAL` back out of `~/.claude/settings.json`, or puts back the one you had.",
 ];
 
 /// What stands in the words for your own editor.
@@ -484,11 +548,17 @@ fn styled_words(text: &str) -> Vec<Vec<Span<'static>>> {
 /// A paragraph's styled words in lines at most `width` wide, the first
 /// after `lead` and the rest after as many spaces.
 fn wrap_styled(text: &str, lead: &str, width: usize) -> Vec<Line<'static>> {
+    wrap_words(styled_words(text), lead, width)
+}
+
+/// `words` in lines at most `width` wide, a space between, the first after
+/// `lead` and the rest after as many spaces.
+fn wrap_words(words: Vec<Vec<Span<'static>>>, lead: &str, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let mut line: Vec<Span<'static>> = vec![Span::raw(lead.to_string())];
     let mut used = w(lead);
     let mut empty = true;
-    for word in styled_words(text) {
+    for word in words {
         let ww = spans_w(&word);
         if !empty && used + 1 + ww > width {
             out.push(Line::from(std::mem::take(&mut line)));
@@ -508,10 +578,10 @@ fn wrap_styled(text: &str, lead: &str, width: usize) -> Vec<Line<'static>> {
     out
 }
 
-/// Step 3: what ctrl+g annotate is, what it changes and how to undo it, in
-/// the spec's words; then yes or no. The line that has the focus: the
-/// answer's.
-fn annotate(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize) {
+/// Under the annotate row, while the cursor is on it: what ctrl+g annotate
+/// is, what it changes and how to undo it, in the spec's words; and, said
+/// yes to with a harness's hooks unticked, what that leaves.
+fn annotate(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     for para in ANNOTATE {
         let para = para.replace(FOUND, &wz.own_editor);
@@ -521,25 +591,15 @@ fn annotate(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize) {
             None => out.extend(wrap_styled(&para, "", width)),
         }
     }
-    // Right under the words, without a line between: at 100 columns all of
-    // it fits the wizard's 24 rows.
-    let style = if wz.annotate { ok() } else { theme::dim() };
-    out.push(Line::from(vec![
-        Span::styled("▸ ", ok()),
-        tick(Some(wz.annotate)),
-        Span::styled("Annotate with ctrl+g", style.add_modifier(Modifier::BOLD)),
-    ]));
-    let focus = out.len() - 1;
-    // Yes, with a harness's hooks unticked on step 2: what that leaves.
     if wz.annotate {
         for line in wz.harns.iter().filter_map(|h| h.hooks_off_line()) {
             out.extend(wrap_styled(&line, "", width));
         }
     }
-    (out, focus)
+    out
 }
 
-/// The updates step's words, a paragraph a line, marked up as `ANNOTATE`
+/// The updates row's words, a paragraph a line, marked up as `ANNOTATE`
 /// is.
 pub const UPDATES: &[&str] = &[
     "**Keep Relay up to date automatically?**",
@@ -550,13 +610,13 @@ pub const UPDATES: &[&str] = &[
     "Builds from a checkout never update themselves. Change it later in `~/.relay/config.json`'s `setup.update` (`auto`, `notify`, `off`).",
 ];
 
-/// What the updates step adds under its answer where `config.json` has
+/// What the updates row adds under its words where `config.json` has
 /// updates off and the answer is still no: that it stays so.
 pub const UPDATES_OFF: &str = "`setup.update` is `off`: no release is looked for, and it stays so.";
 
-/// Step 4: how updates go, in `UPDATES`' words; then yes or no. The line
-/// that has the focus: the answer's.
-fn updates(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize) {
+/// Under the updates row, while the cursor is on it: how updates go, in
+/// `UPDATES`' words; and where they are off and stay so, that.
+fn updates(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     for para in UPDATES {
         if para.is_empty() {
@@ -565,18 +625,10 @@ fn updates(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, usize) {
             out.extend(wrap_styled(para, "", width));
         }
     }
-    out.push(Line::raw(""));
-    let style = if wz.update { ok() } else { theme::dim() };
-    out.push(Line::from(vec![
-        Span::styled("▸ ", ok()),
-        tick(Some(wz.update)),
-        Span::styled("Update automatically", style.add_modifier(Modifier::BOLD)),
-    ]));
-    let focus = out.len() - 1;
     if !wz.update && wz.update_was == Some(UpdateMode::Off) {
         out.extend(wrap_styled(UPDATES_OFF, "", width));
     }
-    (out, focus)
+    out
 }
 
 /// The summary's line for how updates go, where the wizard said it.
@@ -627,7 +679,8 @@ fn job_lines(wz: &Wizard, j: &Job, name_w: usize, label_w: usize, width: usize) 
     out
 }
 
-/// Step 5: a line per change, as it goes.
+/// The second screen: a line per change, as it goes; once all are done,
+/// how it went, and what only you can do.
 fn applying(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let name_w = wz.jobs.iter().map(|j| w(&wz.harns[j.harn].name)).max().unwrap_or(0) + 2;
     let label_w = wz.jobs.iter().map(|j| w(&wz.change(j).label)).max().unwrap_or(0);
@@ -645,11 +698,15 @@ fn applying(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
                 bad(),
             ),
         });
+        if !wz.notes().is_empty() {
+            out.push(Line::raw(""));
+            out.extend(your_turn(wz, width));
+        }
     }
     out
 }
 
-/// Step 6: what only you can do, as a checklist.
+/// What only you can do, as a checklist.
 fn your_turn(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
     let mut out = vec![
         Line::styled("Relay can't do this part for you:", theme::dim()),
@@ -713,12 +770,12 @@ pub fn key_grid(width: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Step 7: the keys you will use, and a go at one.
-fn keys(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
+/// The last screen: the keys you will use, then what you can do now;
+/// where the link is (line, column).
+fn ready(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, (usize, usize)) {
     let mut out = Vec::new();
     if wz.already {
         out.push(Line::styled("✓ already set up", ok()));
-        out.push(Line::raw(""));
     }
     out.extend(key_grid(width));
     out.push(Line::raw(""));
@@ -727,11 +784,10 @@ fn keys(wz: &Wizard, width: usize) -> Vec<Line<'static>> {
         format!("An attached session is full screen: {detach} gives the list back, and the session keeps running.");
     out.extend(wrap(&words, width).into_iter().map(|l| Line::styled(l, theme::dim())));
     out.push(Line::raw(""));
-    out.push(Line::from(vec![
-        Span::styled("try it: ", theme::dim()),
-        Span::styled("press ctrl+j to go on", theme::accent().add_modifier(Modifier::BOLD)),
-    ]));
-    out
+    let (now, (row, col)) = now(wz, width);
+    let at = (out.len() + row, col);
+    out.extend(now);
+    (out, at)
 }
 
 /// Two harnesses for the drawing: Claude's and Codex's looks where they
@@ -751,7 +807,8 @@ fn pair(wz: &Wizard) -> (Span<'static>, Span<'static>) {
     )
 }
 
-/// Step 8: two agents messaging, what to ask, and the guide.
+/// Two agents messaging, what to ask, and the guide; where the link is
+/// (line, column).
 fn now(wz: &Wizard, width: usize) -> (Vec<Line<'static>>, (usize, usize)) {
     let (a, b) = pair(wz);
     let mut out = vec![

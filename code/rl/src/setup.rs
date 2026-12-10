@@ -150,7 +150,7 @@ pub fn annotate_declined(declined: &[String]) -> bool {
 }
 
 /// Turns ctrl+g annotate on or off (`config.json`'s `setup.annotate`), as
-/// the wizard's step for it says. Off, Relay's editor is taken back out of
+/// the wizard's row for it says. Off, Relay's editor is taken back out of
 /// each harness's user settings, the one you had put back.
 pub fn set_annotate(home: &Home, host: &Host, on: bool) -> Result<()> {
     let mut config = Config::load(home)?;
@@ -179,7 +179,7 @@ pub fn set_annotate(home: &Home, host: &Host, on: bool) -> Result<()> {
 }
 
 /// How updates go (`config.json`'s `setup.update`), as the wizard's
-/// "Updates" step says.
+/// `Update automatically` row says.
 pub fn set_update(home: &Home, mode: crate::config::UpdateMode) -> Result<()> {
     let mut config = Config::load(home)?;
     if config.setup.update != Some(mode) || !home.config_json().exists() {

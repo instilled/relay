@@ -1,4 +1,4 @@
-//! The wizard's state, and what each key does to it: pure, so every step
+//! The wizard's state, and what each key does to it: pure, so every screen
 //! and every way through them is a test. What it shows is `view`; what runs
 //! the changes is `engine`.
 
@@ -21,52 +21,51 @@ pub enum Came {
     List,
 }
 
-/// The eight steps, in order.
+/// The three screens, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    Found,
-    Changes,
-    /// ctrl+g annotate, yes or no: a step of its own, never a row of
-    /// `Changes`.
-    Annotate,
-    /// Updates, yes or no: installed as they come (`UpdateMode::Auto`), or
-    /// only said (`Notify`).
-    Updates,
+    /// What is found, and a row for each thing setup would do: each change
+    /// of each harness that needs one, ctrl+g annotate, updates.
+    Choose,
+    /// The changes being made; then what is left for you.
     Applying,
-    YourTurn,
-    Keys,
-    Now,
+    /// The keys you will use, and what you can do now.
+    Ready,
 }
 
-pub const STEPS: usize = 8;
+pub const STEPS: usize = 3;
 
 impl Step {
-    /// Its place among the eight: 1 to 8.
+    /// Its place among the three: 1 to 3.
     pub fn number(self) -> usize {
         match self {
-            Step::Found => 1,
-            Step::Changes => 2,
-            Step::Annotate => 3,
-            Step::Updates => 4,
-            Step::Applying => 5,
-            Step::YourTurn => 6,
-            Step::Keys => 7,
-            Step::Now => 8,
+            Step::Choose => 1,
+            Step::Applying => 2,
+            Step::Ready => 3,
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Step::Found => "Your harnesses",
-            Step::Changes => "What setup changes",
-            Step::Annotate => "Annotate with ctrl+g",
-            Step::Updates => "Updates",
+            Step::Choose => "Set up",
             Step::Applying => "Setting up",
-            Step::YourTurn => "Your turn",
-            Step::Keys => "Keys you'll use",
-            Step::Now => "What you can do now",
+            Step::Ready => "You're set",
         }
     }
+}
+
+/// A row of the first screen's checklist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    /// A harness that needs something, by place: ticks all of its changes.
+    Header(usize),
+    /// One of a harness's changes: the harness's place, the change's.
+    Change(usize, usize),
+    /// ctrl+g annotate, yes or no.
+    Annotate,
+    /// Updates, yes or no: installed as they come (`UpdateMode::Auto`), or
+    /// only said (`Notify`).
+    Update,
 }
 
 /// How it ended.
@@ -74,7 +73,7 @@ impl Step {
 pub enum Ended {
     /// Through to its end, or the quick way.
     Finished,
-    /// `q` (or `esc` on the first step): left early.
+    /// `q` (or `esc` on the first screen): left early.
     Skipped,
     /// `ctrl+c`: left early, and the first start opens no list after it.
     Interrupted,
@@ -114,7 +113,7 @@ pub struct Harn {
     /// `after_install`).
     pub note: Option<String>,
     /// It has a ctrl+g annotate (its profile's `annotate`): its
-    /// `<name>/annotate` is the annotate step's, whether Relay's editor
+    /// `<name>/annotate` is the annotate row's, whether Relay's editor
     /// goes in its user settings (`What::Editor`) or in the terminals Relay
     /// runs it in.
     pub annotates: bool,
@@ -130,7 +129,7 @@ impl Harn {
         self.changes().iter().any(|c| c.part.what == What::Hooks && !c.on)
     }
 
-    /// The line the annotate step adds where ctrl+g annotate is on and its
+    /// The line the annotate row adds where ctrl+g annotate is on and its
     /// hooks are off: then no hook keeps a reply of a session Relay did not
     /// start.
     pub fn hooks_off_line(&self) -> Option<String> {
@@ -144,18 +143,18 @@ impl Harn {
         })
     }
 
-    /// Found, and something to change on step 2.
+    /// Found, and something to change on the checklist.
     pub fn needs(&self) -> bool {
         self.found && !self.changes().is_empty()
     }
 
-    /// On step 2: found, and setup has something for it.
+    /// On the checklist: found, and setup has something for it.
     pub fn listed(&self) -> bool {
         self.found && !self.does.is_empty()
     }
 
-    /// Its changes on step 2; none where they could not be told. Its
-    /// editor, last of all where it needs it, is the annotate step's.
+    /// Its changes on the checklist; none where they could not be told.
+    /// Its editor, last of all where it needs it, is the annotate row's.
     pub fn changes(&self) -> &[Change] {
         let all = self.need.as_deref().unwrap_or(&[]);
         let end = all
@@ -224,8 +223,7 @@ pub struct Wizard {
     pub came: Came,
     pub harns: Vec<Harn>,
     pub step: Step,
-    history: Vec<Step>,
-    /// Step 2's cursor, among its rows (`rows`).
+    /// The checklist's cursor, among its rows (`rows`).
     pub cursor: usize,
     pub jobs: Vec<Job>,
     /// The quick way (`tab`): everything applied, then the summary.
@@ -237,16 +235,16 @@ pub struct Wizard {
     pub ended: Option<Ended>,
     /// Frames drawn, for the spinner.
     pub tick: usize,
-    /// The annotate step's answer: yes to start with.
+    /// The annotate row's answer: yes to start with.
     pub annotate: bool,
     /// You declined ctrl+g annotate before (`<harness>/annotate`): the
     /// quick way leaves it so.
     pub annotate_declined: bool,
-    /// Your own editor as Relay found it, which the annotate step names:
+    /// Your own editor as Relay found it, which the annotate row names:
     /// the one Claude's settings had before Relay's, else the one in them
     /// now (not Relay's), else `$VISUAL`, else `$EDITOR`, else `vi`.
     pub own_editor: String,
-    /// The updates step's answer: yes (`Auto`) to start with, or as
+    /// The updates row's answer: yes (`Auto`) to start with, or as
     /// `config.json`'s `setup.update` has it.
     pub update: bool,
     /// `config.json`'s `setup.update` as the wizard found it: what is kept
@@ -399,8 +397,7 @@ impl Wizard {
         Wizard {
             came,
             harns,
-            step: Step::Found,
-            history: Vec::new(),
+            step: Step::Choose,
             cursor: 0,
             jobs: Vec::new(),
             fast: false,
@@ -417,13 +414,13 @@ impl Wizard {
         }
     }
 
-    /// The harnesses step 2 lists, by place.
+    /// The harnesses the checklist lists, by place.
     pub fn listed(&self) -> Vec<usize> {
         (0..self.harns.len()).filter(|i| self.harns[*i].listed()).collect()
     }
 
-    /// The harnesses step 2's cursor moves among: those that need
-    /// something.
+    /// The harnesses with rows of their own on the checklist: those that
+    /// need something.
     pub fn needy(&self) -> Vec<usize> {
         (0..self.harns.len()).filter(|i| self.harns[*i].needs()).collect()
     }
@@ -462,35 +459,31 @@ impl Wizard {
             _ => {}
         }
         match (self.step, k.code) {
-            (Step::Found, KeyCode::Enter | KeyCode::Char('w')) => self.walk(),
-            (Step::Found, KeyCode::Tab | KeyCode::Char('y')) => return self.go_fast(),
-            (Step::Found, KeyCode::Esc) => self.ended = Some(Ended::Skipped),
-            (Step::Changes, KeyCode::Up) => self.cursor = self.cursor.saturating_sub(1),
-            (Step::Changes, KeyCode::Char('k')) if ctrl => self.cursor = self.cursor.saturating_sub(1),
-            (Step::Changes, KeyCode::Down) => self.down(),
-            (Step::Changes, KeyCode::Char('j')) if ctrl => self.down(),
-            (Step::Changes, KeyCode::Char(' ')) => self.toggle(),
-            (Step::Changes, KeyCode::Enter | KeyCode::Right) => self.go(Step::Annotate),
-            (Step::Annotate, KeyCode::Char(' ')) => self.annotate = !self.annotate,
-            (Step::Annotate, KeyCode::Enter | KeyCode::Right) => self.go(Step::Updates),
-            (Step::Updates, KeyCode::Char(' ')) => self.update = !self.update,
-            (Step::Updates, KeyCode::Enter | KeyCode::Right) => return self.apply_chosen(),
-            (Step::Keys, KeyCode::Char('j')) if ctrl => self.next(),
-            (_, KeyCode::Esc | KeyCode::Left) => self.back(),
-            (_, KeyCode::Enter | KeyCode::Right) => self.next(),
+            (Step::Choose, KeyCode::Tab | KeyCode::Char('y')) => return self.go_fast(),
+            (Step::Choose, KeyCode::Esc) => self.ended = Some(Ended::Skipped),
+            (Step::Choose, KeyCode::Up) => self.cursor = self.cursor.saturating_sub(1),
+            (Step::Choose, KeyCode::Char('k')) if ctrl => self.cursor = self.cursor.saturating_sub(1),
+            (Step::Choose, KeyCode::Down) => self.down(),
+            (Step::Choose, KeyCode::Char('j')) if ctrl => self.down(),
+            (Step::Choose, KeyCode::Char(' ')) => self.toggle(),
+            (Step::Choose, KeyCode::Enter) => return self.apply_chosen(),
+            (Step::Applying, KeyCode::Enter) => self.step = Step::Ready,
+            (Step::Ready, KeyCode::Enter) => self.ended = Some(Ended::Finished),
             _ => {}
         }
         None
     }
 
-    /// Step 2's rows, in order: each harness that needs something (its
-    /// header, which ticks all of it), then each of its changes.
-    pub fn rows(&self) -> Vec<(usize, Option<usize>)> {
+    /// The checklist's rows, in order: each harness that needs something
+    /// (its header, which ticks all of it, then each of its changes); then
+    /// ctrl+g annotate, and updates.
+    pub fn rows(&self) -> Vec<Row> {
         let mut out = Vec::new();
         for i in self.needy() {
-            out.push((i, None));
-            out.extend((0..self.harns[i].changes().len()).map(|c| (i, Some(c))));
+            out.push(Row::Header(i));
+            out.extend((0..self.harns[i].changes().len()).map(|c| Row::Change(i, c)));
         }
+        out.extend([Row::Annotate, Row::Update]);
         out
     }
 
@@ -500,11 +493,23 @@ impl Wizard {
         }
     }
 
-    /// Space on step 2: the change under the cursor ticked or not; on a
+    /// Space on the checklist: the row under the cursor ticked or not; on a
     /// harness's header, all of its changes (all on, unless they all are).
     fn toggle(&mut self) {
-        let Some(&(h, c)) = self.rows().get(self.cursor) else {
+        let Some(&row) = self.rows().get(self.cursor) else {
             return;
+        };
+        let (h, c) = match row {
+            Row::Annotate => {
+                self.annotate = !self.annotate;
+                return;
+            }
+            Row::Update => {
+                self.update = !self.update;
+                return;
+            }
+            Row::Header(h) => (h, None),
+            Row::Change(h, c) => (h, Some(c)),
         };
         let all_on = self.harns[h].all_on();
         let shown = self.harns[h].changes().len();
@@ -515,38 +520,16 @@ impl Wizard {
         }
     }
 
-    /// A click on step 2's row `row`: the cursor to it, and it toggled.
+    /// A click on the checklist's row `row`: the cursor to it, and it
+    /// toggled.
     pub fn click(&mut self, row: usize) {
-        if self.step == Step::Changes && row < self.rows().len() && !self.running() {
+        if self.step == Step::Choose && row < self.rows().len() && !self.running() {
             self.cursor = row;
             self.toggle();
         }
     }
 
-    fn go(&mut self, to: Step) {
-        self.history.push(self.step);
-        self.step = to;
-    }
-
-    fn back(&mut self) {
-        if let Some(s) = self.history.pop() {
-            self.step = s;
-        }
-    }
-
-    /// `enter` on step 1: the walkthrough, from step 2 — or, where nothing
-    /// there needs doing, from the annotate step, which is also how it is
-    /// undone.
-    fn walk(&mut self) {
-        if self.needy().is_empty() {
-            self.go(Step::Annotate);
-        } else {
-            self.cursor = 0;
-            self.go(Step::Changes);
-        }
-    }
-
-    /// `tab` on step 1: every change not declined applied, ctrl+g annotate
+    /// `tab` on the first screen: every change not declined applied, ctrl+g annotate
     /// with them unless you declined it, and updates installed as they come
     /// unless `config.json` already says how they go; then the summary.
     fn go_fast(&mut self) -> Option<Effect> {
@@ -571,15 +554,15 @@ impl Wizard {
         })
     }
 
-    /// `enter` on the updates step: what is ticked on step 2 applied, what
-    /// is not declined, Relay's editor put in or taken out as the annotate
-    /// step says, and updates as this one says; with nothing to run, on to
-    /// the keys.
+    /// `enter` on the first screen: what is ticked applied, what is not
+    /// declined, Relay's editor put in or taken out as the annotate row
+    /// says, and updates as theirs says; with nothing to run, on to the
+    /// last screen.
     fn apply_chosen(&mut self) -> Option<Effect> {
         let (jobs, decline, accept) = self.start(Some(self.annotate));
         if jobs.is_empty() {
             self.already = self.annotate && self.needy().is_empty();
-            self.go(Step::Keys);
+            self.step = Step::Ready;
         }
         let update = self.update_chosen();
         self.update_kept = update;
@@ -592,7 +575,7 @@ impl Wizard {
         })
     }
 
-    /// How updates go, as the updates step's answer says it: yes `Auto`,
+    /// How updates go, as the updates row's answer says it: yes `Auto`,
     /// no `Notify`. None where `config.json` already says as much (an `Off`
     /// is a no too, and stays).
     pub fn update_chosen(&self) -> Option<UpdateMode> {
@@ -607,7 +590,7 @@ impl Wizard {
         })
     }
 
-    /// The jobs for every change ticked, and the step that shows them
+    /// The jobs for every change ticked, and the screen that shows them
     /// (none: nothing starts); the ids of the changes unticked, and of
     /// those ticked. Each editor's change goes as `annotate` says, else
     /// as it is ticked (the quick way: unless declined).
@@ -651,26 +634,8 @@ impl Wizard {
         if !jobs.is_empty() {
             self.jobs = jobs;
             self.step = Step::Applying;
-            // Nothing goes back past what is done.
-            self.history.clear();
         }
         (apply, decline, accept)
-    }
-
-    fn next(&mut self) {
-        match self.step {
-            Step::Found => self.walk(),
-            Step::Changes => self.go(Step::Annotate),
-            Step::Annotate => self.go(Step::Updates),
-            Step::Updates => {
-                self.apply_chosen();
-            }
-            Step::Applying if self.notes().is_empty() => self.go(Step::Keys),
-            Step::Applying => self.go(Step::YourTurn),
-            Step::YourTurn => self.go(Step::Keys),
-            Step::Keys => self.go(Step::Now),
-            Step::Now => self.ended = Some(Ended::Finished),
-        }
     }
 
     /// What the engine said.
