@@ -979,7 +979,37 @@ impl App {
             anyhow::bail!("the reply could not be opened: {}", reply.display());
         };
         r.project = at;
+        app.reclaim_from_prompt(into);
         Ok(app)
+    }
+
+    /// The notes put in this prompt that are no longer in it (taken out in
+    /// the harness), drafts again: `s` puts them back.
+    fn reclaim_from_prompt(&mut self, into: &Path) {
+        let had = std::fs::read_to_string(into).unwrap_or_default();
+        let to = self.edit_harness.clone();
+        let Some(r) = self.reader.as_mut() else { return };
+        let gone: Vec<String> = r
+            .notes
+            .iter()
+            .filter(|n| n.state == State::Sent && n.sent_to.as_deref() == Some(to.as_str()))
+            .filter(|n| !had.contains(&crate::annotate::prompt_block(n)))
+            .map(|n| n.id.clone())
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        let done = notes::change(&self.home, &r.path, |ns| {
+            for n in ns.iter_mut().filter(|n| gone.contains(&n.id)) {
+                n.state = State::Draft;
+                n.sent_to = None;
+                n.sent_at = None;
+            }
+        });
+        r.notes_again(&self.home);
+        if let Err(e) = done {
+            self.say(format!("notes taken out of the prompt are still marked sent: {e}"));
+        }
     }
 
     /// Whether this is `rl edit`'s reader, where only the reply is: then it
