@@ -864,7 +864,9 @@ async fn edit_changing_a_draft_leaves_the_prompt() {
     let f = fixture();
     let (mut app, into) = editing(&f);
     draft(&mut app, "x");
+    // ↓ goes on past the noted paragraph; ↑ back onto it.
     press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Up);
     press(&mut app, KeyCode::Char('c'));
     typed(&mut app, "y");
     press(&mut app, KeyCode::Enter);
@@ -886,6 +888,7 @@ async fn a_sent_note_changed_in_the_list_reader_touches_no_prompt() {
     .unwrap();
     app.reader.as_mut().unwrap().notes_again(&f.home);
     press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Up);
     press(&mut app, KeyCode::Char('c'));
     typed(&mut app, "y");
     press(&mut app, KeyCode::Enter);
@@ -1176,6 +1179,7 @@ async fn c_on_a_paragraph_with_a_note_edits_it() {
     let (mut app, _) = opened(&f);
     draft(&mut app, "first");
     press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Up);
     assert!(shown(&app).contains("c edit"), "{}", shown(&app));
     press(&mut app, KeyCode::Char('c'));
     typed(&mut app, "!");
@@ -1183,4 +1187,30 @@ async fn c_on_a_paragraph_with_a_note_edits_it() {
     let n = the_notes(&f);
     assert_eq!(n.len(), 1);
     assert_eq!(n[0].text, "first!");
+}
+
+#[tokio::test]
+async fn after_a_note_ctrl_j_goes_on_from_its_paragraph_not_the_top() {
+    let f = fixture();
+    let (mut app, _) = opened(&f);
+    let on = |app: &App| app.reader.as_ref().unwrap().sel;
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    let b = on(&app).unwrap().cursor;
+    assert!(b > 0);
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "here");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(the_notes(&f).len(), 1);
+    assert_eq!(on(&app), None, "the note kept lets go of the selection");
+    ctrl(&mut app, 'j');
+    assert_eq!(on(&app), Some(super::Sel::on(b + 1)));
+    // And up, from the noted paragraph too.
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('c'));
+    typed(&mut app, "there");
+    press(&mut app, KeyCode::Enter);
+    ctrl(&mut app, 'k');
+    assert_eq!(on(&app), Some(super::Sel::on(b + 1)));
 }

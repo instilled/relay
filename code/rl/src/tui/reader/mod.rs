@@ -233,6 +233,9 @@ pub struct Reader {
     /// `t`'s box, while it is open.
     pub to: Option<Targets>,
     pub sel: Option<Sel>,
+    /// The block the cursor was on when a note was kept there (the
+    /// selection let go): ↑↓ and ctrl+j/k go on from it.
+    pub after: Option<usize>,
     pub input: Option<Input>,
     pub find: Option<Find>,
     /// The outline's cursor, while it is open.
@@ -273,6 +276,7 @@ impl Reader {
             target,
             to: None,
             sel: None,
+            after: None,
             input: None,
             find: None,
             outline: None,
@@ -341,6 +345,17 @@ impl Reader {
         if let Some(at) = line.and_then(|l| view::row_of_line(&rows, l)) {
             self.top = (at + down).min(self.bottom(rows.len()));
         }
+    }
+
+    /// Whether any of block `b`'s lines is on screen.
+    pub fn in_sight(&self, b: usize) -> bool {
+        let rows = self.rows();
+        let lines = self.shown().doc.blocks.get(b).map(|x| x.lines.clone());
+        let Some(lines) = lines else { return false };
+        let h = self.height.get().max(1);
+        lines
+            .filter_map(|l| view::row_of_line(&rows, l))
+            .any(|row| row >= self.top && row < self.top + h)
     }
 
     /// Keeps the block cursor in sight.
@@ -522,7 +537,7 @@ impl Reader {
                 notes::change(home, &self.path, |ns| ns.push(n)).map(|()| format!("note kept · {s_does}"))
             }
         };
-        self.sel = None;
+        self.after = self.sel.take().map(|s| s.cursor).or(Some(input.at.last));
         self.notes_again(home);
         said.map_err(|e| format!("note not kept: {e}"))
     }
