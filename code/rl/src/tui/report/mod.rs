@@ -158,8 +158,14 @@ fn edit(home: &Home, text: &str) -> Result<String> {
 
 /// `/report` from the list: the screen, then — where a link was made to
 /// open — a key to go back. The words for the footer.
-pub fn from_list(home: &Home) -> Result<String> {
-    let done = run(home, None, true)?;
+pub fn from_list(home: &Home, bug: Option<String>) -> Result<String> {
+    // The shell's screen as the list found it is no part of the report.
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+        crossterm::cursor::MoveTo(0, 0)
+    );
+    let done = run(home, bug, true)?;
     if done.iter().any(|d| d.contains('\n')) {
         let mut out = std::io::stdout();
         for d in &done {
@@ -178,9 +184,12 @@ pub fn from_list(home: &Home) -> Result<String> {
 }
 
 impl App {
-    /// `/report`: the report, once the list has let go of the terminal.
-    pub(super) fn report_now(&mut self) {
-        self.reporting = true;
+    /// `/report [what went wrong]`: the report, once the list has let go
+    /// of the terminal. With words, the bug is titled so and the screen
+    /// opens on posting it.
+    pub(super) fn report_now(&mut self, words: &str) {
+        let words = words.trim();
+        self.reporting = Some((!words.is_empty()).then(|| words.to_string()));
     }
 
     /// `/report dismiss`: the harness changes there are to report,

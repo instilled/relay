@@ -383,12 +383,12 @@ impl App {
                 }
             }
             // `/report`: the report has the terminal, as the wizard does.
-            if std::mem::take(&mut self.reporting) {
+            if let Some(bug) = self.reporting.take() {
                 drop(input);
                 leave_screen();
                 native.pause();
                 let home = self.home.clone();
-                let ran = tokio::task::spawn_blocking(move || report::from_list(&home)).await;
+                let ran = tokio::task::spawn_blocking(move || report::from_list(&home, bug)).await;
                 native.resume();
                 let (t, settling) = take_screen();
                 *terminal = t;

@@ -168,6 +168,16 @@ impl Report {
     }
 
     fn on_row(&mut self, k: KeyEvent, ctrl: bool) -> Option<Effect> {
+        let was = self.title.clone();
+        let effect = self.on_row_keyed(k, ctrl);
+        // Until you edit it, the description says what the title says.
+        if self.title != was && self.description == crate::report::description(&was) {
+            self.description = crate::report::description(&self.title);
+        }
+        effect
+    }
+
+    fn on_row_keyed(&mut self, k: KeyEvent, ctrl: bool) -> Option<Effect> {
         match (self.row, k.code) {
             (Row::Title, KeyCode::Enter) => self.step(1),
             (Row::Title, KeyCode::Char(c)) if !ctrl => {
@@ -384,5 +394,26 @@ mod tests {
         r.key(key(KeyCode::Esc));
         assert!(r.ended);
         assert!(r.done.is_empty());
+    }
+
+    #[test]
+    fn words_open_on_posting_and_the_description_follows_the_title_until_edited() {
+        let r = Report::new(Some("froze".into()), vec![change("codex")], String::new(), true, true);
+        assert!(r.on_bug(), "words: the bug, though a change is there");
+        assert_eq!(r.row, Row::Post, "one enter posts it");
+        assert!(r.with_doctor);
+        assert!(r.description.contains("froze"));
+        let mut r = Report::new(None, vec![], String::new(), true, true);
+        assert_eq!(r.row, Row::Title);
+        typed(&mut r, "hangs");
+        assert!(
+            r.description.contains("### What happened\n\nhangs\n"),
+            "{}",
+            r.description
+        );
+        r.edited("mine".into());
+        r.row = Row::Title;
+        typed(&mut r, "!");
+        assert_eq!(r.description, "mine", "edited: kept");
     }
 }
