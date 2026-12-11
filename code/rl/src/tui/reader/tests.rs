@@ -747,12 +747,17 @@ async fn a_project_without_markdown_says_so() {
 /// doc) kept as a file to read, the prompt's file holding `typed`, the
 /// agent working in the fixture's repo.
 fn editing(f: &Fixture) -> (App, PathBuf) {
-    let reply = crate::annotate::reply_copy(&f.home, "claude", std::process::id(), &doc()).unwrap();
-    let into = f.repo.parent().unwrap().join("claude-prompt-1.md");
+    editing_as(f, "claude")
+}
+
+/// `rl edit` as `harness`'s ctrl+g starts it.
+fn editing_as(f: &Fixture, harness: &str) -> (App, PathBuf) {
+    let reply = crate::annotate::reply_copy(&f.home, harness, std::process::id(), &doc()).unwrap();
+    let into = f.repo.parent().unwrap().join(format!("{harness}-prompt-1.md"));
     if !into.exists() {
         std::fs::write(&into, "typed").unwrap();
     }
-    let app = App::editing(f.home.clone(), &reply, &into, "claude", &f.repo).unwrap();
+    let app = App::editing(f.home.clone(), &reply, &into, harness, &f.repo).unwrap();
     screen(&app, 100, 30);
     (app, into)
 }
@@ -1256,23 +1261,33 @@ async fn a_long_note_being_written_wraps_in_its_box() {
 
 #[tokio::test]
 async fn edit_a_note_taken_out_of_the_prompt_is_a_draft_again_and_s_puts_it_back() {
-    let f = fixture();
-    let (mut app, into) = editing(&f);
-    draft(&mut app, "why early?");
-    press(&mut app, KeyCode::Char('s'));
-    assert!(app.quit);
-    assert!(std::fs::read_to_string(&into).unwrap().contains("why early?"));
-    // You clear the prompt in the harness, then ctrl+g again.
-    std::fs::write(&into, "").unwrap();
-    let (mut app, _) = editing(&f);
-    let n = reply_notes(&f, &app);
-    assert_eq!(n.len(), 1);
-    assert_eq!(n[0].state, notes::State::Draft, "{n:?}");
-    assert_eq!(n[0].sent_to, None);
-    press(&mut app, KeyCode::Char('s'));
-    assert!(app.quit);
-    assert_eq!(std::fs::read_to_string(&into).unwrap(), "> # Plan\n\nwhy early?");
-    // Still in the prompt: it stays sent.
-    let (app, _) = editing(&f);
-    assert_eq!(reply_notes(&f, &app)[0].state, notes::State::Sent);
+    // Every harness ctrl+g annotates in.
+    for harness in ["claude", "codex", "antigravity"] {
+        let f = fixture();
+        let (mut app, into) = editing_as(&f, harness);
+        draft(&mut app, "why early?");
+        press(&mut app, KeyCode::Char('s'));
+        assert!(app.quit, "{harness}");
+        assert!(
+            std::fs::read_to_string(&into).unwrap().contains("why early?"),
+            "{harness}"
+        );
+        // You clear the prompt in the harness, then ctrl+g again.
+        std::fs::write(&into, "").unwrap();
+        let (mut app, _) = editing_as(&f, harness);
+        let n = reply_notes(&f, &app);
+        assert_eq!(n.len(), 1, "{harness}");
+        assert_eq!(n[0].state, notes::State::Draft, "{harness}: {n:?}");
+        assert_eq!(n[0].sent_to, None, "{harness}");
+        press(&mut app, KeyCode::Char('s'));
+        assert!(app.quit, "{harness}");
+        assert_eq!(
+            std::fs::read_to_string(&into).unwrap(),
+            "> # Plan\n\nwhy early?",
+            "{harness}"
+        );
+        // Still in the prompt: it stays sent.
+        let (app, _) = editing_as(&f, harness);
+        assert_eq!(reply_notes(&f, &app)[0].state, notes::State::Sent, "{harness}");
+    }
 }
