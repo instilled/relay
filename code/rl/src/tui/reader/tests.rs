@@ -1214,3 +1214,42 @@ async fn after_a_note_ctrl_j_goes_on_from_its_paragraph_not_the_top() {
     ctrl(&mut app, 'k');
     assert_eq!(on(&app), Some(super::Sel::on(b + 1)));
 }
+
+#[test]
+fn the_note_being_written_breaks_at_spaces_else_mid_word_its_own_lines_kept() {
+    use super::view::input_rows;
+    let rows = |t: &str, w| -> Vec<String> { input_rows(t, w).into_iter().map(|r| t[r].to_string()).collect() };
+    assert_eq!(rows("", 10), [""]);
+    assert_eq!(rows("short", 10), ["short"]);
+    assert_eq!(rows("aaaa bbbb cccc", 10), ["aaaa bbbb", "cccc"]);
+    assert_eq!(rows("abcdefghijkl", 5), ["abcde", "fghij", "kl"]);
+    assert_eq!(rows("one\ntwo", 10), ["one", "two"]);
+    assert_eq!(rows("aaaa bbbbb ", 10), ["aaaa bbbbb", ""]);
+}
+
+#[tokio::test]
+async fn a_long_note_being_written_wraps_in_its_box() {
+    let f = fixture();
+    let (mut app, _) = opened(&f);
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('c'));
+    let words: Vec<String> = (0..30).map(|i| format!("word{i}")).collect();
+    typed(&mut app, &words.join(" "));
+    let s = screen(&app, 60, 30);
+    let boxed: Vec<&String> = s.iter().filter(|l| l.contains("┊") && l.contains("word")).collect();
+    assert!(boxed.len() > 2, "{}", s.join("\n"));
+    let all: String = boxed
+        .iter()
+        .map(|l| l.split("┊").nth(1).unwrap())
+        .collect::<Vec<_>>()
+        .join(" ");
+    for w in &words {
+        assert!(
+            all.split_whitespace().any(|x| x == w),
+            "{w} not shown:\n{}",
+            s.join("\n")
+        );
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(the_notes(&f)[0].text, words.join(" "));
+}

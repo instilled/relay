@@ -310,7 +310,11 @@ impl Reader {
     /// The pane's rows as they stand.
     pub fn rows(&self) -> Vec<Row> {
         let s = self.shown();
-        let input = self.input.as_ref().map(|i| (i.at, i.line.text().split('\n').count()));
+        let room = view::note_room(s.width);
+        let input = self
+            .input
+            .as_ref()
+            .map(|i| (i.at, view::input_rows(i.line.text(), room).len()));
         view::rows(&s.doc, &s.anchors, &self.notes, input, s.width)
     }
 
