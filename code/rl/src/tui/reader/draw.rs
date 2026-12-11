@@ -605,18 +605,9 @@ fn note_line(n: &Note, text: &str) -> Line<'static> {
 fn input_line(r: &Reader, k: usize) -> Line<'static> {
     let Some(i) = &r.input else { return Line::default() };
     let (text, cur) = (i.line.text(), i.line.cursor());
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
+    let rows = view::input_rows(text, view::note_room(r.shown().width));
     let accent = theme::accent();
-    let lead = |s: &str| {
-        vec![
-            Span::raw("    "),
-            Span::styled(BOX, accent),
-            Span::styled(s.to_string(), accent),
-        ]
-    };
-    let Some(&from) = starts.get(k) else {
+    let Some(at) = rows.get(k) else {
         let mut spans = vec![Span::raw("    ")];
         spans.push(Span::styled(
             format!("{BOX}enter keeps · shift+enter a new line · esc cancels"),
@@ -624,12 +615,23 @@ fn input_line(r: &Reader, k: usize) -> Line<'static> {
         ));
         return Line::from(spans);
     };
-    let to = starts.get(k + 1).map_or(text.len(), |&n| n - 1);
-    let mut spans = lead(if k == 0 { "you: " } else { "     " });
-    if cur >= from && cur <= to {
-        spans.extend(theme::with_caret(&text[from..to], cur - from, Style::default()));
+    // The first row of each of its own lines says `you:` (the first) or
+    // nothing; a row it wrapped onto is indented as one.
+    let lead = if k == 0 { "you: " } else { "     " };
+    let mut spans = vec![
+        Span::raw("    "),
+        Span::styled(BOX, accent),
+        Span::styled(lead.to_string(), accent),
+    ];
+    // The caret is on this row unless the next row starts right where this
+    // one ends (a word broken mid-way): there it is on the next.
+    let next_from = rows.get(k + 1).map(|n| n.start);
+    let here = cur >= at.start && cur <= at.end && next_from != Some(cur);
+    let seg = &text[at.clone()];
+    if here {
+        spans.extend(theme::with_caret(seg, cur - at.start, Style::default()));
     } else {
-        spans.push(Span::raw(text[from..to].to_string()));
+        spans.push(Span::raw(seg.to_string()));
     }
     Line::from(spans)
 }
