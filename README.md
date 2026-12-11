@@ -275,7 +275,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/default <harness\|shell>` | what a line naming no harness starts (`list.default` in `config.json`) |
 | `/config <request>` | mail the agent session under the cursor to change Relay's config for you (`/config put plans in their own tab`); it is pointed at `config.md` beside your `config.json`; restart `rl` after |
 | `/setup` | the setup walk |
-| `/report [dismiss]` | report a bug or a harness change (below), or dismiss the changes |
+| `/report [what went wrong \| dismiss]` | report a bug (its words the title: one enter posts it) or a harness change (below), or dismiss the changes |
 | `/update` | install the latest release now ([Update](#update)) |
 | `/whatsnew` | what the latest release brought, in the reader |
 | `/restart` | run `rl` anew in place, the new build where one came (`rl was rebuilt · /restart`), keeping the row, view and search; not while a stop or start is under way |
@@ -355,9 +355,10 @@ conversation content is kept.
 
 ## Reporting a bug
 
-`rl report the list froze after /restart` (or `/report` in the list) opens one screen for a bug
+`rl report the list froze after /restart` (or `/report the list froze after /restart` in the list) opens one screen for a bug
 and each harness change not yet reported: `tab` between them. The bug's title is what you said,
-its description a template your editor opens on `enter`, and what `rl doctor` says goes with it
+and the screen opens on `Post`: `enter` posts it. Its description is a template with what you said
+under "What happened" (following the title until you edit it), opened in your editor on `enter`, and what `rl doctor` says goes with it
 unless you untick it (your home folder written `~`). The issue is shown word for word as it will
 be posted, and posted only when you choose `Post`. Without a terminal, or with `--dry-run`, it is
 plain prompts instead.

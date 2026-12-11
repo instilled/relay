@@ -2564,8 +2564,8 @@ async fn drift_leads_the_footer_until_reported_or_dismissed_and_slash_report_tak
     let f = fixture();
     let mut app = list(&f).await;
     run(&mut app, "/report");
-    assert!(app.reporting, "always: a bug can be reported");
-    app.reporting = false;
+    assert_eq!(app.reporting, Some(None), "always: a bug can be reported");
+    app.reporting = None;
     let dir = crate::drift::dir(&f.home);
     let n = rl_detect::drift::Noticed::new(
         "codex",
@@ -2581,11 +2581,12 @@ async fn drift_leads_the_footer_until_reported_or_dismissed_and_slash_report_tak
         "{foot}"
     );
     run(&mut app, "/report");
-    assert!(app.reporting, "the report is asked for");
-    app.reporting = false;
-    run(&mut app, "/report nope");
-    assert!(shown(&app).contains("/report takes nothing, or dismiss"));
-    app.cmd.clear();
+    assert_eq!(app.reporting, Some(None), "the report is asked for");
+    app.reporting = None;
+    // Words are what went wrong: the bug's title.
+    run(&mut app, "/report  attach froze on resize ");
+    assert_eq!(app.reporting, Some(Some("attach froze on resize".into())));
+    app.reporting = None;
     run(&mut app, "/report dismiss");
     let foot = shown(&app);
     assert!(foot.contains("dismissed 1"), "{foot}");

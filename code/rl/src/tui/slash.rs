@@ -44,6 +44,8 @@ pub enum Arg {
     Text,
     /// Nothing, or a topic's name: one word, completed from the topics there.
     Topic,
+    /// Nothing, `dismiss`, or what went wrong (any words).
+    Bug,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,12 +126,7 @@ pub const CMDS: [Cmd; 22] = [
     ),
     cmd("default", Arg::Harness, Verb::Default, "to set what a line starts"),
     cmd("setup", Arg::Nothing, Verb::Setup, "to set up relay"),
-    cmd(
-        "report",
-        Arg::Words(&["dismiss"]),
-        Verb::Report,
-        "to report a bug or drift",
-    ),
+    cmd("report", Arg::Bug, Verb::Report, "to report a bug or drift"),
     cmd("update", Arg::Nothing, Verb::Update, "to install the latest release"),
     cmd(
         "whatsnew",
@@ -153,7 +150,7 @@ pub fn arg_hint(arg: Arg) -> &'static str {
         Arg::Nothing => "",
         Arg::Colour => "<colour>",
         Arg::Name => "<name>",
-        Arg::Words(&["dismiss"]) => "<dismiss>",
+        Arg::Bug => "<what went wrong|dismiss>",
         Arg::Words(_) => "<view>",
         Arg::Harness => "<agent>",
         Arg::Folder => "<folder>",
@@ -275,6 +272,11 @@ pub fn candidates(
             .iter()
             .filter(|w| w.starts_with(arg) && **w != arg)
             .map(|w| w.to_string())
+            .collect(),
+        Some(Arg::Bug) => ["dismiss"]
+            .into_iter()
+            .filter(|w| w.starts_with(arg) && *w != arg)
+            .map(String::from)
             .collect(),
         Some(Arg::Topic) => topics
             .iter()
@@ -448,7 +450,7 @@ impl App {
             Verb::Default => self.set_default(default.unwrap_or_default()),
             Verb::Setup => self.setup_now(),
             Verb::Report if arg == "dismiss" => self.dismiss_drift(),
-            Verb::Report => self.report_now(),
+            Verb::Report => self.report_now(&arg),
             Verb::Update => self.update_now(),
             Verb::WhatsNew => self.whats_new(),
             Verb::Restart => self.restart_now(),

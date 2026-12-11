@@ -232,7 +232,7 @@ pub struct App {
     pub wizard: bool,
     /// `/report` asked for the report: the terminal goes to it next
     /// (`main_loop`).
-    pub reporting: bool,
+    pub reporting: Option<Option<String>>,
     /// The `rl` this list was started from, kept to see a new build put
     /// there (`rebuilt`); none where it could not be read.
     pub rebuilt: Option<crate::rebuilt::Watch>,
@@ -340,7 +340,7 @@ impl App {
             setup_host: setup::Host::real().ok(),
             setup: None,
             wizard: false,
-            reporting: false,
+            reporting: None,
             rebuilt: crate::rebuilt::Watch::own(),
             rebuilt_seen: crate::rebuilt::Seen::Same,
             restarting: false,
