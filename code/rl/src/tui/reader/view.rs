@@ -32,7 +32,7 @@ pub const BOX: &str = "┊ ";
 /// A note's box `w` wide: what you said, its state, and what the agent
 /// replied once it is resolved. An orphan says first what it was on.
 pub fn note_lines(n: &Note, w: usize, orphan: bool) -> Vec<String> {
-    let room = w.saturating_sub(10).max(10);
+    let room = note_room(w);
     let mut out = Vec::new();
     if orphan {
         let q: String = n.quote.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -58,6 +58,58 @@ pub fn note_lines(n: &Note, w: usize, orphan: bool) -> Vec<String> {
             let lead = if i == 0 { format!("{by}: ") } else { pad.clone() };
             out.push(format!("{BOX}{lead}{l}"));
         }
+    }
+    out
+}
+
+/// The room a note's text has in a pane `w` wide, past the indent, the
+/// box's mark and `you: ` (and the caret, while it is written).
+pub fn note_room(w: usize) -> usize {
+    w.saturating_sub(12).max(10)
+}
+
+/// The note being written broken into the rows it is drawn on, `w` wide:
+/// each row's byte range of `text`. Its own lines are kept; a line too long
+/// breaks at its last space that fits (the space taken by the break), else
+/// mid-word.
+pub fn input_rows(text: &str, w: usize) -> Vec<std::ops::Range<usize>> {
+    let w = w.max(1);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in text.split('\n') {
+        let end = start + line.len();
+        let mut from = start;
+        let mut used = 0;
+        let mut space = None;
+        for (i, c) in line.char_indices() {
+            let at = start + i;
+            let cw = width(c.encode_utf8(&mut [0; 4]));
+            if c == ' ' && used + cw > w {
+                out.push(from..at);
+                (from, used, space) = (at + 1, 0, None);
+                continue;
+            }
+            if used + cw > w && at > from {
+                match space {
+                    Some(sp) => {
+                        out.push(from..sp);
+                        from = sp + 1;
+                        used = width(&text[from..at]);
+                    }
+                    None => {
+                        out.push(from..at);
+                        (from, used) = (at, 0);
+                    }
+                }
+                space = None;
+            }
+            if c == ' ' {
+                space = Some(at);
+            }
+            used += cw;
+        }
+        out.push(from..end);
+        start = end + 1;
     }
     out
 }
