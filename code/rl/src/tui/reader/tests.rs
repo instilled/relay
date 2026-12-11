@@ -1253,3 +1253,26 @@ async fn a_long_note_being_written_wraps_in_its_box() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(the_notes(&f)[0].text, words.join(" "));
 }
+
+#[tokio::test]
+async fn edit_a_note_taken_out_of_the_prompt_is_a_draft_again_and_s_puts_it_back() {
+    let f = fixture();
+    let (mut app, into) = editing(&f);
+    draft(&mut app, "why early?");
+    press(&mut app, KeyCode::Char('s'));
+    assert!(app.quit);
+    assert!(std::fs::read_to_string(&into).unwrap().contains("why early?"));
+    // You clear the prompt in the harness, then ctrl+g again.
+    std::fs::write(&into, "").unwrap();
+    let (mut app, _) = editing(&f);
+    let n = reply_notes(&f, &app);
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].state, notes::State::Draft, "{n:?}");
+    assert_eq!(n[0].sent_to, None);
+    press(&mut app, KeyCode::Char('s'));
+    assert!(app.quit);
+    assert_eq!(std::fs::read_to_string(&into).unwrap(), "> # Plan\n\nwhy early?");
+    // Still in the prompt: it stays sent.
+    let (app, _) = editing(&f);
+    assert_eq!(reply_notes(&f, &app)[0].state, notes::State::Sent);
+}
