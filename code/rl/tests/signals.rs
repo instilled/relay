@@ -64,6 +64,10 @@ async fn leaves_cleanly(signal: Signal) {
     let (code, out) = killed_by(signal).await;
     assert_eq!(code, 0, "{signal:?}");
     let after = &out[out.rfind("\x1b[?1049h").unwrap()..];
+    // As on return from an attach, take_screen must erase the previous
+    // contents even though this pty never answers cursor position queries.
+    let (before_draw, _) = after.split_once("\x1b[?2004h").expect("paste enabled");
+    assert!(before_draw.contains("\x1b[2J"), "screen not cleared: {before_draw:?}");
     assert!(after.contains("\x1b[?1049l"), "{signal:?}: alternate screen left");
     assert!(after.contains("\x1b[?1000l"), "{signal:?}: mouse capture off");
     assert!(after.contains("\x1b[?2004l"), "{signal:?}: bracketed paste off");
