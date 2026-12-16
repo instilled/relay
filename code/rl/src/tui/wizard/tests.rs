@@ -157,7 +157,7 @@ fn the_first_screen_lists_the_harnesses_and_every_choice() {
         fits(&s, w as usize);
         assert!(s.contains("relay setup  1/3"), "{s}");
         assert!(s.contains("Set up"), "{s}");
-        assert!(s.contains("✻ claude"), "claude's icon: {s}");
+        assert!(s.contains("✺ claude"), "claude's icon: {s}");
         assert!(s.contains("⬡ codex"), "{s}");
         assert!(s.contains("found"), "{s}");
         assert!(s.contains("not installed"), "cursor and opencode: {s}");
@@ -197,7 +197,7 @@ fn the_icons_wear_their_harness_colour() {
     let buf = t.backend().buffer();
     let at = (0..30)
         .flat_map(|y| (0..100).map(move |x| (x, y)))
-        .find(|&(x, y)| buf[(x, y)].symbol() == "✻")
+        .find(|&(x, y)| buf[(x, y)].symbol() == "✺")
         .unwrap();
     assert_eq!(buf[at].fg, ratatui::style::Color::Rgb(0xd9, 0x77, 0x57));
 }
@@ -235,7 +235,7 @@ fn space_or_a_click_ticks_the_row_under_it() {
     f.press(&mut wz, key(KeyCode::Char(' ')));
     let (s, drawn) = screen(&wz, 100, 30);
     assert!(s.contains("[ ] + mcp relay"), "{s}");
-    assert!(s.contains("[-] ✻ claude"), "the header says some: {s}");
+    assert!(s.contains("[-] ✺ claude"), "the header says some: {s}");
     assert!(
         s.contains("so agents can message each other"),
         "the why under the cursor: {s}"
@@ -251,10 +251,10 @@ fn space_or_a_click_ticks_the_row_under_it() {
     wz.cursor = header(&wz, "claude");
     f.press(&mut wz, key(KeyCode::Char(' ')));
     let (s, _) = screen(&wz, 100, 30);
-    assert!(s.contains("[ ] ✻ claude"), "{s}");
+    assert!(s.contains("[ ] ✺ claude"), "{s}");
     assert_eq!(s.matches("[ ] + mcp relay").count(), 1, "claude's, and its alone: {s}");
     f.press(&mut wz, key(KeyCode::Char(' ')));
-    assert!(screen(&wz, 100, 30).0.contains("[x] ✻ claude"));
+    assert!(screen(&wz, 100, 30).0.contains("[x] ✺ claude"));
 
     // The annotate row and the updates row: a yes or no each.
     wz.cursor = annotate_row(&wz);
@@ -434,7 +434,7 @@ fn tab_sets_up_everything_and_leaves_a_summary() {
     assert_eq!(f.claude_calls().len(), 2);
     let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
     assert!(
-        all.contains("✓ ✻ claude  hook · mcp relay · ctrl+g annotate"),
+        all.contains("✓ ✺ claude  hook · mcp relay · ctrl+g annotate"),
         "and ctrl+g annotate, not declined: {all}"
     );
     assert!(crate::config::Config::load(&f.home).unwrap().setup.annotate);
@@ -495,7 +495,7 @@ fn with_nothing_to_do_enter_goes_to_the_last_screen() {
         }
         assert!(s.contains("the session keeps running"), "{s}");
         assert!(
-            s.contains("✻ api") && s.contains("──send──▶") && s.contains("⬡ web"),
+            s.contains("✺ api") && s.contains("──send──▶") && s.contains("⬡ web"),
             "{s}"
         );
         assert!(s.contains("review my diff"), "{s}");

@@ -739,11 +739,15 @@ fn take_screen() -> (ratatui::DefaultTerminal, Settling) {
         crossterm::style::Print("\x1b[?1049l\x1b[r\x1b[0m\x1b[?1004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"),
         crossterm::style::Print(MOUSE_ON)
     );
-    let mut term = ratatui::init();
-    // A fresh terminal diffs against an empty buffer, so it would never write
-    // the cells it means to leave blank — and whatever a session drew there
-    // would stay. Clearing makes the first draw paint every cell.
-    let _ = term.clear();
+    let term = ratatui::init();
+    // The first diff skips blank cells. Erase the session directly because
+    // Terminal::clear first queries the cursor and skips the erase if the
+    // reply is lost during handover. We don't need the old cursor position.
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+        crossterm::cursor::MoveTo(0, 0)
+    );
     if kitty_supported() {
         // A session's own keyboard flags would change what every key sends
         // us: none, then ours.
