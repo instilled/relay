@@ -3,8 +3,9 @@
 [![ci](https://github.com/instilled/relay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/instilled/relay/actions/workflows/ci.yml?query=branch%3Amain)
 
 Relay is `claude agents` for every harness: one list of your agent sessions (Claude, Codex,
-Antigravity and the like) and your shells, in the terminal you already use. Enter attaches. Agents
-can message each other. No daemon, no model calls; macOS and Linux.
+Antigravity and the like) and your shells, in the terminal you already use. Enter attaches. Answer
+an agent's reply or review its plan by noting the very lines you mean, file work under topics, and
+let agents message each other. No daemon, no model calls; macOS and Linux.
 
 ![Relay: Claude, Codex, Antigravity and shells in one list; typing starts a Codex thread, space peeks, enter attaches to the Claude that needs you and ctrl+\ comes back, the shells and hidden toggles, grouped by state](docs/img/demo.gif)
 
@@ -20,6 +21,16 @@ state.</sub>
 - **Your harnesses, one way in.** Relay doesn't replace Claude Code, Codex or Antigravity: it uses each
   one's own background sessions, CLI and hooks. What it unifies is the interface: start any of them
   the same way, see which are running and which need you, attach to any.
+- **Answer a reply where it says it.** `ctrl+g` opens an agent's last reply in a reader: pick a
+  passage, write a note, and `s` puts the quotes and your notes in its prompt (or, from the list,
+  mails them). `space` peeks at a session and typing there answers it without attaching. Claude,
+  Codex and Antigravity alike.
+- **Review the plan, not a wall of text.** The specs and plans a session writes show on its row
+  until you read them; `ctrl+]` opens the newest in the reader, where you note paragraph by
+  paragraph and send the notes back to the session that wrote it, or to any other.
+- **Topics across projects.** `topic:billing` on the line files what it starts; `/topic` files what
+  is running. Group the list by topic with `ctrl+s`, find by `topic:` with `ctrl+f`, and see each
+  session's topic in its colour beside its PR.
 - **Agents talk across harnesses.** A small MCP server (`who`, `send`, `inbox`) lets a Claude ask a
   Codex to review its diff and get the answer back.
 - **Nothing leaves your machine.** No account, no server, no daemon, no telemetry, and Relay calls
