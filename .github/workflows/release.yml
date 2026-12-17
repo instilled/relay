@@ -42,26 +42,28 @@ jobs:
     needs: name
     strategy:
       fail-fast: false
+      # Both macOS targets build on one Mac (x86_64 cross-compiled), so a
+      # release waits on one macOS runner, not two.
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { name: macos, targets: "aarch64-apple-darwin,x86_64-apple-darwin", os: macos-latest }
+          - { name: x86_64-linux, targets: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { name: aarch64-linux, targets: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     env:
       RELAY_RELEASE: ${{ needs.name.outputs.release }}
+      TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: scripts/package --target ${{ matrix.target }} --out dist
+      - run: for t in $(echo "$TARGETS" | tr , " "); do scripts/package --target "$t" --out dist; done
       - uses: actions/upload-artifact@v4
         with:
-          name: relay-${{ matrix.target }}
+          name: relay-${{ matrix.name }}
           path: dist/*
 
   release:
