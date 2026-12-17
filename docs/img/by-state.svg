@@ -62,7 +62,7 @@
 <text x="560.0 568.4 576.8 585.2 593.6 602.0" y="179" fill="#e8f0ed" opacity="0.55">prompt</text>
 <text x="912.8 921.2 929.6" y="179" fill="#e8f0ed" opacity="0.55">28s</text>
 <text x="14.0 22.4 30.8 39.2 47.6 56.0 64.4" y="215" font-weight="bold">Working</text>
-<text x="22.4" y="233">⬡</text>
+<text x="22.4" y="233">❍</text>
 <text x="39.2 47.6 56.0 64.4 72.8 81.2 89.6 98.0" y="233">moonbase</text>
 <text x="114.8" y="233">›</text>
 <text x="131.6 140.0 148.4" y="233">fix</text>

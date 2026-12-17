@@ -821,7 +821,7 @@ fn an_agent_wears_its_harness_glyph() {
         icon(&a)
     };
     assert_eq!(look("claude"), "✺");
-    assert_eq!(look("codex"), "⬡");
+    assert_eq!(look("codex"), "❍");
     assert_eq!(look("cursor"), "❖");
     // One Relay has no profile for is a plain agent.
     assert_eq!(look("fake-cli"), AGENT);

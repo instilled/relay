@@ -7,7 +7,8 @@ kind: agent
 bins: [codex]
 words: [codex]   # the list's command line starts it on this first word
 prompt: ["{prompt}"]   # a first prompt goes last, on its own
-icon: "⬡"        # its rows in the panel; one column wide
+icon: "❍"        # its rows in the panel; one column wide, and in Menlo itself:
+                 # a fallback font (⬡ in Apple Symbols) draws it bigger, off the column
 # `{session}` is the conversation's id; `{id}` (in `sessions`) is the id the
 # daemon lists a thread by.
 resume: ["resume", "{session}"]

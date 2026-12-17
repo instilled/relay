@@ -68,7 +68,7 @@
 <text x="425.6" y="215" opacity="0.55">·</text>
 <text x="442.4" y="215" opacity="0.55">1</text>
 <text x="459.2 467.6 476.0 484.4 492.8 501.2 509.6 518.0" y="215" opacity="0.55">worktree</text>
-<text x="22.4" y="233">⬡</text>
+<text x="22.4" y="233">❍</text>
 <text x="39.2 47.6 56.0" y="233">fix</text>
 <text x="72.8 81.2 89.6" y="233">the</text>
 <text x="106.4 114.8 123.2 131.6 140.0" y="233">flaky</text>

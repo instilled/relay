@@ -158,7 +158,7 @@ fn the_first_screen_lists_the_harnesses_and_every_choice() {
         assert!(s.contains("relay setup  1/3"), "{s}");
         assert!(s.contains("Set up"), "{s}");
         assert!(s.contains("✺ claude"), "claude's icon: {s}");
-        assert!(s.contains("⬡ codex"), "{s}");
+        assert!(s.contains("❍ codex"), "{s}");
         assert!(s.contains("found"), "{s}");
         assert!(s.contains("not installed"), "cursor and opencode: {s}");
         assert!(!s.contains(" sh "), "no shells: {s}");
@@ -327,10 +327,10 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
         let (s, _) = screen(&wz, w, 30);
         fits(&s, w as usize);
         assert!(s.contains("relay setup  2/3"), "{s}");
-        assert!(s.contains("✓ ⬡ codex"), "{s}");
+        assert!(s.contains("✓ ❍ codex"), "{s}");
         assert!(s.contains("✓ all set up"), "{s}");
         assert!(s.contains("Relay can't do this part for you"), "{s}");
-        assert!(s.contains("[ ] ⬡ codex"), "{s}");
+        assert!(s.contains("[ ] ❍ codex"), "{s}");
         assert!(s.contains("/hooks"), "codex's note: {s}");
         assert!(s.contains("enter to go on"), "{s}");
     }
@@ -349,7 +349,7 @@ fn apply_runs_only_what_is_ticked_and_declines_the_rest() {
     assert_eq!(wz.ended, Some(Ended::Finished));
     let sum: Vec<String> = view::summary(&wz).iter().map(|l| l.to_string()).collect();
     let all = sum.join("\n");
-    assert!(all.contains("✓ ⬡ codex  hook · mcp relay"), "{all}");
+    assert!(all.contains("✓ ❍ codex  hook · mcp relay"), "{all}");
     assert!(all.contains("→ codex: codex asks you to trust it once"), "{all}");
     assert!(all.contains(crate::guide::MESSAGING_GUIDE), "{all}");
     assert!(!all.contains("claude"), "{all}");
@@ -495,7 +495,7 @@ fn with_nothing_to_do_enter_goes_to_the_last_screen() {
         }
         assert!(s.contains("the session keeps running"), "{s}");
         assert!(
-            s.contains("✺ api") && s.contains("──send──▶") && s.contains("⬡ web"),
+            s.contains("✺ api") && s.contains("──send──▶") && s.contains("❍ web"),
             "{s}"
         );
         assert!(s.contains("review my diff"), "{s}");
@@ -540,7 +540,7 @@ fn a_change_that_fails_says_why_and_the_rest_go_on() {
     let (s, _) = screen(&wz, 100, 30);
     assert!(s.contains("✗") && s.contains("failed"), "{s}");
     let all: String = view::summary(&wz).iter().map(|l| format!("{l}\n")).collect();
-    assert!(all.contains("✗ ⬡ codex"), "{all}");
+    assert!(all.contains("✗ ❍ codex"), "{all}");
 }
 
 #[test]

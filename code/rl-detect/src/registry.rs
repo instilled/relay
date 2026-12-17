@@ -550,7 +550,7 @@ fn check_icon(name: &str, icon: String) -> Result<String> {
     let mut chars = icon.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) if c.width() == Some(1) && c.width_cjk() == Some(1) => Ok(icon),
-        _ => bail!("{name}.yaml: icon `{icon}` is not one character one column wide (✦, ✺, ⬡)"),
+        _ => bail!("{name}.yaml: icon `{icon}` is not one character one column wide (✦, ✺, ❍)"),
     }
 }
 
@@ -710,7 +710,7 @@ mod tests {
             (p.icon.as_deref(), p.color)
         };
         assert_eq!(look("claude"), (Some("✺"), Some((0xD9, 0x77, 0x57))));
-        assert_eq!(look("codex"), (Some("⬡"), None));
+        assert_eq!(look("codex"), (Some("❍"), None));
         assert_eq!(look("cursor"), (Some("❖"), None));
         assert_eq!(look("opencode"), (Some("⊡"), None));
         assert_eq!(look("generic"), (None, None));
@@ -722,7 +722,7 @@ mod tests {
         std::fs::write(dir.path().join("codex.yaml"), "color: '#10a37f'\n").unwrap();
         let r = Registry::load_from(dir.path()).unwrap();
         let c = r.profile("codex").unwrap();
-        assert_eq!((c.icon.as_deref(), c.color), (Some("⬡"), Some((0x10, 0xA3, 0x7F))));
+        assert_eq!((c.icon.as_deref(), c.color), (Some("❍"), Some((0x10, 0xA3, 0x7F))));
         for (bad, says) in [
             ("icon: ◆", "◆"),
             ("icon: ab", "ab"),
