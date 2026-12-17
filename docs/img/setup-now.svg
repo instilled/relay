@@ -38,7 +38,7 @@
 <text x="47.6" y="161" fill="#d97757">✻</text>
 <text x="64.4 72.8 81.2" y="161" font-weight="bold">api</text>
 <text x="106.4 114.8 123.2 131.6 140.0 148.4 156.8 165.2 173.6" y="161" fill="#1d9e75">──send──▶</text>
-<text x="190.4" y="161">⬡</text>
+<text x="190.4" y="161">❍</text>
 <text x="207.2 215.6 224.0" y="161" font-weight="bold">web</text>
 <text x="106.4 114.8 123.2 131.6 140.0 148.4 156.8 165.2 173.6" y="179" opacity="0.55">◀──inbox─</text>
 <text x="30.8 39.2 47.6 56.0" y="215">Your</text>

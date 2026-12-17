@@ -47,7 +47,7 @@
 <text x="333.2" y="179" opacity="0.55">·</text>
 <text x="350.0 358.4 366.8" y="179" opacity="0.55">mcp</text>
 <text x="383.6 392.0 400.4 408.8 417.2" y="179" opacity="0.55">relay</text>
-<text x="30.8" y="197">⬡</text>
+<text x="30.8" y="197">❍</text>
 <text x="47.6 56.0 64.4 72.8 81.2" y="197" font-weight="bold">codex</text>
 <text x="156.8 165.2 173.6 182.0 190.4" y="197" fill="#1d9e75">found</text>
 <text x="282.8 291.2 299.6 308.0 316.4" y="197" opacity="0.55">hooks</text>
