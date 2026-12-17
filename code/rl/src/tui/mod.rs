@@ -616,20 +616,20 @@ async fn hand_over(
                 Err(e) => Handed::Back(format!("attach {title}: {e:#}")),
             }
         }
-        To::Argv { argv } => {
+        To::Argv { argv, .. } => {
             // Mail for it meanwhile is left to its hooks: it is not stopped
             // under you, nor while the picker is over it.
             let here = here.or_else(|| mark(home, &hand.key));
             let ran = match paused {
                 Some(p) => attach::native::resume(*p, title, watch).await,
-                None => attach::native::hold(argv, None, &annotate_env(home, &hand.harness), title, watch).await,
+                None => attach::native::hold(argv, None, &annotate_env(home, hand), title, watch).await,
             };
             native_handed(title, ran, here)
         }
         To::Here { argv, cwd } => {
             let ran = match paused {
                 Some(p) => attach::native::resume(*p, title, watch).await,
-                None => attach::native::hold(argv, Some(cwd), &annotate_env(home, &hand.harness), title, watch).await,
+                None => attach::native::hold(argv, Some(cwd), &annotate_env(home, hand), title, watch).await,
             };
             native_handed(title, ran, None)
         }
@@ -638,10 +638,21 @@ async fn hand_over(
 
 /// What a harness's terminal started here is run with for ctrl+g annotate
 /// (`annotate::annotate_env`), by its profile in `home`'s registry.
-fn annotate_env(home: &Home, harness: &str) -> Vec<(String, String)> {
+fn annotate_env(home: &Home, hand: &Hand) -> Vec<(String, String)> {
     let registry = rl_detect::Registry::load(home).unwrap_or_else(|_| rl_detect::Registry::builtin());
-    match (registry.profile(harness), std::env::current_exe()) {
-        (Some(p), Ok(rl)) => crate::annotate::annotate_env(home, p, &rl),
+    match (registry.profile(&hand.harness), std::env::current_exe()) {
+        (Some(p), Ok(rl)) => {
+            let mut env = crate::annotate::annotate_env(home, p, &rl);
+            if p.name == "codex" && !env.is_empty() {
+                // A fresh TUI must not inherit an outer attach's thread.
+                let id = match &hand.to {
+                    To::Argv { session_id, .. } => session_id.as_str(),
+                    _ => "",
+                };
+                env.push((crate::annotate::CODEX_SESSION.into(), id.into()));
+            }
+            env
+        }
         _ => Vec::new(),
     }
 }

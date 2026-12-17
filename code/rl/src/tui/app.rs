@@ -76,7 +76,7 @@ pub enum To {
     /// A Relay-held session, straight to its holder.
     Held(Box<Meta>),
     /// A harness's own attach command, run on a pty here.
-    Argv { argv: Vec<String> },
+    Argv { argv: Vec<String>, session_id: String },
     /// A harness run on a pty here, in `cwd`, where it begins a session of
     /// its own (Codex with no prompt: its TUI).
     Here { argv: Vec<String>, cwd: PathBuf },

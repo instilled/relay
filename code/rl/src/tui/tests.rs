@@ -968,7 +968,7 @@ async fn enter_hands_a_held_session_over_and_a_native_one_to_its_harness() {
     press(&mut app, KeyCode::Enter);
     let hand = app.hand.take().expect("handed over");
     assert_eq!(hand.key, NATIVE);
-    let super::app::To::Argv { argv } = &hand.to else {
+    let super::app::To::Argv { argv, .. } = &hand.to else {
         panic!("{:?}", hand.to);
     };
     assert_eq!(argv[1..], ["attach", "ab12cd34"], "claude attach <id>");
@@ -1087,6 +1087,10 @@ async fn the_line_starts_codex_on_its_daemon_and_enter_resumes_the_thread() {
         panic!("{:?}", hand.to);
     };
     assert_eq!(argv[1..], ["resume".to_string(), id.clone()], "codex resume <id>");
+    let mut config = Config::load(&f.home).unwrap();
+    config.setup.annotate = true;
+    config.save(&f.home).unwrap();
+    assert!(super::annotate_env(&f.home, &hand).contains(&(crate::annotate::CODEX_SESSION.into(), id.clone())));
     // ctrl+x twice asks as for any other; s: its running turn interrupted on
     // the daemon.
     ctrl(&mut app, 'x');
@@ -1543,6 +1547,7 @@ async fn a_carry_on_done_while_a_name_is_typed_does_not_take_the_terminal() {
     app.done(super::app::Done {
         hand: Some(super::app::Hand {
             to: super::app::To::Argv {
+                session_id: "s1".into(),
                 argv: vec!["claude".into(), "attach".into(), "ab12cd34".into()],
             },
             harness: "claude".into(),

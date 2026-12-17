@@ -36,7 +36,10 @@ fn hand_new(a: &dyn Harness, id: &str, cwd: &std::path::Path, title: String) -> 
     let name = &a.info().name;
     match a.attach(&Session::started(name, id, cwd)) {
         rl_detect::harness::Attach::Argv(argv) => Some(Hand {
-            to: To::Argv { argv },
+            to: To::Argv {
+                argv,
+                session_id: id.into(),
+            },
             harness: name.clone(),
             title,
             key: native_key(name, id),
@@ -77,7 +80,10 @@ impl App {
                     Some(h) => To::Held(Box::new(h.meta)),
                 }
             }
-            Attach::Argv(argv) => To::Argv { argv: argv.clone() },
+            Attach::Argv(argv) => To::Argv {
+                argv: argv.clone(),
+                session_id: r.session.session_id.clone(),
+            },
             Attach::CarryOn(start) => {
                 let start = start.clone();
                 return self.carry_on(start, &harness, title, key);

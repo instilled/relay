@@ -184,6 +184,8 @@ Markdown a session wrote shows on its row as `▤ plan.md · read me` until you 
 
 With annotate on (`rl setup`, step 3), `ctrl+g` in a Claude, Codex or agy session opens the session's last reply in the reader: `v` or drag picks a passage, `c` writes a note, `s` puts `> quote` and your notes in the prompt (not sent), `q` leaves the prompt as it was. ctrl+g opens your own editor until a turn has ended in that session, or when Relay's hooks aren't from this `rl`; run `rl setup` again after moving or updating `rl`. `rl doctor` says whether annotate is on and, if so, which harness's hooks or editor still need `rl setup`. Replies are kept only while annotate is on; the copy the reader opens goes when its session ends, or a week after you last opened it or its notes.
 
+For Codex, press `enter` on the thread in Relay so `ctrl+g` knows which thread to read. If you started bare `codex` or switched threads inside Codex, return to the list and attach to the thread you want. After upgrading, finish one turn with the updated hooks to save a reply for that thread.
+
 Feels slow? `RL_TRACE=1 rl` writes how long each step took (start, key → frame, attach, return, the `ctrl+]` picker's files) to
 `~/.relay/trace.log`.
 

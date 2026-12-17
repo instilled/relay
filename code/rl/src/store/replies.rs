@@ -2,7 +2,8 @@
 //! `rl hook` at the end of every turn: `replies/<agent>/<pid>.md` where the
 //! hook's payload carries the reply, `<pid>.path` (the transcript's path)
 //! where it is read from the agent's transcript. Keyed by the agent's pid,
-//! which `rl edit` finds among its ancestors. The copies `rl edit` reads
+//! and for Codex also the thread, as its daemon serves many threads.
+//! The copies `rl edit` reads
 //! (`read/<agent>-<pid>-<sum>.md`) go with their session, or a week after
 //! they and their notes were last touched (`sweep_read`). All of it is
 //! yours alone: folders 0700, files 0600.
@@ -43,8 +44,15 @@ pub fn read_dir(home: &Home) -> PathBuf {
     root(home).join("read")
 }
 
-fn file(home: &Home, agent: &str, pid: u32, ext: &str) -> PathBuf {
-    dir(home, agent).join(format!("{pid}.{ext}"))
+fn file(home: &Home, agent: &str, pid: u32, session: &str, ext: &str) -> PathBuf {
+    // Hash the hook-supplied thread id so it is always a single path component.
+    if agent == "codex" {
+        use sha2::{Digest, Sha256};
+        let thread = Sha256::digest(session.as_bytes());
+        dir(home, agent).join(format!("{pid}-{thread:x}.{ext}"))
+    } else {
+        dir(home, agent).join(format!("{pid}.{ext}"))
+    }
 }
 
 /// `dir` and the folders up to `replies/`, made where they are not, 0700.
@@ -84,7 +92,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Keeps what a turn's end says of the reply for agent process `pid`. False
 /// where the payload has none (an empty or missing field): nothing is written.
-pub fn record(home: &Home, agent: &str, pid: u32, a: &Annotate, payload: &Value) -> io::Result<bool> {
+pub fn record(home: &Home, agent: &str, pid: u32, session: &str, a: &Annotate, payload: &Value) -> io::Result<bool> {
     let (field, ext) = match &a.reply {
         Reply::Field(f) => (f, "md"),
         Reply::Transcript { path_field, .. } => (path_field, "path"),
@@ -93,14 +101,14 @@ pub fn record(home: &Home, agent: &str, pid: u32, a: &Annotate, payload: &Value)
         return Ok(false);
     };
     private_dir(&dir(home, agent))?;
-    write_private(&file(home, agent, pid, ext), text.as_bytes())?;
+    write_private(&file(home, agent, pid, session, ext), text.as_bytes())?;
     Ok(true)
 }
 
 /// Lets go of what is kept for `pid`.
-pub fn forget(home: &Home, agent: &str, pid: u32) {
+pub fn forget(home: &Home, agent: &str, pid: u32, session: &str) {
     for ext in ["md", "path"] {
-        let _ = std::fs::remove_file(file(home, agent, pid, ext));
+        let _ = std::fs::remove_file(file(home, agent, pid, session, ext));
     }
 }
 
@@ -114,7 +122,7 @@ pub fn sweep(home: &Home, agent: &str, alive: impl Fn(u32) -> bool) {
         let pid = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .and_then(|s| s.parse::<u32>().ok());
+            .and_then(|s| s.split('-').next()?.parse::<u32>().ok());
         if let Some(pid) = pid
             && !alive(pid)
         {
@@ -169,12 +177,20 @@ pub fn remove_all(home: &Home) -> io::Result<()> {
 /// The last reply of agent process `pid`, kept no earlier than `since`
 /// (when that process started, where it is known): one kept before is a
 /// process's that had the same pid, and is none.
-pub fn reply(home: &Home, agent: &str, pid: u32, a: &Annotate, since: Option<SystemTime>) -> Result<String, Unread> {
+pub fn reply(
+    home: &Home,
+    agent: &str,
+    pid: u32,
+    session: &str,
+    a: &Annotate,
+    since: Option<SystemTime>,
+) -> Result<String, Unread> {
     let drift = |s: &str| Unread::Drift(s.to_string());
     let kept = file(
         home,
         agent,
         pid,
+        session,
         match a.reply {
             Reply::Field(_) => "md",
             Reply::Transcript { .. } => "path",
@@ -252,16 +268,16 @@ mod tests {
         let p = t.path().join("t.jsonl");
         std::fs::write(&p, lines.join("\n")).unwrap();
         let a = transcript();
-        assert!(record(&h, "agy", 7, &a, &json!({"transcriptPath": p})).unwrap());
-        reply(&h, "agy", 7, &a, None)
+        assert!(record(&h, "agy", 7, "s1", &a, &json!({"transcriptPath": p})).unwrap());
+        reply(&h, "agy", 7, "s1", &a, None)
     }
 
     #[test]
     fn record_field_writes_md() {
         let (_t, h) = home();
         let a = field();
-        assert!(record(&h, "claude", 3, &a, &json!({"last_assistant_message": "hi"})).unwrap());
-        assert_eq!(reply(&h, "claude", 3, &a, None), Ok("hi".into()));
+        assert!(record(&h, "claude", 3, "s1", &a, &json!({"last_assistant_message": "hi"})).unwrap());
+        assert_eq!(reply(&h, "claude", 3, "s1", &a, None), Ok("hi".into()));
         assert!(dir(&h, "claude").join("3.md").is_file());
     }
 
@@ -269,9 +285,9 @@ mod tests {
     fn record_empty_writes_nothing() {
         let (_t, h) = home();
         let a = field();
-        assert!(!record(&h, "claude", 3, &a, &json!({"last_assistant_message": ""})).unwrap());
-        assert!(!record(&h, "claude", 3, &a, &json!({})).unwrap());
-        assert_eq!(reply(&h, "claude", 3, &a, None), Err(Unread::None));
+        assert!(!record(&h, "claude", 3, "s1", &a, &json!({"last_assistant_message": ""})).unwrap());
+        assert!(!record(&h, "claude", 3, "s1", &a, &json!({})).unwrap());
+        assert_eq!(reply(&h, "claude", 3, "s1", &a, None), Err(Unread::None));
         assert!(!dir(&h, "claude").exists());
     }
 
@@ -290,8 +306,8 @@ mod tests {
         let (_t, h) = home();
         let a = transcript();
         // The transcript is not there.
-        record(&h, "agy", 7, &a, &json!({"transcriptPath": "/nope/t.jsonl"})).unwrap();
-        assert!(matches!(reply(&h, "agy", 7, &a, None), Err(Unread::Drift(_))));
+        record(&h, "agy", 7, "s1", &a, &json!({"transcriptPath": "/nope/t.jsonl"})).unwrap();
+        assert!(matches!(reply(&h, "agy", 7, "s1", &a, None), Err(Unread::Drift(_))));
         // A garbage line at the end is skipped.
         let good = r#"{"source":"MODEL","type":"PLANNER_RESPONSE","content":"ok"}"#;
         assert_eq!(read(&[good, "not json"]), Ok("ok".into()));
@@ -310,8 +326,8 @@ mod tests {
         let (t, h) = home();
         let a = transcript();
         let at = t.path().join("secret-project").join("t.jsonl");
-        record(&h, "agy", 7, &a, &json!({"transcriptPath": at})).unwrap();
-        let Err(Unread::Drift(why)) = reply(&h, "agy", 7, &a, None) else {
+        record(&h, "agy", 7, "s1", &a, &json!({"transcriptPath": at})).unwrap();
+        let Err(Unread::Drift(why)) = reply(&h, "agy", 7, "s1", &a, None) else {
             panic!("drift");
         };
         assert_eq!(why, "its transcript does not read");
@@ -327,13 +343,13 @@ mod tests {
             ),
         ] {
             std::fs::write(&at, lines).unwrap();
-            assert_eq!(reply(&h, "agy", 7, &a, None), Err(Unread::Drift(want.into())));
+            assert_eq!(reply(&h, "agy", 7, "s1", &a, None), Err(Unread::Drift(want.into())));
         }
         let f = field();
         std::fs::create_dir_all(dir(&h, "claude")).unwrap();
-        std::fs::write(file(&h, "claude", 3, "md"), "").unwrap();
+        std::fs::write(file(&h, "claude", 3, "s1", "md"), "").unwrap();
         assert_eq!(
-            reply(&h, "claude", 3, &f, None),
+            reply(&h, "claude", 3, "s1", &f, None),
             Err(Unread::Drift("the kept reply is empty".into()))
         );
     }
@@ -344,13 +360,13 @@ mod tests {
     fn reply_older_than_the_process_is_none() {
         let (_t, h) = home();
         let a = field();
-        record(&h, "claude", 3, &a, &json!({"last_assistant_message": "old"})).unwrap();
+        record(&h, "claude", 3, "s1", &a, &json!({"last_assistant_message": "old"})).unwrap();
         let later = SystemTime::now() + Duration::from_secs(60);
-        assert_eq!(reply(&h, "claude", 3, &a, Some(later)), Err(Unread::None));
+        assert_eq!(reply(&h, "claude", 3, "s1", &a, Some(later)), Err(Unread::None));
         let earlier = SystemTime::now() - Duration::from_secs(60);
-        assert_eq!(reply(&h, "claude", 3, &a, Some(earlier)), Ok("old".into()));
+        assert_eq!(reply(&h, "claude", 3, "s1", &a, Some(earlier)), Ok("old".into()));
         assert_eq!(
-            reply(&h, "claude", 3, &a, None),
+            reply(&h, "claude", 3, "s1", &a, None),
             Ok("old".into()),
             "start unknown: kept"
         );
@@ -360,11 +376,11 @@ mod tests {
     fn replies_are_yours_alone() {
         let (_t, h) = home();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        record(&h, "claude", 3, &field(), &json!({"last_assistant_message": "x"})).unwrap();
+        record(&h, "claude", 3, "s1", &field(), &json!({"last_assistant_message": "x"})).unwrap();
         assert_eq!(mode(&root(&h)), 0o700);
         assert_eq!(mode(&dir(&h, "claude")), 0o700);
-        assert_eq!(mode(&file(&h, "claude", 3, "md")), 0o600);
-        let copy = crate::annotate::reply_copy(&h, "claude", 3, "x").unwrap();
+        assert_eq!(mode(&file(&h, "claude", 3, "s1", "md")), 0o600);
+        let copy = crate::annotate::reply_copy(&h, "claude", 3, "", "x").unwrap();
         assert_eq!(mode(&read_dir(&h)), 0o700);
         assert_eq!(mode(&copy), 0o600);
     }
@@ -378,7 +394,7 @@ mod tests {
     fn read_copies_go_with_their_session_or_after_a_week() {
         let (_t, h) = home();
         let week = READ_KEPT + Duration::from_secs(60);
-        let copy = |pid, text| crate::annotate::reply_copy(&h, "claude", pid, text).unwrap();
+        let copy = |pid, text| crate::annotate::reply_copy(&h, "claude", pid, "", text).unwrap();
         let note = |p: &Path| {
             let q = crate::md::anchor::Quote {
                 quote: "x".into(),
@@ -428,11 +444,11 @@ mod tests {
         let (_t, h) = home();
         let a = field();
         for pid in [1, 2] {
-            record(&h, "claude", pid, &a, &json!({"last_assistant_message": "x"})).unwrap();
+            record(&h, "claude", pid, "s1", &a, &json!({"last_assistant_message": "x"})).unwrap();
         }
         sweep(&h, "claude", |p| p == 2);
-        assert_eq!(reply(&h, "claude", 1, &a, None), Err(Unread::None));
-        assert_eq!(reply(&h, "claude", 2, &a, None), Ok("x".into()));
+        assert_eq!(reply(&h, "claude", 1, "s1", &a, None), Err(Unread::None));
+        assert_eq!(reply(&h, "claude", 2, "s1", &a, None), Ok("x".into()));
     }
 
     #[test]
@@ -440,9 +456,9 @@ mod tests {
         let (_t, h) = home();
         std::fs::create_dir_all(dir(&h, "agy")).unwrap();
         for ext in ["md", "path"] {
-            std::fs::write(file(&h, "agy", 5, ext), "x").unwrap();
+            std::fs::write(file(&h, "agy", 5, "s1", ext), "x").unwrap();
         }
-        forget(&h, "agy", 5);
+        forget(&h, "agy", 5, "s1");
         assert_eq!(std::fs::read_dir(dir(&h, "agy")).unwrap().count(), 0);
     }
 }

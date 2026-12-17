@@ -326,6 +326,7 @@ async fn a_peek_at_a_row_with_a_file_to_read_shows_it() {
 fn hand() -> Hand {
     Hand {
         to: To::Argv {
+            session_id: "s1".into(),
             argv: vec!["claude".into(), "attach".into(), "ab12".into()],
         },
         harness: "claude".into(),
