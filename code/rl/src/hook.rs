@@ -234,14 +234,14 @@ async fn hook_event(home: &Home, words: &Words) {
         let kept_pid = known.as_ref().and_then(|k| k.pid).or(pid);
         if turn_end.is_some() {
             if let (Some(a), Some(kept_pid)) = (keep, kept_pid) {
-                let _ = replies::record(home, &words.agent, kept_pid, a, &payload);
+                let _ = replies::record(home, &words.agent, kept_pid, &word.session_id, a, &payload);
             }
             replies::sweep(home, &words.agent, alive);
             replies::sweep_read(home, alive, std::time::SystemTime::now());
         } else if let Some(kept_pid) = kept_pid
             && hooks.told(&words.event, word.detail.as_deref()) == Told::Ended
         {
-            replies::forget(home, &words.agent, kept_pid);
+            replies::forget(home, &words.agent, kept_pid, &word.session_id);
         }
         let heard = hear(hooks, &words.event, word, known, pid, Timestamp::now());
         match heard {
@@ -250,7 +250,9 @@ async fn hook_event(home: &Home, words: &Words) {
                 _ => Ok(()),
             },
             Heard::Stands(s) => {
-                if matches!(target, Target::Own) && hooks.starts(&words.event) && s.pid.is_some() {
+                // A Codex daemon owns several live threads at once.
+                if s.agent != "codex" && matches!(target, Target::Own) && hooks.starts(&words.event) && s.pid.is_some()
+                {
                     forget_same_process(home, &s);
                 }
                 state::write(&path, &s)

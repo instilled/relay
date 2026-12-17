@@ -578,3 +578,35 @@ fn stop_hook_keeps_nothing_with_annotate_off() {
         assert_eq!(read(&e.state("claude", "s1"))["state"], "idle", "the rest as ever");
     }
 }
+
+#[test]
+fn codex_threads_sharing_a_daemon_keep_separate_replies() {
+    let e = Env::new();
+    let dir = e.home().join("state/codex");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(e.home().join("config.json"), r#"{"setup":{"annotate":true}}"#).unwrap();
+    let now = jiff::Timestamp::now();
+    for id in ["one", "two"] {
+        let state = json!({
+            "agent": "codex", "session_id": id, "cwd": e.work(), "state": "busy",
+            "pid": std::process::id(), "started": now, "at": now,
+        });
+        std::fs::write(e.state("codex", id), state.to_string()).unwrap();
+        e.hook(&["codex", "SessionStart"], e.payload(id), &[]);
+        let mut payload = e.payload(id);
+        payload["last_assistant_message"] = json!(id);
+        e.hook(&["codex", "Stop"], payload, &[]);
+    }
+    let replies = || {
+        let mut texts: Vec<_> = std::fs::read_dir(e.home().join("replies/codex"))
+            .unwrap()
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect();
+        texts.sort();
+        texts
+    };
+    assert_eq!(replies(), ["one", "two"]);
+    assert!(e.state("codex", "one").exists());
+    e.hook(&["codex", "SessionEnd"], e.payload("two"), &[]);
+    assert_eq!(replies(), ["one"]);
+}

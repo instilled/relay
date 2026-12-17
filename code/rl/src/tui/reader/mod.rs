@@ -935,7 +935,14 @@ impl App {
         let Some(pid) = row.pid else {
             return self.say(none);
         };
-        let text = match replies::reply(&self.home, &row.harness, pid, &a, crate::annotate::started(pid)) {
+        let text = match replies::reply(
+            &self.home,
+            &row.harness,
+            pid,
+            &row.session.session_id,
+            &a,
+            crate::annotate::started(pid),
+        ) {
             Ok(t) => t,
             Err(Unread::None) => return self.say(none),
             Err(Unread::Drift(why)) => {
@@ -949,7 +956,7 @@ impl App {
                 return self.say(said);
             }
         };
-        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, pid, &text) {
+        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, pid, &row.session.session_id, &text) {
             Ok(c) => c,
             Err(e) => return self.say(format!("its last reply could not be kept to read: {e:#}")),
         };

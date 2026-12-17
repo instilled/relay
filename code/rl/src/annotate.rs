@@ -23,6 +23,18 @@ use std::time::{Duration, SystemTime};
 /// The drift check a reply that is kept but cannot be read is noticed as.
 pub const CHECK: &str = "annotate.reply";
 
+pub(crate) const CODEX_SESSION: &str = "RL_CODEX_SESSION";
+
+/// Codex runs the editor under its TUI, but sends hooks from the shared
+/// app-server. Resolve the process that recorded this particular thread.
+fn codex_pid(home: &Home, id: &str) -> Option<u32> {
+    use crate::store::state;
+    let path = state::path(home, "codex", id)?;
+    let hook = state::read(&path).ok()??;
+    hook.pid
+        .filter(|&pid| hook.agent == "codex" && hook.session_id == id && crate::hook::alive(pid))
+}
+
 /// `rl edit <args>`: one argument that is a harness's prompt, the reader on
 /// its agent's last reply; anything else (`+12 file`, two files, `-x`), your
 /// own editor with every argument as it came.
@@ -43,8 +55,17 @@ pub async fn edit(home: &Home, args: &[OsString]) -> Result<()> {
     let Some(a) = profile.annotate.as_ref() else {
         return own();
     };
-    match replies::reply(home, &profile.name, pid, a, started(pid)) {
-        Ok(text) => read_or_own(home, &profile.name, pid, &text, file, |_| own()).await,
+    let session = std::env::var(CODEX_SESSION).unwrap_or_default();
+    let pid = if profile.name == "codex" {
+        let Some(daemon) = codex_pid(home, &session) else {
+            return own();
+        };
+        daemon
+    } else {
+        pid
+    };
+    match replies::reply(home, &profile.name, pid, &session, a, started(pid)) {
+        Ok(text) => read_or_own(home, &profile.name, pid, &session, &text, file, |_| own()).await,
         Err(Unread::Drift(why)) => {
             notice(Noticed::new(&profile.name, None, CHECK, why));
             own()
@@ -89,11 +110,13 @@ async fn read_or_own(
     home: &Home,
     harness: &str,
     pid: u32,
+    session: &str,
     text: &str,
     file: &Path,
     own: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
-    let opened = reply_copy(home, harness, pid, text).and_then(|copy| crate::tui::editing(home, &copy, file, harness));
+    let opened =
+        reply_copy(home, harness, pid, session, text).and_then(|copy| crate::tui::editing(home, &copy, file, harness));
     match opened {
         Ok(app) => crate::tui::edit(app).await,
         Err(e) => {
@@ -143,8 +166,17 @@ pub(crate) fn agent_for<'a>(
 /// One already there is left as it is (only touched, as read now), so the
 /// notes on a reply (kept by the file's path) are found again however often
 /// ctrl+g opens it; `replies::sweep_read` lets it go with its session.
-pub(crate) fn reply_copy(home: &Home, agent: &str, pid: u32, text: &str) -> Result<PathBuf> {
-    let sum: String = Sha256::digest(text.as_bytes())
+pub(crate) fn reply_copy(home: &Home, agent: &str, pid: u32, session: &str, text: &str) -> Result<PathBuf> {
+    // Notes are keyed by this path. Identical replies on a shared daemon
+    // must not share notes, even when both say just "Done".
+    let mut digest = Sha256::new();
+    if agent == "codex" {
+        digest.update(session.as_bytes());
+        digest.update([0]);
+    }
+    let sum: String = digest
+        .chain_update(text.as_bytes())
+        .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
@@ -421,13 +453,37 @@ mod tests {
         let home = Home::at(&at);
         let prompt = tmp.path().join("claude-prompt-1.md");
         let mut ran = None;
-        read_or_own(&home, "claude", 1, "the reply", &prompt, |f| {
+        read_or_own(&home, "claude", 1, "", "the reply", &prompt, |f| {
             ran = Some(f.to_path_buf());
             Ok(())
         })
         .await
         .unwrap();
         assert_eq!(ran, Some(prompt), "your editor, on the prompt");
+    }
+
+    #[test]
+    fn identical_codex_replies_in_different_threads_keep_separate_notes() {
+        let (_tmp, home) = env_home(true);
+        let copy = |id: &str| reply_copy(&home, "codex", 42, id, "Done").unwrap();
+        assert_ne!(copy("one"), copy("two"));
+        assert_eq!(copy("one"), copy("one"));
+    }
+
+    #[test]
+    fn codex_editor_uses_the_sessions_hook_pid() {
+        let (_tmp, home) = env_home(true);
+        let path = crate::store::state::path(&home, "codex", "first").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let now = jiff::Timestamp::now();
+        let state = serde_json::json!({
+            "agent":"codex", "session_id":"first", "cwd":home.path(), "state":"idle",
+            "pid":std::process::id(), "started":now, "at":now
+        });
+        std::fs::write(path, state.to_string()).unwrap();
+        assert_eq!(codex_pid(&home, "first"), Some(std::process::id()));
+        assert_eq!(codex_pid(&home, "other"), None);
+        assert_eq!(codex_pid(&home, ""), None);
     }
 
     fn env_home(on: bool) -> (tempfile::TempDir, Home) {
