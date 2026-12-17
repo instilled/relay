@@ -97,10 +97,14 @@ sha256 and `install.sh` (`scripts/install-release`); publish the draft once it l
 ## Setup
 
 The first `rl` walks you through setting Relay up for the harnesses it finds: their hooks, and the
-`relay` MCP server for messaging. `enter` walks through it step by step, `tab` (or `y`) just sets
-everything up, `q` skips. `rl setup` or `/setup` in the list runs the same walk any time.
+`relay` MCP server for messaging. It is three screens. **Set up** is one checklist: each harness's
+changes, then `ctrl+g annotate` and `Update automatically`, with the details of the row under the
+cursor below it; `space` (or a click) ticks, `↑↓` moves, `enter` applies, `tab` (or `y`) sets everything up,
+`q` quits. **Setting up** shows each change as it is made, then what Relay can't do for you.
+**You're set** shows the keys and how agents message each other. `rl setup` or `/setup` in the list
+runs the same walk any time.
 
-![rl setup: the harnesses found, and the two ways on](docs/img/setup-found.svg)
+![rl setup: the harnesses found and the checklist of what it will change](docs/img/setup-found.svg)
 
 Every change has a tick box; one you untick is remembered as declined and not asked for again. What
 setup does:
@@ -109,10 +113,10 @@ setup does:
   `/hooks`; Claude may ask you to review it there). Antigravity has no hooks yet.
 - registers `rl mcp --harness <name>` as an MCP server named `relay` (Claude's through `claude mcp
   add --scope user`, Antigravity's through `agy mcp add`, so those CLIs must be on `PATH`).
-- on a step of its own (off until you accept it), turns on `ctrl+g` annotate (below): Claude's `env.VISUAL` in
+- on a row of its own (off until you tick it), turns on `ctrl+g` annotate (below): Claude's `env.VISUAL` in
   `~/.claude/settings.json` (a `VISUAL` you had is kept and put back; without one, your shell's `$VISUAL`, else
   `$EDITOR`, is kept as `setup.editor_found` for `rl edit` to open other files in, and never written back), and
-  Codex's and agy's editor variable in the terminals Relay starts or attaches. Undo it by unticking the step in `rl setup`, or with `rl setup --remove`.
+  Codex's and agy's editor variable in the terminals Relay starts or attaches. Undo it by unticking the row in `rl setup`, or with `rl setup --remove`.
 - writes `config.schema.json` and `config.md` beside `config.json` (the list rewrites them when
   missing or stale): put `"$schema": "./config.schema.json"` in your config for an editor to check
   it; `config.md` is the guide an agent reads to change your config for you (`/config` below).
@@ -182,7 +186,9 @@ empty line) to approve. The box's bottom edge lists the keys for what `enter` wi
 `/open docs/plan.md` reads a markdown file full screen; `c` notes a block, `s` mails the notes to a session (`t` picks which).
 Markdown a session wrote shows on its row as `▤ plan.md · read me` until you read it (`reader.ignore` leaves out what you never want to read: by default hidden top folders and changelogs; `reader.groups` sorts the rest into named groups, `[{"name": "plans", "match": ["^docs/plans/"]}]`, shown as tabs in the `ctrl+]` picker (`tab` switches) and before the file's name on the row, and a `"quiet": true` group's files never count as waiting on you); `ctrl+]` is the one key to read what a session wrote, on its row or attached: the picker over its project, its default plan (the newest it wrote that you haven't read, else the newest it wrote) at the top under the cursor, so one `enter` reads it; `/open` alone opens the same picker.
 
-With annotate on (`rl setup`, step 3), `ctrl+g` in a Claude, Codex or agy session opens the session's last reply in the reader: `v` or drag picks a passage, `c` writes a note, `s` puts `> quote` and your notes in the prompt (not sent), `q` leaves the prompt as it was. ctrl+g opens your own editor until a turn has ended in that session, or when Relay's hooks aren't from this `rl`; run `rl setup` again after moving or updating `rl`. `rl doctor` says whether annotate is on and, if so, which harness's hooks or editor still need `rl setup`. Replies are kept only while annotate is on; the copy the reader opens goes when its session ends, or a week after you last opened it or its notes.
+In the reader, `j`/`k` scroll and `]`/`[` go by heading (`o` outlines, `/` finds). `↑↓` (or `ctrl+j`/`ctrl+k`) pick a paragraph and move by one, going on from the paragraph you last noted; `j`/`k` then stretch the pick. `c` notes it, or edits its note if it has one; `x` deletes the note. A long note wraps as you write it.
+
+With annotate on (its row in `rl setup`), `ctrl+g` in a Claude, Codex or agy session opens the session's last reply in the reader: `v` or drag picks a passage, `c` writes a note, `s` puts `> quote` and your notes in the prompt (not sent), `q` leaves the prompt as it was. A note already put in the prompt that you change or delete in the reader is rewritten or taken out there too; one you took out of the prompt by hand is a draft again at the next `ctrl+g`, so `s` puts it back. ctrl+g opens your own editor until a turn has ended in that session, or when Relay's hooks aren't from this `rl`; run `rl setup` again after moving or updating `rl`. `rl doctor` says whether annotate is on and, if so, which harness's hooks or editor still need `rl setup`. Replies are kept only while annotate is on; the copy the reader opens goes when its session ends, or a week after you last opened it or its notes.
 
 For Codex, press `enter` on the thread in Relay so `ctrl+g` knows which thread to read. If you started bare `codex` or switched threads inside Codex, return to the list and attach to the thread you want. After upgrading, finish one turn with the updated hooks to save a reply for that thread.
 
