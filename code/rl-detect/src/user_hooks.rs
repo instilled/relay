@@ -84,9 +84,23 @@ pub fn is_asking(value: Option<&str>, now: u64) -> bool {
 /// "block" on some events, and codex warns on any failure;
 /// Relay's hook never does any of it.
 pub fn command(rl_bin: &Path, hooks: &UserHooks, event: &str) -> String {
+    hook_line(rl_bin, &hooks.agent, event, hooks.marker.as_deref(), NEVER_FAILS)
+}
+
+/// The command an event's hook runs in a held session's own settings
+/// (`claude::settings_json`): `command`'s, unmarked, as that copy is the
+/// run's signal.
+pub fn held_command(rl_bin: &Path, agent: &str, event: &str) -> String {
+    hook_line(rl_bin, agent, event, None, NEVER_FAILS)
+}
+
+/// `rl hook <agent> <word>`, `rl` quoted, the marker after the word where
+/// there is one, and `end` (`NEVER_FAILS`, `WAKES`) last: every hook
+/// command Relay writes, the user's copy and a held session's alike.
+fn hook_line(rl_bin: &Path, agent: &str, word: &str, marker: Option<&str>, end: &str) -> String {
     let rl = rl_bin.to_string_lossy().replace('\'', "'\\''");
-    let marker = hooks.marker.as_deref().map(|m| format!(" {m}")).unwrap_or_default();
-    format!("'{rl}' hook {} {event}{marker}{NEVER_FAILS}", hooks.agent)
+    let marker = marker.map(|m| format!(" {m}")).unwrap_or_default();
+    format!("'{rl}' hook {agent} {word}{marker}{end}")
 }
 
 /// What every hook command ends with, so it cannot fail.
@@ -101,9 +115,13 @@ const WAKES: &str = " || exit $(($?==2?2:0))";
 /// The waiter's command (`UserHooks::wait`): `rl hook <agent> Wait`, the
 /// marker after it where the agent has one, its exit 2 let through.
 pub fn wait_command(rl_bin: &Path, hooks: &UserHooks) -> String {
-    let rl = rl_bin.to_string_lossy().replace('\'', "'\\''");
-    let marker = hooks.marker.as_deref().map(|m| format!(" {m}")).unwrap_or_default();
-    format!("'{rl}' hook {} {WAIT}{marker}{WAKES}", hooks.agent)
+    hook_line(rl_bin, &hooks.agent, WAIT, hooks.marker.as_deref(), WAKES)
+}
+
+/// The waiter's command in a held session's own settings: `wait_command`'s,
+/// unmarked.
+pub fn held_wait_command(rl_bin: &Path, agent: &str) -> String {
+    hook_line(rl_bin, agent, WAIT, None, WAKES)
 }
 
 /// The waiter's entry on one event: in the agent's background, waking it
