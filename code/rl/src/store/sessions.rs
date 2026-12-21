@@ -325,7 +325,7 @@ fn forget_kept(home: &Home, name: &str) {
     let _ = std::fs::remove_dir_all(home.mail_dir().join(super::mail::component(name)));
     if let Ok(mut config) = crate::config::Config::load(home) {
         let was = config.list.clone();
-        config.list.forget(&format!("r:{name}"));
+        config.list.forget(&crate::sources::RowKey::Held(name).to_string());
         if config.list != was {
             let _ = config.save(home);
         }

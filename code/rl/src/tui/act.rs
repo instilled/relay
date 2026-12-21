@@ -28,7 +28,7 @@ const DEFAULT_SIZE: (u16, u16) = (120, 32);
 
 /// A native row's key.
 fn native_key(harness: &str, id: &str) -> String {
-    format!("n:{harness}:{id}")
+    sources::RowKey::Own { harness, id }.to_string()
 }
 
 /// What attaches to `id`, one of `a`'s own a start just began in `cwd`.
@@ -160,7 +160,7 @@ impl App {
                     };
                     match spawn::start(&home, start).await {
                         Ok(meta) => {
-                            let key = format!("r:{}", meta.name);
+                            let key = sources::RowKey::Held(&meta.name).to_string();
                             Done {
                                 said: format!("{title} carries on as {}", meta.name),
                                 select: Some(key.clone()),
@@ -189,7 +189,7 @@ impl App {
         self.say(words);
         if self.keys().iter().any(|k| k == key) {
             self.select(Some(key.to_string()));
-        } else if key.starts_with("n:") {
+        } else if matches!(sources::RowKey::parse(key), Some(sources::RowKey::Own { .. })) {
             // Carried on into a harness's background, not listed yet.
             self.awaiting = Some(key.to_string());
             self.ask_native = true;
@@ -412,7 +412,7 @@ impl App {
                 if matches!(self.mode, Mode::List) {
                     self.select(Some(k));
                 }
-            } else if k.starts_with("n:") {
+            } else if matches!(sources::RowKey::parse(&k), Some(sources::RowKey::Own { .. })) {
                 self.awaiting = Some(k);
                 self.ask_native = true;
             }
@@ -926,7 +926,7 @@ async fn held_start(home: &rl_core::Home, mut start: Start, size: (u16, u16), wh
     (start.cols, start.rows) = size;
     match spawn::start(home, start).await {
         Ok(meta) => Done {
-            select: Some(format!("r:{}", meta.name)),
+            select: Some(sources::RowKey::Held(&meta.name).to_string()),
             ..Done::said(format!("started {} · enter attaches", meta.name))
         },
         Err(e) => Done::said(format!("start {what}: {e:#}")),

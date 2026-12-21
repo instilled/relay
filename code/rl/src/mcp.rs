@@ -28,7 +28,7 @@
 //! session lives: a held session's name, else its conversation id.
 
 use crate::config::Config;
-use crate::sources::{self, NativeLister, Row, Source};
+use crate::sources::{self, NativeLister, Row, RowKey, Source};
 use crate::store::mail::{self, Message};
 use crate::store::sessions::{self, Held};
 use crate::store::state;
@@ -385,7 +385,10 @@ impl Server {
         // Each row's mail key and conversation ids, by row key.
         let mut ids: HashMap<String, (String, Vec<String>)> = HashMap::new();
         for h in &held {
-            ids.insert(format!("r:{}", h.meta.name), (h.meta.name.clone(), held_ids(h)));
+            ids.insert(
+                RowKey::Held(&h.meta.name).to_string(),
+                (h.meta.name.clone(), held_ids(h)),
+            );
         }
         for n in &native {
             ids.insert(sources::key_of(n), (n.session_id.clone(), vec![n.session_id.clone()]));
@@ -396,7 +399,7 @@ impl Server {
         for r in rows.iter().filter(|r| r.source != Source::Hooked) {
             *taken.entry(r.name.as_str()).or_default() += 1;
         }
-        let last = |r: &Row| r.key.rsplit(':').next().unwrap_or_default().to_string();
+        let last = |r: &Row| RowKey::parse(&r.key).map(RowKey::id).unwrap_or_default().to_string();
         let addresses: Vec<String> = rows
             .iter()
             .map(|r| match r.source {
@@ -720,12 +723,12 @@ impl Recipient {
 }
 
 /// Where a row's mail is kept: a held session's name, else its
-/// conversation id (the last part of its key, where none is known).
+/// conversation id (its key's id, where none is known).
 fn mail_key(r: &Row) -> String {
     match r.source {
         Source::Held => r.session.id.clone(),
         _ if !r.session.session_id.is_empty() => r.session.session_id.clone(),
-        _ => r.key.rsplit(':').next().unwrap_or_default().to_string(),
+        _ => RowKey::parse(&r.key).map(RowKey::id).unwrap_or_default().to_string(),
     }
 }
 
@@ -802,7 +805,7 @@ fn carried(home: &Home, key: &str, row_key: &str, harness: &str, f: &rl_detect::
     if let Err(e) = mail::moved(home, key, &f.session_id) {
         tracing::warn!("mail for {key} not moved to {}: {e}", f.session_id);
     }
-    let to = format!("n:{harness}:{}", f.id);
+    let to = RowKey::Own { harness, id: &f.id }.to_string();
     let kept = Config::load(home).and_then(|mut c| {
         c.list.carry(row_key, &to, Timestamp::now());
         c.save(home)

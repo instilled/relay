@@ -547,7 +547,7 @@ fn held_row(h: &Held) -> Row {
         },
     };
     Row {
-        key: format!("r:{}", m.name),
+        key: RowKey::Held(&m.name).to_string(),
         source: Source::Held,
         harness: m.harness.clone(),
         name: m.name.clone(),
@@ -630,7 +630,7 @@ fn elsewhere_row(hook: Option<&HookState>, listed: Option<&NativeRow>, answered:
         reach: Default::default(),
     };
     Row {
-        key: format!("o:{harness}:{sid}"),
+        key: RowKey::Elsewhere { harness, id: sid }.to_string(),
         source: Source::Hooked,
         harness: harness.clone(),
         name,
@@ -656,27 +656,78 @@ fn elsewhere_row(hook: Option<&HookState>, listed: Option<&NativeRow>, answered:
     }
 }
 
+/// What a row's key says, the list's and its prefs' (`Row::key`):
+/// `r:<name>` for a session Relay holds, `o:<harness>:<conversation>` for
+/// one its hooks told of, open elsewhere, `n:<harness>:<id>` for one its
+/// harness lists as its own. Built (`Display`) and split (`parse`) only
+/// here. A harness's name holds no `:`; what follows it may, and is kept
+/// whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKey<'a> {
+    Held(&'a str),
+    Elsewhere { harness: &'a str, id: &'a str },
+    Own { harness: &'a str, id: &'a str },
+}
+
+impl<'a> RowKey<'a> {
+    /// The key `key` says; None where it is none of the three, or names no
+    /// harness or id.
+    pub fn parse(key: &'a str) -> Option<Self> {
+        let (kind, rest) = key.split_once(':')?;
+        if kind == "r" {
+            return Some(Self::Held(rest)).filter(|_| !rest.is_empty());
+        }
+        let (harness, id) = rest.split_once(':').filter(|(h, id)| !h.is_empty() && !id.is_empty())?;
+        match kind {
+            "o" => Some(Self::Elsewhere { harness, id }),
+            "n" => Some(Self::Own { harness, id }),
+            _ => None,
+        }
+    }
+
+    /// The last part: a held session's name, else the id its harness or
+    /// its hooks know it by.
+    pub fn id(self) -> &'a str {
+        match self {
+            Self::Held(name) => name,
+            Self::Elsewhere { id, .. } | Self::Own { id, .. } => id,
+        }
+    }
+}
+
+impl std::fmt::Display for RowKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Held(name) => write!(f, "r:{name}"),
+            Self::Elsewhere { harness, id } => write!(f, "o:{harness}:{id}"),
+            Self::Own { harness, id } => write!(f, "n:{harness}:{id}"),
+        }
+    }
+}
+
 /// The key the list keeps a harness's listed session by: `n:<harness>:<id>`
 /// for one of its own, `o:<harness>:<conversation>` for one open elsewhere
 /// (the key its hooks' row has always had).
 pub fn key_of(n: &NativeRow) -> String {
+    let harness = n.harness.as_str();
     if n.elsewhere {
-        format!("o:{}:{}", n.harness, n.session_id)
+        RowKey::Elsewhere {
+            harness,
+            id: &n.session_id,
+        }
     } else {
-        format!("n:{}:{}", n.harness, n.id)
+        RowKey::Own { harness, id: &n.id }
     }
+    .to_string()
 }
 
 /// The id its harness knows a native row by: what its key says after
 /// `n:<harness>:`. None for any other row.
 pub fn native_id(r: &Row) -> Option<&str> {
-    if r.source != Source::Native {
-        return None;
+    match RowKey::parse(&r.key)? {
+        RowKey::Own { harness, id } if r.source == Source::Native && harness == r.harness => Some(id),
+        _ => None,
     }
-    r.key
-        .strip_prefix("n:")?
-        .strip_prefix(r.harness.as_str())?
-        .strip_prefix(':')
 }
 
 fn native_row(n: &NativeRow) -> Row {
@@ -1160,6 +1211,38 @@ mod tests {
         let rows = super::rows(&[h], &[], &listed[..1], &BTreeSet::new());
         let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["r:api-claude"]);
+    }
+
+    #[test]
+    fn a_row_key_splits_on_its_first_two_colons_and_builds_back() {
+        let keys = [
+            ("r:api", RowKey::Held("api")),
+            (
+                "o:codex:urn:thread:7",
+                RowKey::Elsewhere {
+                    harness: "codex",
+                    id: "urn:thread:7",
+                },
+            ),
+            (
+                "n:claude:ab:cd",
+                RowKey::Own {
+                    harness: "claude",
+                    id: "ab:cd",
+                },
+            ),
+        ];
+        for (text, key) in keys {
+            assert_eq!(RowKey::parse(text), Some(key), "{text}");
+            assert_eq!(key.to_string(), text);
+        }
+        assert_eq!(
+            RowKey::parse("o:codex:urn:thread:7").map(RowKey::id),
+            Some("urn:thread:7")
+        );
+        for bad in ["", "r:", "x:a:b", "n:claude", "n::id", "o:codex:", "api"] {
+            assert_eq!(RowKey::parse(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -234,7 +234,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn row(key: &str, source: Source) -> Row {
-        let name = key.rsplit(':').next().unwrap().to_string();
+        let name = crate::sources::RowKey::parse(key).unwrap().id().to_string();
         let owner = match source {
             Source::Held => Owner::Relay {
                 live: true,
