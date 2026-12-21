@@ -61,8 +61,11 @@ pub fn own_checkout(dir: &Path) -> Option<PathBuf> {
 /// The main checkout of the linked worktree at `top`: its `.git` file names
 /// its entry under the main `.git/worktrees/` (`gitdir:`, relative to the
 /// worktree), whose `commondir` names the common `.git` (relative to the
-/// entry); the project is that folder's parent. None for anything else — a
-/// `.git` folder, or a submodule's file, whose entry has no `commondir`.
+/// entry). The project is that folder's parent where it is a checkout's
+/// `.git`, or a hidden folder in the project's (`app/.bare`); a bare
+/// repository's (`~/code/app.git`) is the project itself, so the bare repos
+/// of one folder are not one project. None for anything else — a `.git`
+/// folder, or a submodule's file, whose entry has no `commondir`.
 fn main_of(top: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(top.join(".git")).ok()?;
     let entry = clean(&top.join(text.trim().strip_prefix("gitdir:")?.trim()));
@@ -71,7 +74,12 @@ fn main_of(top: &Path) -> Option<PathBuf> {
     if !common.is_dir() {
         return None;
     }
-    common.parent().map(Path::to_path_buf)
+    let in_project = common.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+    if in_project {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        Some(common)
+    }
 }
 
 /// A path with its `.` and `..` worked out by name, links left as they are,
@@ -277,6 +285,65 @@ mod tests {
         std::fs::write(odd.join(".git"), "gitdir: /nowhere\n").unwrap();
         assert_eq!(project(&odd), Some(odd.clone()));
         assert_eq!(project(&root.join("none")), None);
+    }
+
+    #[test]
+    fn a_bare_repository_is_the_project_of_its_worktrees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let commit = |dir: &Path| {
+            git(
+                dir,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "one",
+                ],
+            )
+        };
+        // Two bare repos side by side, each with a worktree beside it.
+        let mut projects = Vec::new();
+        for name in ["app", "web"] {
+            let seed = root.join(format!("{name}-seed"));
+            std::fs::create_dir_all(&seed).unwrap();
+            git(&seed, &["init", "-q", "-b", "trunk"]);
+            commit(&seed);
+            let bare = root.join(format!("{name}.git"));
+            git(
+                &root,
+                &["clone", "-q", "--bare", seed.to_str().unwrap(), bare.to_str().unwrap()],
+            );
+            let wt = root.join(name);
+            git(&bare, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+            assert_eq!(project(&wt), Some(bare.clone()));
+            assert_eq!(own_checkout(&wt), Some(wt.clone()));
+            projects.push(project(&wt));
+        }
+        assert_ne!(projects[0], projects[1], "two bare repos are two projects");
+        // A bare repo kept hidden in the project's folder (`app/.bare`): the
+        // project is that folder.
+        let proj = root.join("tool");
+        std::fs::create_dir_all(&proj).unwrap();
+        let bare = proj.join(".bare");
+        git(
+            &root,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                root.join("app.git").to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        let wt = proj.join("main");
+        git(&bare, &["worktree", "add", "-q", "-b", "x", wt.to_str().unwrap()]);
+        assert_eq!(project(&wt), Some(proj));
     }
 
     #[test]
