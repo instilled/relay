@@ -13,7 +13,6 @@ use rl_detect::Registry;
 use rl_detect::registry::find_bin;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -237,6 +236,21 @@ impl Default for ListPrefs {
 }
 
 impl ListPrefs {
+    /// What was kept for the row `key` — your name for it, its colour,
+    /// topic, pin, place, hiding — let go of once the row is.
+    pub fn forget(&mut self, key: &str) {
+        self.names.remove(key);
+        self.colors.remove(key);
+        self.topic_of.remove(key);
+        self.prune_topics();
+        self.pins.retain(|k| k != key);
+        self.hidden.retain(|h| h.key != key);
+        for o in &mut self.order {
+            o.rows.retain(|k| k != key);
+        }
+        self.order.retain(|o| !o.rows.is_empty());
+    }
+
     /// A session its harness carried on under a new row (`from` → `to`:
     /// Claude's `--resume … --bg` starts a new session on the same
     /// conversation): what you kept for the old row — your name for it, its
@@ -393,9 +407,9 @@ impl Config {
     /// The file in `home`, or the defaults where there is none.
     pub fn load(home: &Home) -> Result<Config> {
         let path = home.config_json();
-        let file: File = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{}", path.display()))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => File {
+        let file: File = match rl_core::atomic::read_json(&path).with_context(|| format!("{}", path.display()))? {
+            Some(file) => file,
+            None => File {
                 schema: None,
                 harnesses: None,
                 badges: default_badges(),
@@ -404,7 +418,6 @@ impl Config {
                 keys: KeysFile::default(),
                 reader: ReaderPrefs::default(),
             },
-            Err(e) => return Err(e).with_context(|| format!("{}", path.display())),
         };
         file.reader
             .check()

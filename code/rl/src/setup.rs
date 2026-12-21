@@ -370,7 +370,7 @@ impl Host {
     /// This binary, the real environment and `PATH`.
     pub fn real() -> Result<Host> {
         Ok(Host {
-            rl_bin: std::env::current_exe().context("where rl is")?,
+            rl_bin: rl_core::own_exe().context("where rl is")?.to_path_buf(),
             env: Arc::new(|k| std::env::var_os(k)),
             bin_of: Arc::new(|p| find_bin(&p.bins)),
         })
@@ -1248,7 +1248,7 @@ mod tests {
         let replies = f.home.path().join("replies");
         std::fs::create_dir_all(replies.join("claude")).unwrap();
         std::fs::write(replies.join("claude/7.md"), "x").unwrap();
-        let copy = crate::annotate::reply_copy(&f.home, "claude", 7, "", "x").unwrap();
+        let copy = crate::annotate::reply_copy(&f.home, "claude", 7, None, "x").unwrap();
         let q = crate::md::anchor::Quote {
             quote: "x".into(),
             phrase: false,

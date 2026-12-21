@@ -116,30 +116,49 @@ impl Line {
         self.cursor += s.len();
     }
 
-    /// The cursor a line up (`up`) or down, in text of several lines (the
-    /// command line's, where `shift+enter` adds one): to the same column, or
-    /// the end of a shorter line. Whether there was a line to go to — on the
-    /// first line up, or the last down, it stays where it is.
-    pub fn vertical(&mut self, up: bool) -> bool {
-        let start = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
-        let col = self.text[start..self.cursor].chars().count();
-        let (from, to) = if up {
-            if start == 0 {
-                return false;
-            }
-            let to = start - 1;
-            (self.text[..to].rfind('\n').map_or(0, |i| i + 1), to)
-        } else {
-            let Some(nl) = self.text[self.cursor..].find('\n') else {
-                return false;
-            };
-            let from = self.cursor + nl + 1;
-            let to = self.text[from..].find('\n').map_or(self.text.len(), |i| from + i);
-            (from, to)
+    /// The cursor a row up (`up`) or down, in text drawn on several rows
+    /// (the command line's or a note's, where `shift+enter` adds a line and
+    /// a long one wraps): `rows` are the byte ranges it is drawn on, as its
+    /// drawing wraps it. To the same display column, or the end of a
+    /// shorter row. Whether there was a row to go to — on the first row up,
+    /// or the last down, it stays where it is.
+    pub fn vertical(&mut self, up: bool, rows: &[std::ops::Range<usize>]) -> bool {
+        use unicode_width::UnicodeWidthStr;
+        // A cursor where a row breaks is at the start of the next: only at a
+        // newline (which no row holds) does it stay at the end of its own.
+        let Some(at) = rows.iter().rposition(|r| r.start <= self.cursor) else {
+            return false;
         };
-        let line = &self.text[from..to];
+        let to = match (up, at) {
+            (true, 0) => return false,
+            (true, _) => at - 1,
+            (false, _) if at + 1 >= rows.len() => return false,
+            (false, _) => at + 1,
+        };
+        let cur = rows[at].start..self.cursor.min(rows[at].end).max(rows[at].start);
+        let col = self.text[cur].width();
+        let row = rows[to].clone();
+        // Where the row runs straight on into the next (a wrap, not a
+        // newline), its end is the next row's start: stop before its last char.
+        let last = match rows.get(to + 1) {
+            Some(n) if n.start == row.end => self.text[row.clone()]
+                .char_indices()
+                .next_back()
+                .map_or(row.start, |(i, _)| row.start + i),
+            _ => row.end,
+        };
+        let mut used = 0;
+        let mut go = row.start;
+        for (i, c) in self.text[row.clone()].char_indices() {
+            let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if used + w > col {
+                break;
+            }
+            used += w;
+            go = row.start + i + c.len_utf8();
+        }
         self.selected = None;
-        self.cursor = from + line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
+        self.cursor = go.min(last);
         true
     }
 
@@ -656,22 +675,88 @@ mod tests {
         assert_eq!(l.text(), "make test", "none of them touch the text");
     }
 
+    /// `↑` or `↓` on the rows the command line draws `l`'s text on, `room` wide.
+    fn walk(l: &mut Line, up: bool, room: usize) -> bool {
+        let rows = crate::tui::draw::wrap_rows(l.text(), room);
+        l.vertical(up, &rows)
+    }
+
     #[test]
     fn up_and_down_walk_the_lines_of_a_text_of_several() {
         let mut l = Line::default();
         l.set_with_cursor("fix the login\nok\nand the logout", 9);
-        assert!(!l.vertical(true), "the first line: nowhere up");
-        assert!(l.vertical(false));
+        assert!(!walk(&mut l, true, 80), "the first line: nowhere up");
+        assert!(walk(&mut l, false, 80));
         assert_eq!(l.cursor(), 16, "the end of the shorter line");
-        assert!(l.vertical(false));
+        assert!(walk(&mut l, false, 80));
         assert_eq!(l.cursor(), 19, "column 2 of the third");
-        assert!(!l.vertical(false), "the last line: nowhere down");
-        assert!(l.vertical(true) && l.vertical(true));
+        assert!(!walk(&mut l, false, 80), "the last line: nowhere down");
+        assert!(walk(&mut l, true, 80) && walk(&mut l, true, 80));
         assert_eq!(l.cursor(), 2);
         let mut one = Line::default();
         press(&mut one, "make");
-        assert!(!one.vertical(true) && !one.vertical(false), "one line: the list's");
+        assert!(
+            !walk(&mut one, true, 80) && !walk(&mut one, false, 80),
+            "one line: the list's"
+        );
         assert_eq!(one.cursor(), 4);
+    }
+
+    #[test]
+    fn up_and_down_walk_the_rows_a_long_line_wraps_to() {
+        // One line typed, drawn on three rows 10 wide:
+        // "fix the " · "login and " · "the logout".
+        let text = "fix the login and the logout";
+        let mut l = Line::default();
+        l.set_with_cursor(text, 23); // "the l|ogout", column 5 of row 3
+        assert!(walk(&mut l, true, 10));
+        assert_eq!(l.cursor(), 13, "row 2, column 5: \"login|\"");
+        assert!(walk(&mut l, true, 10));
+        assert_eq!(l.cursor(), 5, "row 1, column 5: \"fix t|he\"");
+        assert!(!walk(&mut l, true, 10), "the top row: nowhere up");
+        assert_eq!(l.cursor(), 5);
+        assert!(walk(&mut l, false, 10) && walk(&mut l, false, 10));
+        assert_eq!(l.cursor(), 23, "and back down");
+        assert!(!walk(&mut l, false, 10), "the bottom row: nowhere down");
+        // Up to a row that wraps on, the end of it is before its last char:
+        // the cursor past it would stand on the next row.
+        l.set_with_cursor(text, text.len());
+        assert!(walk(&mut l, true, 10));
+        assert_eq!(l.cursor(), 17, "before the space that ends \"login and \"");
+    }
+
+    #[test]
+    fn up_and_down_walk_a_notes_rows_where_its_wrap_takes_the_space() {
+        // A note's box drops the space it breaks at: "aaaa bbbb" · "cccc".
+        let text = "aaaa bbbb cccc";
+        let rows = crate::tui::reader::view::input_rows(text, 10);
+        let mut l = Line::default();
+        l.set_with_cursor(text, text.len());
+        assert!(l.vertical(true, &rows));
+        assert_eq!(l.cursor(), 4, "column 4 of the first row");
+        assert!(!l.vertical(true, &rows));
+        assert!(l.vertical(false, &rows));
+        assert_eq!(l.cursor(), 14);
+        // From the first row's end (the space it broke at), down is column 9:
+        // past the second row's end, so its end.
+        l.set_with_cursor(text, 9);
+        assert!(l.vertical(false, &rows));
+        assert_eq!(l.cursor(), 14);
+    }
+
+    #[test]
+    fn up_and_down_keep_the_display_column_past_wide_chars() {
+        // "🌍🌍ab" over "xxxxxx": the column is 2 per globe, not 1.
+        let mut l = Line::default();
+        l.set_with_cursor("🌍🌍ab\nxxxxxx", "🌍🌍a".len());
+        assert!(walk(&mut l, false, 80));
+        assert_eq!(l.cursor(), "🌍🌍ab\nxxxxx".len(), "column 5");
+        assert!(walk(&mut l, true, 80));
+        assert_eq!(l.cursor(), "🌍🌍a".len(), "back to column 5");
+        // A column inside a wide char: before it.
+        l.set_with_cursor("🌍🌍ab\nxxxxxx", "🌍🌍ab\nx".len());
+        assert!(walk(&mut l, true, 80));
+        assert_eq!(l.cursor(), 0, "column 1 is mid-globe: before it");
     }
 
     #[test]

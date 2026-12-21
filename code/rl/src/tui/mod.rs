@@ -640,18 +640,13 @@ async fn hand_over(
 /// (`annotate::annotate_env`), by its profile in `home`'s registry.
 fn annotate_env(home: &Home, hand: &Hand) -> Vec<(String, String)> {
     let registry = rl_detect::Registry::load(home).unwrap_or_else(|_| rl_detect::Registry::builtin());
-    match (registry.profile(&hand.harness), std::env::current_exe()) {
-        (Some(p), Ok(rl)) => {
-            let mut env = crate::annotate::annotate_env(home, p, &rl);
-            if p.name == "codex" && !env.is_empty() {
-                // A fresh TUI must not inherit an outer attach's thread.
-                let id = match &hand.to {
-                    To::Argv { session_id, .. } => session_id.as_str(),
-                    _ => "",
-                };
-                env.push((crate::annotate::CODEX_SESSION.into(), id.into()));
-            }
-            env
+    match (registry.profile(&hand.harness), rl_core::own_exe()) {
+        (Some(p), Some(rl)) => {
+            let session = match &hand.to {
+                To::Argv { session_id, .. } => session_id.as_str(),
+                _ => "",
+            };
+            crate::annotate::annotate_env(home, p, rl, session)
         }
         _ => Vec::new(),
     }

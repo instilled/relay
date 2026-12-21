@@ -1016,7 +1016,7 @@ async fn the_line_starts_claude_in_its_own_background_and_the_cursor_waits_for_i
 fn codex_sent() -> Vec<serde_json::Value> {
     // Shared by the tests running at once: a line another test's stand-in is
     // still writing is not read yet.
-    std::fs::read_to_string(crate::sources::codex_stand_in().with_extension("log"))
+    std::fs::read_to_string(crate::sources::stand_ins::codex_stand_in().with_extension("log"))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -1090,7 +1090,7 @@ async fn the_line_starts_codex_on_its_daemon_and_enter_resumes_the_thread() {
     let mut config = Config::load(&f.home).unwrap();
     config.setup.annotate = true;
     config.save(&f.home).unwrap();
-    assert!(super::annotate_env(&f.home, &hand).contains(&(crate::annotate::CODEX_SESSION.into(), id.clone())));
+    assert!(super::annotate_env(&f.home, &hand).contains(&(crate::annotate::EDIT_SESSION.into(), id.clone())));
     // ctrl+x twice asks as for any other; s: its running turn interrupted on
     // the daemon.
     ctrl(&mut app, 'x');
@@ -1194,7 +1194,11 @@ async fn a_bare_codex_runs_here_in_the_folder() {
     assert_eq!(
         hand.to,
         super::app::To::Here {
-            argv: vec![crate::sources::codex_stand_in().to_string_lossy().into_owned()],
+            argv: vec![
+                crate::sources::stand_ins::codex_stand_in()
+                    .to_string_lossy()
+                    .into_owned()
+            ],
             cwd: f.repo.clone(),
         }
     );
@@ -2695,6 +2699,34 @@ async fn a_long_line_wraps_on_the_command_line_and_the_caret_follows() {
         "the caret's row: {}",
         rows[at + 4]
     );
+}
+
+#[tokio::test]
+async fn up_and_down_walk_the_rows_a_long_line_wraps_to_as_drawn() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    on(&mut app, NATIVE);
+    let words = "word ".repeat(40);
+    typed(&mut app, words.trim_end());
+    // 100 wide: rows of 19 words (95 bytes, the last space at its end).
+    screen(&app, 100, 30);
+    assert_eq!(app.cmd.line.cursor(), 199, "column 9 of the third row");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.cmd.line.cursor(), 95 + 9, "column 9 of the second");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.cmd.line.cursor(), 9, "column 9 of the first");
+    assert_eq!(app.sel.as_deref(), Some(NATIVE), "the list stayed");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.sel.as_deref(), Some(HELD), "the list's, from the top row");
+    assert_eq!(app.cmd.line.cursor(), 9);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.cmd.line.cursor(), 104, "down a row, the list left be");
+    assert_eq!(app.sel.as_deref(), Some(HELD));
+    // Drawn wider, the text stands on fewer rows, and ↑↓ go by them.
+    screen(&app, 220, 30);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.cmd.line.cursor(), 104, "one row: ↑ is the list's");
+    assert_eq!(app.cmd.line.text(), words.trim_end());
 }
 
 #[tokio::test]

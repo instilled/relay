@@ -145,15 +145,7 @@ fn json_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The notes on `doc`; none where there are none yet.
 pub fn load(home: &Home, doc: &Path) -> io::Result<Vec<Note>> {
-    read(&file_of(home, doc)).map(|f| f.map(|f| f.notes).unwrap_or_default())
-}
-
-fn read(path: &Path) -> io::Result<Option<File>> {
-    match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    rl_core::atomic::read_json::<File>(&file_of(home, doc)).map(|f| f.map(|f| f.notes).unwrap_or_default())
 }
 
 /// Keeps `notes` as the notes on `doc`: none, and its file goes.
@@ -177,12 +169,16 @@ pub fn save(home: &Home, doc: &Path, notes: &[Note]) -> io::Result<()> {
     )
 }
 
-/// The notes on `doc` read, changed by `f`, and kept.
+/// The notes on `doc` read, changed by `f`, and kept: under one lock for
+/// all notes (`notes.lock`, beside their folder), so two changes at once
+/// both stay.
 pub fn change<T>(home: &Home, doc: &Path, f: impl FnOnce(&mut Vec<Note>) -> T) -> io::Result<T> {
-    let mut notes = load(home, doc)?;
-    let out = f(&mut notes);
-    save(home, doc, &notes)?;
-    Ok(out)
+    rl_core::atomic::locked(&home.notes_dir(), || {
+        let mut notes = load(home, doc)?;
+        let out = f(&mut notes);
+        save(home, doc, &notes)?;
+        Ok(out)
+    })?
 }
 
 /// Every document with notes, and its notes; a file that does not read is
@@ -192,7 +188,7 @@ pub fn all(home: &Home) -> Vec<(PathBuf, Vec<Note>)> {
     json_files(&home.notes_dir(), &mut files);
     let mut out: Vec<(PathBuf, Vec<Note>)> = files
         .iter()
-        .filter_map(|p| read(p).ok().flatten())
+        .filter_map(|p| rl_core::atomic::read_json::<File>(p).ok().flatten())
         .map(|f| (f.path, f.notes))
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -442,5 +438,23 @@ Change the file as you see fit. If you have Relay's tools, call `resolve(id, rep
         assert!(open_text(&doc, &[n]).starts_with("no open notes"));
         save(&home, &doc, &[]).unwrap();
         assert!(!file_of(&home, &doc).exists(), "no notes, no file");
+    }
+
+    #[test]
+    fn notes_added_at_once_are_all_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path());
+        let doc = tmp.path().join("plan.md");
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let (home, doc) = (&home, &doc);
+                s.spawn(move || {
+                    for i in 0..10 {
+                        change(home, doc, |ns| ns.push(note(&format!("n{t}{i:03}"), "q", (1, 1), "t"))).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(load(&home, &doc).unwrap().len(), 40);
     }
 }

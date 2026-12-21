@@ -467,18 +467,16 @@ impl App {
             Some(Line::Session(r)) if r.kind == rl_core::state::RunKind::Agent => r.clone(),
             _ => return self.say(CONFIG_WHO),
         };
-        let address = Names::new(&self.config.list.names).title(&row).to_string();
-        let to = crate::mcp::Recipient::of_row(&self.home, &self.rows, &row, &address);
         let text = config_mail(request, self.home.path());
-        let (home, harnesses) = (self.home.clone(), self.harnesses);
-        self.say(format!("asking {address} to configure relay…"));
-        self.work.spawn_blocking(move || {
-            let all: crate::mcp::Harnesses = Box::new(harnesses);
-            match crate::mcp::deliver(&home, &all, to, crate::mcp::FROM_LIST, "relay", &text) {
+        self.mail_row(
+            &row,
+            text,
+            |address| format!("asking {address} to configure relay…"),
+            |sent| match sent.result {
                 Ok(said) => super::app::Done::said(said),
                 Err(e) => super::app::Done::said(format!("/config not sent: {e}")),
-            }
-        });
+            },
+        );
     }
 
     /// `/topic <name>`: the session under the cursor filed under that topic,

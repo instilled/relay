@@ -125,7 +125,7 @@ fn target(home: &Home, hooks: &UserHooks, words: &Words, held: Option<&str>) -> 
     match held {
         Some(name) => {
             let dir = home.session_dir(name);
-            (!user && !name.contains('/') && dir.is_dir()).then(|| Target::Held(dir.join(HOOK_FILE)))
+            (!user && rl_core::is_component(name) && dir.is_dir()).then(|| Target::Held(dir.join(HOOK_FILE)))
         }
         None => (user || !marked).then_some(Target::Own),
     }
@@ -178,17 +178,18 @@ async fn hook_event(home: &Home, words: &Words) {
         let Some(word) = Word::of(hooks, &words.event, &payload) else {
             return Ok(());
         };
+        let told = hooks.told(&words.event, word.detail.as_deref());
         // Working, waiting on you, or gone: its waiter has nothing to wake.
         if hooks.wait.is_some()
             && matches!(
-                hooks.told(&words.event, word.detail.as_deref()),
+                told,
                 Told::Ended
                     | Told::Stands {
                         status: Status::Busy | Status::Waiting,
                         ..
                     }
             )
-            && let Some(key) = mcp::own_keys(home, &caller_of(hooks, held.as_deref(), &payload)).first()
+            && let Some(key) = mail::session_key(&mcp::own_keys(home, &caller_of(hooks, held.as_deref(), &payload)))
         {
             mail::disarm(home, key, None);
         }
@@ -216,7 +217,7 @@ async fn hook_event(home: &Home, words: &Words) {
             .and_then(|p| p.annotate.as_ref())
             .filter(|_| {
                 matches!(
-                    hooks.told(&words.event, word.detail.as_deref()),
+                    told,
                     Told::Stands {
                         status: Status::Idle,
                         ..
@@ -232,16 +233,17 @@ async fn hook_event(home: &Home, words: &Words) {
         };
         // Ended forgets only with a known pid; sweep covers the rest.
         let kept_pid = known.as_ref().and_then(|k| k.pid).or(pid);
+        let thread = hooks.shared_process.then_some(word.session_id.as_str());
         if turn_end.is_some() {
             if let (Some(a), Some(kept_pid)) = (keep, kept_pid) {
-                let _ = replies::record(home, &words.agent, kept_pid, &word.session_id, a, &payload);
+                let _ = replies::record(home, &words.agent, kept_pid, thread, a, &payload);
             }
-            replies::sweep(home, &words.agent, alive);
-            replies::sweep_read(home, alive, std::time::SystemTime::now());
+            replies::sweep(home, &words.agent, rl_core::pid_alive);
+            replies::sweep_read(home, rl_core::pid_alive, std::time::SystemTime::now());
         } else if let Some(kept_pid) = kept_pid
-            && hooks.told(&words.event, word.detail.as_deref()) == Told::Ended
+            && told == Told::Ended
         {
-            replies::forget(home, &words.agent, kept_pid, &word.session_id);
+            replies::forget(home, &words.agent, kept_pid, thread);
         }
         let heard = hear(hooks, &words.event, word, known, pid, Timestamp::now());
         match heard {
@@ -250,8 +252,12 @@ async fn hook_event(home: &Home, words: &Words) {
                 _ => Ok(()),
             },
             Heard::Stands(s) => {
-                // A Codex daemon owns several live threads at once.
-                if s.agent != "codex" && matches!(target, Target::Own) && hooks.starts(&words.event) && s.pid.is_some()
+                // One process that runs several sessions ends none of them
+                // by starting another.
+                if !hooks.shared_process
+                    && matches!(target, Target::Own)
+                    && hooks.starts(&words.event)
+                    && s.pid.is_some()
                 {
                     forget_same_process(home, &s);
                 }
@@ -316,13 +322,7 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
     let keys = mcp::own_keys(home, &caller_of(hooks, held, payload));
     let waiting: Vec<mail::Message> = keys.iter().flat_map(|k| mail::waiting(home, k)).collect();
     let newest = waiting.iter().map(|m| m.at).max()?;
-    let mut from: Vec<&str> = Vec::new();
-    for m in &waiting {
-        if !from.contains(&m.from.as_str()) {
-            from.push(&m.from);
-        }
-    }
-    let (n, from) = (waiting.len(), from.join(", "));
+    let (n, from) = (waiting.len(), mail::senders(&waiting));
     if event == prompt {
         let line =
             format!("You have {n} relay message(s) waiting (from {from}). Call the relay inbox tool to read them.");
@@ -341,7 +341,7 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
         MailHooks::Antigravity => "continuationActive",
     };
     let going = payload.get(going_on).and_then(Value::as_bool) == Some(true);
-    let key = keys.first()?;
+    let key = mail::session_key(&keys)?;
     if going || mail::told(home, key).is_some_and(|t| t >= newest) {
         return None;
     }
@@ -433,11 +433,7 @@ fn hear(
     if let Told::Stands { status, waiting_for } = told
         && changes
     {
-        s.state = match status {
-            Status::Busy => Said::Busy,
-            Status::Waiting => Said::Waiting,
-            Status::Idle => Said::Idle,
-        };
+        s.state = status.into();
         s.detail = (s.state == Said::Waiting)
             .then(|| waiting_for.map(str::to_string).or(word.detail))
             .flatten();
@@ -632,17 +628,6 @@ fn recording<'a>(home: &Home, turn_end: Option<&'a Annotate>) -> Option<&'a Anno
     turn_end.filter(|_| crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate))
 }
 
-/// Whether process `pid` is there (one of another user's counts).
-pub(crate) fn alive(pid: u32) -> bool {
-    use nix::errno::Errno;
-    use nix::sys::signal::kill;
-    use nix::unistd::Pid;
-    i32::try_from(pid).is_ok_and(|p| match kill(Pid::from_raw(p), None) {
-        Ok(()) => true,
-        Err(e) => e == Errno::EPERM,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,6 +773,11 @@ mod tests {
         assert_eq!(target(&home, &codex, &w("codex", false), None), Some(Target::Own));
         assert_eq!(target(&home, &codex, &w("codex", false), Some("x")), held);
         assert_eq!(target(&home, &codex, &w("codex", false), Some("nope")), None);
+        assert_eq!(
+            target(&home, &codex, &w("codex", false), Some("..")),
+            None,
+            "a name that leaves sessions/ is no held session"
+        );
     }
 
     #[test]

@@ -72,26 +72,23 @@ fn events_file(dir: &Path) -> PathBuf {
 
 /// Every event kept, the oldest first.
 pub fn load(dir: &Path) -> Vec<Event> {
-    std::fs::read(events_file(dir))
+    rl_core::atomic::read_json(&events_file(dir))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .flatten()
         .unwrap_or_default()
 }
 
 /// Changes the events under a lock (several `rl` may notice at once).
 fn change<T>(dir: &Path, f: impl FnOnce(&mut Vec<Event>) -> T) -> Result<T> {
     std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("events.lock"))?;
-    lock.lock()?;
-    let mut all = load(dir);
-    let out = f(&mut all);
-    let text = serde_json::to_vec_pretty(&all)?;
-    rl_detect::drift::write_atomic(&events_file(dir), &text)?;
-    Ok(out)
+    let file = events_file(dir);
+    rl_core::atomic::locked(&file, || -> Result<T> {
+        let mut all = load(dir);
+        let out = f(&mut all);
+        let text = serde_json::to_vec_pretty(&all)?;
+        rl_core::atomic::write(&file, &text)?;
+        Ok(out)
+    })?
 }
 
 /// Keeps `n`, seen `at`, with `version` its harness's: a new event, or

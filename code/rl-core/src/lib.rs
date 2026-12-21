@@ -214,6 +214,27 @@ pub fn locate_bin(name: &str, env_var: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Whether process `pid` is there: one that `kill(pid, 0)` finds, or that
+/// is another user's (`EPERM`). Pid 0 (which would ask of this process
+/// group) and pids past `i32` are not.
+pub fn pid_alive(pid: u32) -> bool {
+    use nix::errno::Errno;
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    match i32::try_from(pid) {
+        Ok(p) if p > 0 => matches!(kill(Pid::from_raw(p), None), Ok(()) | Err(Errno::EPERM)),
+        _ => false,
+    }
+}
+
+/// Whether `s` can name one file in a folder of Relay's and stay in it: a
+/// held session's name, an agent's, a session id. Not empty, no `/`, `\`
+/// or NUL, and no leading `.` (so neither `.` nor `..`, nor a hidden file
+/// beside Relay's own tmp and lock files).
+pub fn is_component(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', '\0'])
+}
+
 /// Renders a path with `$HOME` collapsed to `~`, for humans.
 pub fn display_path(p: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME")
@@ -227,6 +248,28 @@ pub fn display_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_component_stays_in_its_folder() {
+        for ok in ["a", "s1", "claude", "my-app-2", "a.b", "a..b"] {
+            assert!(is_component(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "../x", "a/b", "/a", ".hidden", "a\\b", "a\0b"] {
+            assert!(!is_component(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_pid_is_alive_while_its_process_is_and_never_zero() {
+        assert!(pid_alive(std::process::id()));
+        assert!(pid_alive(1), "another user's process is there too");
+        assert!(!pid_alive(0));
+        assert!(!pid_alive(u32::MAX));
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!pid_alive(pid));
+    }
 
     #[test]
     fn a_short_home_keeps_the_socket_in_the_session_dir() {

@@ -81,15 +81,15 @@ pub fn whats_new(home: &Home) -> PathBuf {
 }
 
 pub fn load(home: &Home) -> State {
-    std::fs::read(state_file(home))
+    rl_core::atomic::read_json(&state_file(home))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .flatten()
         .unwrap_or_default()
 }
 
 fn save(home: &Home, s: &State) -> Result<()> {
     std::fs::create_dir_all(dir(home))?;
-    rl_detect::drift::write_atomic(&state_file(home), &serde_json::to_vec_pretty(s)?)?;
+    rl_core::atomic::write(&state_file(home), &serde_json::to_vec_pretty(s)?)?;
     Ok(())
 }
 

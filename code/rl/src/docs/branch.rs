@@ -106,8 +106,8 @@ fn diff(root: &Path, head: &str, base: &str) -> Vec<String> {
             "--diff-filter=AM",
             &range,
             "--",
-            "*.md",
-            "*.markdown",
+            ":(icase)*.md",
+            ":(icase)*.markdown",
         ],
     )
     .unwrap_or_default();

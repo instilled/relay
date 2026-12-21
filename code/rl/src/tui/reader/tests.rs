@@ -752,7 +752,7 @@ fn editing(f: &Fixture) -> (App, PathBuf) {
 
 /// `rl edit` as `harness`'s ctrl+g starts it.
 fn editing_as(f: &Fixture, harness: &str) -> (App, PathBuf) {
-    let reply = crate::annotate::reply_copy(&f.home, harness, std::process::id(), "", &doc()).unwrap();
+    let reply = crate::annotate::reply_copy(&f.home, harness, std::process::id(), None, &doc()).unwrap();
     let into = f.repo.parent().unwrap().join(format!("{harness}-prompt-1.md"));
     if !into.exists() {
         std::fs::write(&into, "typed").unwrap();
@@ -1009,7 +1009,7 @@ async fn edit_drafts_kept_for_same_reply_path() {
     assert_eq!(n.len(), 1);
     assert_eq!((n[0].text.as_str(), n[0].state), ("keep me", notes::State::Draft));
     // Another reply is another file.
-    let other = crate::annotate::reply_copy(&f.home, "claude", std::process::id(), "", "a new reply").unwrap();
+    let other = crate::annotate::reply_copy(&f.home, "claude", std::process::id(), None, "a new reply").unwrap();
     assert_ne!(std::fs::canonicalize(other).unwrap(), path);
 }
 
@@ -1046,7 +1046,7 @@ fn kept_reply(f: &Fixture, annotate: bool, reply: Option<&str>) {
             .clone()
             .unwrap();
         let payload = serde_json::json!({ "last_assistant_message": text });
-        assert!(crate::store::replies::record(&f.home, "claude", pid, "s-1", &a, &payload).unwrap());
+        assert!(crate::store::replies::record(&f.home, "claude", pid, None, &a, &payload).unwrap());
     }
 }
 

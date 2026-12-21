@@ -45,17 +45,17 @@ pub fn settings_path(home: &Home) -> PathBuf {
 }
 
 /// The settings document: one `command` hook per event, and the mail
-/// waiter beside them on `WAIT_EVENTS`; with `annotate`, the variable
+/// waiter beside them on `WAIT_EVENTS`, their commands the user-level
+/// copy's (`user_hooks::held_command`), so `rl` failing fails no hook; with `annotate`, the variable
 /// ctrl+g runs (`VISUAL`) set to Relay's editor in its `env`.
 pub fn settings_json(rl_bin: &Path, annotate: Option<&str>) -> Value {
-    let rl = shell_quote(&rl_bin.to_string_lossy());
     let hooks: serde_json::Map<String, Value> = EVENTS
         .iter()
         .map(|ev| {
             let entry = json!([{
                 "hooks": [{
                     "type": "command",
-                    "command": format!("{rl} hook {DIALECT} {ev}"),
+                    "command": crate::user_hooks::held_command(rl_bin, DIALECT, ev),
                     "timeout": HOOK_TIMEOUT_SECS,
                 }]
             }]);
@@ -67,7 +67,7 @@ pub fn settings_json(rl_bin: &Path, annotate: Option<&str>) -> Value {
         let waiter = json!({
             "hooks": [{
                 "type": "command",
-                "command": format!("{rl} hook {DIALECT} {}", crate::sessions::WAIT),
+                "command": crate::user_hooks::held_wait_command(rl_bin, DIALECT),
                 "timeout": WAIT_TIMEOUT_SECS,
                 "asyncRewake": true,
             }]
@@ -105,14 +105,6 @@ pub(crate) fn clip(s: &str) -> String {
     }
 }
 
-pub(crate) fn shell_quote(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c)) {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,19 +116,65 @@ mod tests {
         assert_eq!(hooks.len(), EVENTS.len());
         assert_eq!(
             hooks["Notification"][0]["hooks"][0]["command"],
-            "'/opt/my tools/rl' hook claude Notification"
+            "'/opt/my tools/rl' hook claude Notification || true"
         );
         assert_eq!(hooks["Stop"][0]["hooks"][0]["timeout"], HOOK_TIMEOUT_SECS);
         for ev in WAIT_EVENTS {
             let waiter = &hooks[ev][1]["hooks"][0];
-            assert_eq!(waiter["command"], "'/opt/my tools/rl' hook claude Wait");
+            assert_eq!(
+                waiter["command"],
+                "'/opt/my tools/rl' hook claude Wait || exit $(($?==2?2:0))"
+            );
             assert_eq!(waiter["asyncRewake"], true);
             assert_eq!(waiter["timeout"], WAIT_TIMEOUT_SECS);
         }
         assert_eq!(
             settings_json(Path::new("/usr/local/bin/rl"), None)["hooks"]["Stop"][0]["hooks"][0]["command"],
-            "/usr/local/bin/rl hook claude Stop"
+            "'/usr/local/bin/rl' hook claude Stop || true"
         );
+    }
+
+    #[test]
+    fn a_held_sessions_hooks_never_fail_whatever_rl_does_and_its_waiter_wakes_on_2() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = |cmd: &Value| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", cmd.as_str().unwrap()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .code()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = settings_json(&tmp.path().join("no such/rl"), None);
+        assert_eq!(
+            run(&gone["hooks"]["Stop"][0]["hooks"][0]["command"]),
+            Some(0),
+            "gone: 127, made 0"
+        );
+        assert_eq!(
+            run(&gone["hooks"]["Stop"][1]["hooks"][0]["command"]),
+            Some(0),
+            "the waiter too"
+        );
+        let rl = tmp.path().join("rl");
+        for (exit, hook, waiter) in [(2, 0, 2), (101, 0, 0)] {
+            std::fs::write(&rl, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
+            std::fs::set_permissions(&rl, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let v = settings_json(&rl, None);
+            assert_eq!(
+                run(&v["hooks"]["Stop"][0]["hooks"][0]["command"]),
+                Some(hook),
+                "exit {exit}"
+            );
+            assert_eq!(
+                run(&v["hooks"]["Stop"][1]["hooks"][0]["command"]),
+                Some(waiter),
+                "exit {exit}"
+            );
+        }
     }
 
     #[test]
@@ -149,6 +187,6 @@ mod tests {
         write_settings(&home, Path::new("/x/rl"), None).unwrap();
         assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), m1);
         write_settings(&home, Path::new("/y/rl"), None).unwrap();
-        assert!(std::fs::read_to_string(&p).unwrap().contains("/y/rl hook"));
+        assert!(std::fs::read_to_string(&p).unwrap().contains("'/y/rl' hook"));
     }
 }

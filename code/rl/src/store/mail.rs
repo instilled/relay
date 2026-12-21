@@ -70,8 +70,26 @@ pub fn waiting(home: &Home, key: &str) -> Vec<Message> {
     files.sort();
     files
         .iter()
-        .filter_map(|p| serde_json::from_slice(&std::fs::read(p).ok()?).ok())
+        .filter_map(|p| rl_core::atomic::read_json(p).ok().flatten())
         .collect()
+}
+
+/// Who `messages` are from, each once, in the order they first wrote:
+/// what a notice of them names (`web, api`).
+pub fn senders(messages: &[Message]) -> String {
+    let mut from: Vec<&str> = Vec::new();
+    for m in messages {
+        if !from.contains(&m.from.as_str()) {
+            from.push(&m.from);
+        }
+    }
+    from.join(", ")
+}
+
+/// Of a session's mail keys (`mcp::own_keys`, its own first), the one its
+/// told mark (`told`) and its waiter (`arm`) are kept under: its own.
+pub fn session_key(keys: &[String]) -> Option<&str> {
+    keys.first().map(String::as_str)
 }
 
 /// Where the newest message a session was told of is kept: hidden in its
@@ -114,7 +132,7 @@ pub fn waiter(home: &Home, key: &str) -> Option<u32> {
 /// Whether the session `key` has a waiter armed whose process is alive:
 /// mail for it wakes it now.
 pub fn armed(home: &Home, key: &str) -> bool {
-    waiter(home, key).is_some_and(|pid| i32::try_from(pid).is_ok_and(|p| p > 0 && alive(p)))
+    waiter(home, key).is_some_and(rl_core::pid_alive)
 }
 
 /// Disarms the session `key`'s waiter, whichever it is: it sees it is no
@@ -295,10 +313,7 @@ pub fn claim(home: &Home, key: &str) -> io::Result<Claimed> {
     let mut claimed = Claimed::default();
     for path in files {
         let Some(c) = claim_file(&path) else { continue };
-        match std::fs::read(&c)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Message>(&b).ok())
-        {
+        match rl_core::atomic::read_json::<Message>(&c).ok().flatten() {
             Some(m) => {
                 claimed.messages.push(m);
                 claimed.files.push((c, path));
@@ -331,7 +346,7 @@ pub fn recent(home: &Home, key: &str, now: Timestamp) -> Vec<Message> {
         .unwrap_or_default()
         .iter()
         .filter(|p| delivered_at(p).is_some_and(|at| now.duration_since(at) <= KEPT))
-        .filter_map(|p| serde_json::from_slice(&std::fs::read(p).ok()?).ok())
+        .filter_map(|p| rl_core::atomic::read_json(p).ok().flatten())
         .collect();
     got.sort_by_key(|m: &Message| m.at);
     got
@@ -367,7 +382,7 @@ fn release_stale(dir: &Path) {
         let Some((original, pid)) = claimed_by(&name) else {
             continue;
         };
-        if alive(pid) {
+        if rl_core::pid_alive(pid) {
             continue;
         }
         match std::fs::rename(entry.path(), dir.join(original)) {
@@ -379,22 +394,13 @@ fn release_stale(dir: &Path) {
 }
 
 /// `.<original>.taken-<pid>-<n>` as (original, pid).
-fn claimed_by(name: &str) -> Option<(&str, i32)> {
+fn claimed_by(name: &str) -> Option<(&str, u32)> {
     let rest = name.strip_prefix('.')?;
     let (original, claim) = rest.rsplit_once(".taken-")?;
     let (pid, n) = claim.split_once('-')?;
     n.parse::<u64>().ok()?;
-    let pid = pid.parse::<i32>().ok().filter(|p| *p > 0)?;
+    let pid = pid.parse::<u32>().ok().filter(|p| *p > 0)?;
     (!original.is_empty()).then_some((original, pid))
-}
-
-/// Whether process `pid` lives; one we may not signal still does.
-fn alive(pid: i32) -> bool {
-    use nix::errno::Errno;
-    !matches!(
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-        Err(Errno::ESRCH)
-    )
 }
 
 /// `path` renamed to `.<name>.taken-<pid>-<n>` beside it, where no other
@@ -420,6 +426,21 @@ fn claim_file(path: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn senders_are_named_once_in_the_order_they_wrote() {
+        let m = |from: &str| Message {
+            from: from.into(),
+            to: "s1".into(),
+            text: "hi".into(),
+            at: Timestamp::now(),
+        };
+        assert_eq!(senders(&[m("web"), m("api"), m("web")]), "web, api");
+        assert_eq!(senders(&[]), "");
+        let keys = ["own".to_string(), "was".to_string()];
+        assert_eq!(session_key(&keys), Some("own"));
+        assert_eq!(session_key(&[]), None);
+    }
 
     #[test]
     fn a_session_carried_on_twice_reads_every_key_it_had_and_mail_to_any_goes_to_the_last() {

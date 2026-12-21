@@ -189,8 +189,7 @@ pub fn version(bin: &Path) -> Option<String> {
     let file = dir().map(|d| d.join("versions.json"));
     let mut kept: HashMap<String, String> = file
         .as_ref()
-        .and_then(|f| std::fs::read(f).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|f| rl_core::atomic::read_json(f).ok().flatten())
         .unwrap_or_default();
     let v = match kept.get(&key) {
         Some(v) => v.clone(),
@@ -203,7 +202,7 @@ pub fn version(bin: &Path) -> Option<String> {
                 && let Ok(text) = serde_json::to_vec_pretty(&kept)
             {
                 let _ = std::fs::create_dir_all(f.parent().unwrap_or(Path::new("/")));
-                let _ = write_atomic(&f, &text);
+                let _ = rl_core::atomic::write(&f, &text);
             }
             v
         }
@@ -228,14 +227,6 @@ pub fn version_in(said: &str) -> Option<String> {
         .map(|w| w.trim_start_matches('v').trim_end_matches([',', ')', ';']))
         .find(|w| w.contains('.') && w.starts_with(|c: char| c.is_ascii_digit()))
         .map(str::to_string)
-}
-
-/// Writes `bytes` to `path` through a file beside it, so a reader never
-/// sees half of it.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]

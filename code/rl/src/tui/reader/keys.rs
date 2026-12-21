@@ -195,13 +195,17 @@ impl App {
             "s sends the drafts"
         };
         let Some(r) = self.reader.as_mut() else { return };
+        // The width the note is drawn at (`input_line`), for `↑`/`↓`.
+        let width = r.width.get();
         let Some(input) = r.input.as_mut() else { return };
         if is_newline(&k) {
             input.line.insert("\n");
             return show_input(r);
         }
         if matches!(k.code, KeyCode::Up | KeyCode::Down) {
-            input.line.vertical(k.code == KeyCode::Up);
+            // The rows the note is drawn on, wraps and all.
+            let rows = view::input_rows(input.line.text(), view::note_room(width));
+            input.line.vertical(k.code == KeyCode::Up, &rows);
             return;
         }
         match input.line.key(&k) {

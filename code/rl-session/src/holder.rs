@@ -531,6 +531,11 @@ async fn client_loop(ctx: &Ctx, stream: UnixStream) -> std::io::Result<()> {
                         s.screen.resize(cols, rows);
                     }
                 }
+                // Once the child's exit is recorded its pid — and its process
+                // group — may belong to someone else: a signal then is dropped.
+                Some(Frame::Signal(n)) if ctx.exit.borrow().is_some() => {
+                    debug!(signal = n, "run has ended; dropping signal");
+                }
                 Some(Frame::Signal(n)) => match Signal::try_from(n) {
                     Ok(sig) => signal_tree(pid, sig),
                     Err(_) => warn!(signal = n, "unknown signal"),

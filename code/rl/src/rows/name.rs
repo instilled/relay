@@ -34,7 +34,7 @@ impl<'a> Names<'a> {
         self.0.get(&head_key(p)).cloned()
     }
 
-    /// A folder by your name for it, else its last path component — except
+    /// A folder by your name for it, else its own (`folder_name`) — except
     /// your home folder, which is `home`, not your login.
     pub fn workspace(&self, p: &Path) -> String {
         if let Some(n) = self.registered(p) {
@@ -43,16 +43,13 @@ impl<'a> Names<'a> {
         if std::env::var_os("HOME").is_some_and(|h| Path::new(&h) == p) {
             return "home".into();
         }
-        p.file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        folder_name(p).unwrap_or_default()
     }
 
     /// Your name for a folder, where it differs from the folder's own.
     pub fn own(&self, p: &Path) -> Option<String> {
         let name = self.registered(p)?;
-        let last = p.file_name().map(|s| s.to_string_lossy().into_owned());
-        (last.as_deref() != Some(name.as_str())).then_some(name)
+        (folder_name(p).as_deref() != Some(name.as_str())).then_some(name)
     }
 
     /// What a row is called: your name for it, else its own.
@@ -62,6 +59,16 @@ impl<'a> Names<'a> {
     {
         self.0.get(&r.key).map_or(r.name.as_str(), String::as_str)
     }
+}
+
+/// A folder's own name: its last path component, without the `.git` a bare
+/// repository's folder ends in (`app.git` is the project `app`).
+pub fn folder_name(p: &Path) -> Option<String> {
+    let last = p.file_name()?.to_string_lossy().into_owned();
+    Some(match last.strip_suffix(".git") {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => last,
+    })
 }
 
 /// A path with `~` for home — only for home itself and what is under it, not

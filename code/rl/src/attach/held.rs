@@ -52,6 +52,8 @@ pub struct View<'a> {
 const TYPED_EVERY: Duration = Duration::from_secs(1);
 
 /// Runs until detached, input runs out, or the session ends, and says which.
+/// A session that had already ended when attached (`hello.exit`) shows its
+/// last screen until the detach key, and then says how it ended.
 /// `resizes` carries the terminal's new sizes as they happen.
 pub async fn drive(
     session: Session,
@@ -97,6 +99,11 @@ pub async fn drive(
     // When a young session is nudged, and when the nudge is undone.
     let mut again: Option<tokio::time::Instant> = None;
     let mut restore: Option<tokio::time::Instant> = None;
+    // A session that had already ended when attached: its exit, once the
+    // holder repeats it after the screen. Its last screen stays up until the
+    // detach key (or the holder going, or input running out) ends the attach
+    // with it.
+    let mut over: Option<(Ended, String)> = None;
 
     let ended: Result<(Ended, Option<String>)> = async {
         // The holder going away is how a session ends, not a failure: each
@@ -104,7 +111,7 @@ pub async fn drive(
         macro_rules! holder {
             ($e:expr) => {
                 if $e.is_err() {
-                    return Ok((Ended::Closed, None));
+                    return Ok(ended_or(&mut over));
                 }
             };
         }
@@ -114,7 +121,7 @@ pub async fn drive(
         loop {
             tokio::select! {
                 frame = rd.recv() => match frame {
-                    Err(_) => return Ok((Ended::Closed, None)),
+                    Err(_) => return Ok(ended_or(&mut over)),
                     Ok(frame) => match frame {
                     Some(Frame::Output(b)) => {
                         alt.watch(&b);
@@ -131,23 +138,41 @@ pub async fn drive(
                     }
                     Some(Frame::Exit(e)) => {
                         let (ended, words) = exit_words(view.name, &e);
-                        return Ok((ended, Some(words)));
+                        if hello.exit.is_none() {
+                            return Ok((ended, Some(words)));
+                        }
+                        // Ended before this attach: its last screen is what
+                        // there is to see, so it stays until let go.
+                        if view.interactive {
+                            let status = title(&format!(
+                                "relay · {} ended · {} lets go",
+                                view.name,
+                                keys.detach.caret()
+                            ));
+                            out.write_all(status.as_bytes()).await?;
+                            out.flush().await?;
+                        }
+                        over = Some((ended, words));
                     }
                     Some(_) => {}
                     // The stream went without an Exit frame; the caller reads
                     // the exit file to say what became of the session.
-                    None => return Ok((Ended::Closed, None)),
+                    None => return Ok(ended_or(&mut over)),
                     },
                 },
                 bytes = stdin_rx.recv(), if stdin_open => match bytes {
                     // Nothing more will be typed: a piped attach is over.
                     None => {
                         stdin_open = false;
-                        return Ok((Ended::Left, None));
+                        return Ok(match over.take() {
+                            Some((ended, words)) => (ended, Some(words)),
+                            None => (Ended::Left, None),
+                        });
                     }
                     Some(bytes) => {
                         let (typed, asked) = keys.split(&bytes);
-                        if !typed.is_empty() {
+                        // An ended session has nobody to type to.
+                        if !typed.is_empty() && over.is_none() {
                             holder!(wr.input(typed).await);
                             if let Some(f) = &typed_file
                                 && typed_at.is_none_or(|t| t.elapsed() >= TYPED_EVERY)
@@ -158,6 +183,9 @@ pub async fn drive(
                         }
                         match asked {
                             Some(Asked::Detach) => {
+                                if let Some((ended, words)) = over.take() {
+                                    return Ok((ended, Some(words)));
+                                }
                                 let words = format!("[relay] detached; {} keeps going", view.name);
                                 return Ok((Ended::Detached, Some(words)));
                             }
@@ -216,6 +244,16 @@ pub async fn drive(
             let _ = leave(out, back.as_deref(), None).await;
             Err(e)
         }
+    }
+}
+
+/// How an attach ends when the holder goes: with the exit of a session that
+/// had already ended, if it was announced, else `Closed` for the caller to
+/// look into.
+fn ended_or(over: &mut Option<(Ended, String)>) -> (Ended, Option<String>) {
+    match over.take() {
+        Some((ended, words)) => (ended, Some(words)),
+        None => (Ended::Closed, None),
     }
 }
 

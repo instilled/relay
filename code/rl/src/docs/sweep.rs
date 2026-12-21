@@ -45,8 +45,8 @@ pub const STATUS_ARGS: [&str; 8] = [
     "-z",
     "--untracked-files=all",
     "--",
-    "*.md",
-    "*.markdown",
+    ":(icase)*.md",
+    ":(icase)*.markdown",
 ];
 
 /// The markdown files changed or new in a checkout, each with when it last
@@ -263,9 +263,33 @@ mod tests {
                 "-z",
                 "--untracked-files=all",
                 "--",
-                "*.md",
-                "*.markdown"
+                ":(icase)*.md",
+                ":(icase)*.markdown"
             ]
+        );
+    }
+
+    #[test]
+    fn markdown_is_found_whatever_the_case_of_its_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        for f in ["a.md", "B.MD", "docs/c.Markdown", "main.rs"] {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        let mut got: Vec<_> = ask(&root).unwrap().into_iter().map(|(p, _)| p).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [root.join("B.MD"), root.join("a.md"), root.join("docs/c.Markdown")]
         );
     }
 }

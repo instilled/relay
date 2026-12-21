@@ -35,6 +35,10 @@ sessions:
     # the end's, which codex might not wait for as it exits (uncertain). So
     # hooks arrive out of order, several at once.
     async: true
+    # One app-server daemon runs every thread and sends all their hooks, so
+    # a hook's process is no one thread's: what Relay keeps of a thread by
+    # its process (its last reply) it keeps by thread too.
+    shared_process: true
     # A user-level hook runs only once trusted in codex's /hooks screen.
     # Uncertain: whether the codex installed (0.162) has hooks on by default
     # ([features] hooks), and whether SessionStart fires before the first

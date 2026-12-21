@@ -120,7 +120,11 @@ pub async fn start(home: &Home, start: Start) -> Result<Meta> {
 
     // A harness that reports through hooks of its own when held (Claude)
     // is passed them, and Relay's editor for ctrl+g where that is on.
-    let rl = || std::env::current_exe().context("locating this executable for hooks");
+    let rl = || {
+        rl_core::own_exe()
+            .map(Path::to_path_buf)
+            .context("locating this executable for hooks")
+    };
     let annotate = crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate);
     plan.argv = rl_detect::harness::held_argv(plan.profile, home, std::mem::take(&mut plan.argv), &rl, annotate)?;
 
@@ -212,8 +216,8 @@ async fn launch(
     let log_file = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
     let bin = rl_core::locate_bin("rl-session", SESSION_BIN_ENV);
     // ctrl+g annotate for a harness whose editor comes by the environment.
-    let annotate = std::env::current_exe()
-        .map(|rl| crate::annotate::annotate_env(home, plan.profile, &rl))
+    let annotate = rl_core::own_exe()
+        .map(|rl| crate::annotate::annotate_env(home, plan.profile, rl, ""))
         .unwrap_or_default();
     let mut cmd = tokio::process::Command::new(&bin);
     cmd.arg("--id")

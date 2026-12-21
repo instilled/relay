@@ -137,7 +137,10 @@ impl App {
                 // `↑↓` walk a line of several, and past its first or last
                 // line move on the list as ever.
                 KeyCode::Up | KeyCode::Down
-                    if k.modifiers.is_empty() && self.cmd.line.vertical(k.code == KeyCode::Up) =>
+                    if k.modifiers.is_empty() && {
+                        let rows = self.line_rows();
+                        self.cmd.line.vertical(k.code == KeyCode::Up, &rows)
+                    } =>
                 {
                     return self.retyped();
                 }

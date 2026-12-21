@@ -22,7 +22,6 @@ mod tests;
 
 use super::app::{App, Done};
 use super::line;
-use crate::mcp::{self, Recipient};
 use crate::md::anchor::{self, Anchor};
 use crate::md::{self, Doc};
 use crate::rows::{Line as ListLine, Names};
@@ -860,38 +859,40 @@ impl App {
             self.open_targets();
             return self.say("send the notes to whom? · pick a session, then s");
         };
-        let address = Names::new(&self.config.list.names).title(row).to_string();
-        let to = Recipient::of_row(&self.home, &self.rows, row, &address);
         let text = if self.on_reply {
             notes::reply_mail_text(&drafts)
         } else {
             notes::mail_text(&shown_path(&r.path, &row.cwd), &drafts)
         };
         let ids: Vec<String> = drafts.iter().map(|n| n.id.clone()).collect();
-        let (home, doc, harnesses) = (self.home.clone(), r.path.clone(), self.harnesses);
-        self.say(format!("sending {} note{} to {address}…", ids.len(), plural(ids.len())));
-        self.work.spawn_blocking(move || {
-            let all: mcp::Harnesses = Box::new(harnesses);
-            match mcp::deliver(&home, &all, to, mcp::FROM_LIST, "relay", &text) {
-                Ok(said) => {
-                    let now = jiff::Timestamp::now();
-                    let kept = notes::change(&home, &doc, |ns| {
-                        for n in ns.iter_mut().filter(|n| ids.contains(&n.id)) {
-                            n.state = State::Sent;
-                            n.sent_to = Some(address.clone());
-                            n.sent_at = Some(now);
+        let (row, doc) = (row.clone(), r.path.clone());
+        let n = ids.len();
+        self.mail_row(
+            &row,
+            text,
+            |address| format!("sending {n} note{} to {address}…", plural(n)),
+            move |sent| {
+                let (home, address) = (sent.home, sent.address);
+                match sent.result {
+                    Ok(said) => {
+                        let now = jiff::Timestamp::now();
+                        let kept = notes::change(&home, &doc, |ns| {
+                            for n in ns.iter_mut().filter(|n| ids.contains(&n.id)) {
+                                n.state = State::Sent;
+                                n.sent_to = Some(address.clone());
+                                n.sent_at = Some(now);
+                            }
+                        });
+                        let rest = said.strip_prefix(&format!("sent to {address}")).unwrap_or("");
+                        match kept {
+                            Ok(()) => Done::said(format!("sent {n} note{} to {address}{rest}", plural(n))),
+                            Err(e) => Done::said(format!("sent {n} to {address}, but not marked sent: {e}")),
                         }
-                    });
-                    let rest = said.strip_prefix(&format!("sent to {address}")).unwrap_or("");
-                    let n = ids.len();
-                    match kept {
-                        Ok(()) => Done::said(format!("sent {n} note{} to {address}{rest}", plural(n))),
-                        Err(e) => Done::said(format!("sent {n} to {address}, but not marked sent: {e}")),
                     }
+                    Err(e) => Done::said(format!("notes not sent: {e}")),
                 }
-                Err(e) => Done::said(format!("notes not sent: {e}")),
-            }
-        });
+            },
+        );
     }
 }
 
@@ -920,11 +921,11 @@ impl App {
             Some(ListLine::Session(r)) => r.clone(),
             _ => return self.say(NO_REPLIES),
         };
-        let annotate = crate::rows::registry()
+        let profile = crate::rows::registry()
             .profile(&row.harness)
-            .filter(|_| row.kind == rl_core::state::RunKind::Agent)
-            .and_then(|p| p.annotate.clone());
-        let Some(a) = annotate else {
+            .filter(|_| row.kind == rl_core::state::RunKind::Agent);
+        let shared = profile.is_some_and(|p| p.shared_process());
+        let Some(a) = profile.and_then(|p| p.annotate.clone()) else {
             return self.say(NO_REPLIES);
         };
         let none = if self.config.setup.annotate {
@@ -935,14 +936,8 @@ impl App {
         let Some(pid) = row.pid else {
             return self.say(none);
         };
-        let text = match replies::reply(
-            &self.home,
-            &row.harness,
-            pid,
-            &row.session.session_id,
-            &a,
-            crate::annotate::started(pid),
-        ) {
+        let thread = shared.then_some(row.session.session_id.as_str());
+        let text = match replies::reply(&self.home, &row.harness, pid, thread, &a, crate::annotate::started(pid)) {
             Ok(t) => t,
             Err(Unread::None) => return self.say(none),
             Err(Unread::Drift(why)) => {
@@ -956,7 +951,7 @@ impl App {
                 return self.say(said);
             }
         };
-        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, pid, &row.session.session_id, &text) {
+        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, pid, thread, &text) {
             Ok(c) => c,
             Err(e) => return self.say(format!("its last reply could not be kept to read: {e:#}")),
         };

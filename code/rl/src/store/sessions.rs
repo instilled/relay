@@ -2,7 +2,7 @@
 //! There is no registry: the folders are the truth, and a session's liveness is
 //! read from its files and its socket.
 
-use super::state::{self, HookState, Said};
+use super::state::{self, HookState};
 use anyhow::{Result, bail};
 use jiff::Timestamp;
 use rl_core::Home;
@@ -82,11 +82,7 @@ impl Held {
     pub fn current(&self) -> Option<Current> {
         match (&self.hook, &self.state) {
             (Some(h), s) if s.as_ref().is_none_or(|s| h.at > s.at) => Some(Current {
-                state: match h.state {
-                    Said::Idle => RunState::Idle,
-                    Said::Busy => RunState::Working,
-                    Said::Waiting => RunState::NeedsInput,
-                },
+                state: h.state.into(),
                 detail: h.detail.clone(),
                 exact: true,
                 confidence: Confidence::Exact,
@@ -236,19 +232,6 @@ pub fn list(home: &Home) -> Vec<Held> {
     out
 }
 
-pub(crate) fn pid_alive(pid: u32) -> bool {
-    use nix::errno::Errno;
-    use nix::sys::signal::kill;
-    use nix::unistd::Pid;
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    match kill(Pid::from_raw(pid), None) {
-        Ok(()) => true,
-        Err(e) => e == Errno::EPERM,
-    }
-}
-
 /// Removes lost sessions whose holder is gone: its pid is dead, or was never
 /// recorded and the session is older than a minute; and folders left without
 /// a `meta.json` past the claim grace.
@@ -271,21 +254,21 @@ pub fn sweep(home: &Home) {
             continue;
         }
         let gone = match held.meta.holder_pid {
-            Some(pid) => !pid_alive(pid),
+            Some(pid) => !rl_core::pid_alive(pid),
             None => {
                 let started = Timestamp::now().duration_since(held.meta.started);
                 started.as_secs() >= NO_PID_GRACE.as_secs() as i64
             }
         };
         if gone {
-            discard(&held.dir, &held.meta);
+            discard(home, &held.dir, &held.meta);
         }
     }
 }
 
 /// Removes a session's folder; refuses while its holder is live.
 pub fn remove(home: &Home, name: &str) -> Result<()> {
-    if name.is_empty() || name.contains('/') || name.starts_with('.') {
+    if !rl_core::is_component(name) {
         bail!("no such session: {name}");
     }
     let dir = home.session_dir(name);
@@ -304,6 +287,7 @@ pub fn remove(home: &Home, name: &str) -> Result<()> {
         discard_socket(&dir, m);
     }
     remove_dir(&dir)?;
+    forget_kept(home, name);
     Ok(())
 }
 
@@ -325,10 +309,27 @@ fn remove_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Deletes a session's folder, and its socket when that lives elsewhere (the
-/// long-home fallback from `Home::session_socket_for`).
-fn discard(dir: &Path, meta: &Meta) {
+/// long-home fallback from `Home::session_socket_for`), and what else was
+/// kept of it (`forget_kept`).
+fn discard(home: &Home, dir: &Path, meta: &Meta) {
     discard_socket(dir, meta);
     let _ = std::fs::remove_dir_all(dir);
+    forget_kept(home, &meta.name);
+}
+
+/// What Relay kept of the held session `name` outside its folder, let go of
+/// with it: its mail folder (waiting, delivered, who waits) and what the list
+/// kept for its row (`r:<name>`: name, colour, pin, place). A session `claim`
+/// later gives the same name is a new one and inherits none of it.
+fn forget_kept(home: &Home, name: &str) {
+    let _ = std::fs::remove_dir_all(home.mail_dir().join(super::mail::component(name)));
+    if let Ok(mut config) = crate::config::Config::load(home) {
+        let was = config.list.clone();
+        config.list.forget(&crate::sources::RowKey::Held(name).to_string());
+        if config.list != was {
+            let _ = config.save(home);
+        }
+    }
 }
 
 fn discard_socket(dir: &Path, meta: &Meta) {
@@ -340,6 +341,7 @@ fn discard_socket(dir: &Path, meta: &Meta) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::state::Said;
     use std::os::unix::net::UnixListener;
 
     fn home() -> (tempfile::TempDir, Home) {
@@ -546,6 +548,42 @@ mod tests {
         assert!(!lost.exists());
         assert!(remove(&home, "lost").is_err());
         assert!(remove(&home, "../x").is_err());
+    }
+
+    #[test]
+    fn remove_and_sweep_forget_its_mail_and_its_row_so_a_new_session_of_its_name_starts_clean() {
+        use crate::config::Config;
+        use crate::store::mail;
+        let (_t, home) = home();
+        let keep = |name: &str| {
+            mail::arm(&home, name, 1).unwrap();
+            let mut c = Config::load(&home).unwrap();
+            let key = format!("r:{name}");
+            c.list.names.insert(key.clone(), "my title".into());
+            c.list.colors.insert(key.clone(), "red".into());
+            c.list.pins.push(key);
+            c.save(&home).unwrap();
+        };
+        let kept = |name: &str| {
+            let key = format!("r:{name}");
+            let c = Config::load(&home).unwrap();
+            home.mail_dir().join(mail::component(name)).exists()
+                || c.list.names.contains_key(&key)
+                || c.list.colors.contains_key(&key)
+                || c.list.pins.contains(&key)
+        };
+        session(&home, "removed", None);
+        keep("removed");
+        session(&home, "swept", Some(dead_pid()));
+        keep("swept");
+        keep("other");
+        assert!(kept("removed") && kept("swept"));
+
+        remove(&home, "removed").unwrap();
+        assert!(!kept("removed"));
+        sweep(&home);
+        assert!(!kept("swept"));
+        assert!(kept("other"), "another's are kept");
     }
 
     #[test]

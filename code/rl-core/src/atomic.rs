@@ -1,8 +1,10 @@
 //! One way to write a file so a reader never sees half of it: write
 //! `.<file name>.<pid>.<n>.tmp` beside it (unique per write, so writers of the
-//! same path never share a tmp), fsync, rename over the target.
+//! same path never share a tmp), fsync, rename over the target. And one way
+//! to change a file several processes may change at once: under `locked`.
 
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,6 +12,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_as(path, bytes, false)
+}
+
+/// `write`, the file 0600 whatever mode it had: for what holds a reply.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_as(path, bytes, true)
+}
+
+fn write_as(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let tmp = path.with_file_name(format!(
         ".{}.{}.{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -25,7 +36,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
-        if let Ok(was) = std::fs::metadata(path) {
+        if !private && let Ok(was) = std::fs::metadata(path) {
             f.set_permissions(std::fs::Permissions::from_mode(was.permissions().mode() & 0o7777))?;
         }
         f.write_all(bytes)?;
@@ -39,11 +50,45 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Runs `f` holding an exclusive lock (`flock`) on `<path>.lock`, beside
+/// `path`: so a load-change-save of `path` by several processes at once
+/// loses none of their changes (the atomic write alone keeps a file whole,
+/// not every writer's change). The lock file stays; the lock goes with `f`.
+pub fn locked<T>(path: &Path, f: impl FnOnce() -> T) -> io::Result<T> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let lock_path = path.with_file_name(name);
+    if let Some(dir) = lock_path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path)?;
+    lock.lock()?;
+    Ok(f())
+}
+
 /// Pretty JSON with a trailing newline.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     write(path, &bytes)
+}
+
+/// The JSON in `path`; `Ok(None)` when there is no such file. One that does
+/// not read as a `T` is an `InvalidData` error.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -111,6 +156,43 @@ mod tests {
         std::fs::set_permissions(&x, std::fs::Permissions::from_mode(0o755)).unwrap();
         write(&x, b"two").unwrap();
         assert_eq!(mode(&x), 0o755);
+        write_private(&x, b"three").unwrap();
+        assert_eq!(mode(&x), 0o600, "a private write makes it 0600");
+        assert_eq!(std::fs::read(&x).unwrap(), b"three");
+    }
+
+    #[test]
+    fn changes_made_under_the_lock_at_once_are_all_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("n.json");
+        write_json(&p, &0u64).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..25 {
+                        locked(&p, || {
+                            let n: u64 = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+                            write_json(&p, &(n + 1)).unwrap();
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        let n: u64 = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(n, 200);
+        assert!(tmp.path().join("n.json.lock").is_file());
+    }
+
+    #[test]
+    fn json_read_back_is_none_when_missing_and_an_error_when_bad() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("a.json");
+        assert_eq!(read_json::<u32>(&p).unwrap(), None);
+        write_json(&p, &7u32).unwrap();
+        assert_eq!(read_json::<u32>(&p).unwrap(), Some(7));
+        write(&p, b"{").unwrap();
+        assert_eq!(read_json::<u32>(&p).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

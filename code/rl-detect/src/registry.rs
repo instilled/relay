@@ -307,6 +307,15 @@ pub const SESSION: &str = "{session}";
 pub const PROMPT: &str = "{prompt}";
 
 impl Profile {
+    /// Whether one of its processes runs several of its sessions at once
+    /// (`UserHooks::shared_process`).
+    pub fn shared_process(&self) -> bool {
+        self.sessions
+            .as_ref()
+            .and_then(|s| s.hooks.as_ref())
+            .is_some_and(|h| h.shared_process)
+    }
+
     /// The arguments that hand it `prompt` as it starts, as its `prompt`
     /// says; nothing for an empty one.
     pub fn prompt_args(&self, prompt: &str) -> Vec<String> {
@@ -555,14 +564,17 @@ fn check_icon(name: &str, icon: String) -> Result<String> {
 }
 
 fn parse_color(name: &str, s: &str) -> Result<(u8, u8, u8)> {
-    let hex = s
+    hex_rgb(s).with_context(|| format!("{name}.yaml: color `{s}` is not #rrggbb"))
+}
+
+/// `#rrggbb` as its three bytes: six hex digits exactly, and nothing else
+/// (no sign, no space, no shorthand).
+pub fn hex_rgb(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s
         .strip_prefix('#')
-        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    let Some(h) = hex else {
-        bail!("{name}.yaml: color `{s}` is not #rrggbb")
-    };
-    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap();
-    Ok((byte(0), byte(2), byte(4)))
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((byte(0)?, byte(2)?, byte(4)?))
 }
 
 fn compile_patterns(name: &str, base: &Patterns, file: Option<&PatternsFile>) -> Result<Patterns> {
@@ -627,6 +639,17 @@ mod tests {
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn hex_colours_are_six_hex_digits_and_nothing_else() {
+        assert_eq!(hex_rgb("#ff8800"), Some((0xFF, 0x88, 0x00)));
+        assert_eq!(hex_rgb("#FF8800"), Some((0xFF, 0x88, 0x00)));
+        for bad in [
+            "", "#", "#fff", "#ff88001", "#gg0000", "ff8800", "#+f+f+f", "#-1ff00", "# ff 00", "#ééé",
+        ] {
+            assert_eq!(hex_rgb(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

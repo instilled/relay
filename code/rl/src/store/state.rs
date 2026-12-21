@@ -3,7 +3,6 @@
 //! Relay keeps its word in its own folder (`sessions/<name>/hook.json`)
 //! instead; both are a `HookState`.
 
-use super::sessions::pid_alive;
 use jiff::{SignedDuration, Timestamp};
 use rl_core::Home;
 use serde::{Deserialize, Serialize};
@@ -23,6 +22,29 @@ pub enum Said {
     Idle,
     Busy,
     Waiting,
+}
+
+/// What an event's hook says of how its session stands, as kept.
+impl From<rl_detect::sessions::Status> for Said {
+    fn from(status: rl_detect::sessions::Status) -> Self {
+        use rl_detect::sessions::Status;
+        match status {
+            Status::Idle => Self::Idle,
+            Status::Busy => Self::Busy,
+            Status::Waiting => Self::Waiting,
+        }
+    }
+}
+
+/// How a session its hooks told of stands on the list: exactly so.
+impl From<Said> for rl_core::state::RunState {
+    fn from(said: Said) -> Self {
+        match said {
+            Said::Idle => Self::Idle,
+            Said::Busy => Self::Working,
+            Said::Waiting => Self::NeedsInput,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,17 +68,13 @@ pub struct HookState {
 
 /// `state/<agent>/<session_id>.json`; None where either would leave `state/`.
 pub fn path(home: &Home, agent: &str, session_id: &str) -> Option<PathBuf> {
-    let safe = |s: &str| !s.is_empty() && !s.contains(['/', '\\', '\0']) && !s.starts_with('.');
-    (safe(agent) && safe(session_id)).then(|| home.state_dir().join(agent).join(format!("{session_id}.json")))
+    (rl_core::is_component(agent) && rl_core::is_component(session_id))
+        .then(|| home.state_dir().join(agent).join(format!("{session_id}.json")))
 }
 
 /// `Ok(None)` when the file does not exist.
 pub fn read(path: &Path) -> io::Result<Option<HookState>> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    rl_core::atomic::read_json(path)
 }
 
 pub fn write(path: &Path, s: &HookState) -> io::Result<()> {
@@ -80,7 +98,7 @@ fn stands(s: &HookState, now: Timestamp, alive: impl Fn(u32) -> bool) -> bool {
 /// Every hooked session that still stands, by agent and id. Files of the
 /// ones that do not are deleted; a file that does not read is left alone.
 pub fn list(home: &Home, now: Timestamp) -> Vec<HookState> {
-    list_with(home, now, pid_alive)
+    list_with(home, now, rl_core::pid_alive)
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
@@ -125,6 +143,21 @@ fn list_with(home: &Home, now: Timestamp, alive: impl Fn(u32) -> bool) -> Vec<Ho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_hooks_say_reads_the_same_kept_and_listed() {
+        use rl_core::state::RunState;
+        use rl_detect::sessions::Status;
+        let all = [
+            (Status::Idle, Said::Idle, RunState::Idle),
+            (Status::Busy, Said::Busy, RunState::Working),
+            (Status::Waiting, Said::Waiting, RunState::NeedsInput),
+        ];
+        for (status, said, state) in all {
+            assert_eq!(Said::from(status), said);
+            assert_eq!(RunState::from(said), state);
+        }
+    }
 
     fn put(home: &Home, id: &str, cwd: &Path, pid: Option<u32>, at: Timestamp) -> PathBuf {
         let p = path(home, "claude", id).unwrap();

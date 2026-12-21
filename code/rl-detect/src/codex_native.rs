@@ -732,7 +732,7 @@ pub fn compat(bin: &Path) -> Option<Compat> {
         kept.insert(key, compat.clone());
         if let Ok(text) = serde_json::to_vec_pretty(&kept) {
             let _ = std::fs::create_dir_all(&dir);
-            let _ = crate::drift::write_atomic(&dir.join(COMPAT_FILE), &text);
+            let _ = rl_core::atomic::write(&dir.join(COMPAT_FILE), &text);
         }
     }
     compat
@@ -1302,7 +1302,7 @@ impl<R: Read, W: Write> Ws<R, W> {
                 }
                 n => u64::from(n),
             };
-            if n + message.len() as u64 > MAX_MESSAGE {
+            if n.checked_add(message.len() as u64).is_none_or(|all| all > MAX_MESSAGE) {
                 bail!("the app-server sent a message larger than {MAX_MESSAGE} bytes");
             }
             let mut mask = [0u8; 4];
@@ -1912,6 +1912,31 @@ mod tests {
         assert!(h.actions(&s).stop, "the rest goes on");
         let (_, again) = crate::drift::capture(|| h.rename(&s, "y"));
         assert!(again.is_empty(), "checked once per binary");
+    }
+
+    #[test]
+    fn a_frame_too_large_to_count_is_refused_not_allocated() {
+        let read = |frames: Vec<u8>| {
+            Ws {
+                r: BufReader::new(&frames[..]),
+                w: std::io::sink(),
+            }
+            .recv()
+        };
+        let mut huge = vec![0x81, 127];
+        huge.extend(u64::MAX.to_be_bytes());
+        let e = read(huge).unwrap_err();
+        assert!(e.to_string().contains("larger than"), "{e}");
+        // The second frame's length alone fits; with the first it overflows.
+        let mut tail = vec![0x01, 1, b'a', 0x80, 127];
+        tail.extend((u64::MAX - 1).to_be_bytes());
+        let e = read(tail).unwrap_err();
+        assert!(e.to_string().contains("larger than"), "{e}");
+        let mut over = vec![0x81, 127];
+        over.extend((MAX_MESSAGE + 1).to_be_bytes());
+        assert!(read(over).is_err());
+        let e = read(vec![0x81, 2, b'h', b'i']).unwrap();
+        assert_eq!(e, "hi");
     }
 
     #[test]

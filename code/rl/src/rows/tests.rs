@@ -1268,3 +1268,16 @@ fn a_row_stands_under_the_named_folder_else_its_repo_root_else_its_own_folder() 
     let heads = lines.iter().filter(|l| matches!(l, Line::Group(_))).count();
     assert_eq!((keys(&lines)[0].as_str(), heads), ("[all]", 1));
 }
+
+#[test]
+fn a_bare_repositorys_folder_is_named_without_its_git() {
+    let none = BTreeMap::new();
+    let names = Names::new(&none);
+    assert_eq!(names.workspace(Path::new("/code/app.git")), "app");
+    assert_eq!(names.workspace(Path::new("/code/app")), "app");
+    assert_eq!(
+        names.workspace(Path::new("/code/.git")),
+        ".git",
+        "nothing but .git stays"
+    );
+}

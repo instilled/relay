@@ -426,13 +426,13 @@ pub async fn rm(home: &Home, name: &str) -> Result<()> {
 /// row has to exist; a harness's own cannot be told without asking the
 /// harness, so its key is taken as given.
 pub fn row_key(home: &Home, name: &str) -> Result<String> {
+    use crate::sources::RowKey;
     if sessions::list(home).iter().any(|h| h.meta.name == name) {
-        return Ok(format!("r:{name}"));
+        return Ok(RowKey::Held(name).to_string());
     }
-    let mut parts = name.splitn(3, ':');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some("n"), Some(h), Some(id)) if !h.is_empty() && !id.is_empty() => Ok(name.to_string()),
-        (Some("o"), Some(agent), Some(id)) => {
+    match RowKey::parse(name) {
+        Some(RowKey::Own { .. }) => Ok(name.to_string()),
+        Some(RowKey::Elsewhere { harness: agent, id }) => {
             let hooked = crate::store::state::list(home, Timestamp::now());
             if hooked.iter().any(|s| s.agent == agent && s.session_id == id) {
                 Ok(name.to_string())

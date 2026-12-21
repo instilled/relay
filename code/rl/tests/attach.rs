@@ -213,9 +213,18 @@ async fn an_ended_session_whose_holder_lingers_is_attached_to_and_the_exit_file_
     let Opened::Holder(hello, session) = open(&dir, &meta).await.unwrap() else {
         panic!("the holder lingers; the socket answers");
     };
+    // Its last screen stays up until the detach key, typed a while in.
+    const HOLD: Duration = Duration::from_millis(800);
     let r = {
-        let (_keep_open, stdin) = tokio::io::duplex(64);
+        let (mut keys, stdin) = tokio::io::duplex(64);
+        tokio::spawn(async move {
+            tokio::time::sleep(HOLD).await;
+            keys.write_all(b"\x1c").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(keys);
+        });
         let (_sizes_tx, sizes) = mpsc::channel(1);
+        let began = std::time::Instant::now();
         let mut out = Vec::new();
         let view = View {
             name: &meta.name,
@@ -231,10 +240,13 @@ async fn an_ended_session_whose_holder_lingers_is_attached_to_and_the_exit_file_
         .await
         .expect("came back")
         .unwrap();
+        assert!(began.elapsed() >= HOLD, "left before the detach key");
         (ended, String::from_utf8_lossy(&out).into_owned())
     };
     assert!(r.1.contains("last-screen"), "{}", r.1);
     assert!(matches!(r.0, Ended::Exit { code: 3, .. }), "{:?}", r.0);
+    assert!(r.1.contains("ended (exit 3)"), "{}", r.1);
+    assert!(!r.1.contains("detached"), "{}", r.1);
 
     // Let the holder go; then only the exit file is left to say. (`close`
     // waits for the holder to hang up, so the ask is never lost to it.)

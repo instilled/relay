@@ -93,7 +93,10 @@ Relay never types into a session, and it never reads one's screen to act: it use
 harness's documented commands and its hooks.
 
 The sender is known automatically in a session Relay holds and in Claude. A Codex agent passes its
-own address (`from`, `as`): tell it which row it is if it asks.
+own address (`from`, `as`): tell it which row it is if it asks. Relay cannot check that address, so
+it takes only one that could be the agent's: a session of its own harness that Relay does not hold
+(one it holds knows its own agent). Any other session's address is refused, so no agent reads the
+mail of, or writes as, a session of another harness or one Relay holds, and none writes as `you`.
 
 ## Use cases
 
