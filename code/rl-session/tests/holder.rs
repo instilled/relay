@@ -308,6 +308,43 @@ async fn signal_reaches_child() {
     wait_gone(&h.socket, hello.holder_pid).await;
 }
 
+/// Once the run has ended its pid and process group are no longer the run's:
+/// a client's signal to a lingering holder is dropped. A process the run left
+/// behind in its group — ignoring the hangup its leader's exit sends — shows it:
+/// it survives the signal that would have reached it while the run was live.
+#[tokio::test]
+async fn a_signal_after_the_exit_is_dropped() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("leave-one-behind");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ntrap '' HUP\nsleep 1000 </dev/null >/dev/null 2>&1 &\necho \"left $!.\"\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let h = start_argv(60, &[], &script);
+    let (hello, mut s) = attach(&h, true).await;
+    let out = read_until(&mut s, ".").await;
+    assert_eq!(read_exit(&mut s).await.code, 0);
+    let left: u32 = out
+        .split("left ")
+        .nth(1)
+        .and_then(|r| r.split('.').next())
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no pid in {out:?}"));
+    assert!(alive(left), "the left-behind process should be running");
+
+    s.signal(15).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let survived = alive(left);
+    let _ = kill(Pid::from_raw(left as i32), nix::sys::signal::Signal::SIGKILL);
+    assert!(survived, "a signal after the exit must not reach the run's old group");
+    s.close().await.unwrap();
+    wait_gone(&h.socket, hello.holder_pid).await;
+}
+
 #[tokio::test]
 async fn lingers_then_leaves() {
     let h = start(1);
