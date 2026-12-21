@@ -70,7 +70,7 @@ pub fn waiting(home: &Home, key: &str) -> Vec<Message> {
     files.sort();
     files
         .iter()
-        .filter_map(|p| serde_json::from_slice(&std::fs::read(p).ok()?).ok())
+        .filter_map(|p| rl_core::atomic::read_json(p).ok().flatten())
         .collect()
 }
 
@@ -295,10 +295,7 @@ pub fn claim(home: &Home, key: &str) -> io::Result<Claimed> {
     let mut claimed = Claimed::default();
     for path in files {
         let Some(c) = claim_file(&path) else { continue };
-        match std::fs::read(&c)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Message>(&b).ok())
-        {
+        match rl_core::atomic::read_json::<Message>(&c).ok().flatten() {
             Some(m) => {
                 claimed.messages.push(m);
                 claimed.files.push((c, path));
@@ -331,7 +328,7 @@ pub fn recent(home: &Home, key: &str, now: Timestamp) -> Vec<Message> {
         .unwrap_or_default()
         .iter()
         .filter(|p| delivered_at(p).is_some_and(|at| now.duration_since(at) <= KEPT))
-        .filter_map(|p| serde_json::from_slice(&std::fs::read(p).ok()?).ok())
+        .filter_map(|p| rl_core::atomic::read_json(p).ok().flatten())
         .collect();
     got.sort_by_key(|m: &Message| m.at);
     got

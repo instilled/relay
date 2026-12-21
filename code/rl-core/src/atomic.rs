@@ -4,6 +4,7 @@
 //! to change a file several processes may change at once: under `locked`.
 
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +77,18 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     write(path, &bytes)
+}
+
+/// The JSON in `path`; `Ok(None)` when there is no such file. One that does
+/// not read as a `T` is an `InvalidData` error.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +182,17 @@ mod tests {
         let n: u64 = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(n, 200);
         assert!(tmp.path().join("n.json.lock").is_file());
+    }
+
+    #[test]
+    fn json_read_back_is_none_when_missing_and_an_error_when_bad() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("a.json");
+        assert_eq!(read_json::<u32>(&p).unwrap(), None);
+        write_json(&p, &7u32).unwrap();
+        assert_eq!(read_json::<u32>(&p).unwrap(), Some(7));
+        write(&p, b"{").unwrap();
+        assert_eq!(read_json::<u32>(&p).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

@@ -28,11 +28,7 @@ pub fn write_state_file(path: &Path, s: &StateFile) -> io::Result<()> {
 
 /// `Ok(None)` when the file does not exist yet.
 pub fn read_state_file(path: &Path) -> io::Result<Option<StateFile>> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    rl_core::atomic::read_json(path)
 }
 
 #[cfg(test)]

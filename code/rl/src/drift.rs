@@ -72,9 +72,9 @@ fn events_file(dir: &Path) -> PathBuf {
 
 /// Every event kept, the oldest first.
 pub fn load(dir: &Path) -> Vec<Event> {
-    std::fs::read(events_file(dir))
+    rl_core::atomic::read_json(&events_file(dir))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .flatten()
         .unwrap_or_default()
 }
 

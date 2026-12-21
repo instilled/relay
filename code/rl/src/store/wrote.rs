@@ -62,9 +62,9 @@ pub fn held_path(home: &Home, name: &str) -> PathBuf {
 /// The files in `file`, newest first; none where there is none, or it does
 /// not read.
 pub fn load(file: &Path) -> Vec<Wrote> {
-    let mut files = std::fs::read(file)
+    let mut files = rl_core::atomic::read_json::<File>(file)
         .ok()
-        .and_then(|b| serde_json::from_slice::<File>(&b).ok())
+        .flatten()
         .map(|f| f.files)
         .unwrap_or_default();
     files.sort_by_key(|w| std::cmp::Reverse(w.at));
@@ -94,9 +94,9 @@ pub fn record(file: &Path, mut w: Wrote) -> io::Result<()> {
 pub type Reads = BTreeMap<PathBuf, Timestamp>;
 
 pub fn reads(home: &Home) -> Reads {
-    std::fs::read(home.read_json())
+    rl_core::atomic::read_json(&home.read_json())
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .flatten()
         .unwrap_or_default()
 }
 

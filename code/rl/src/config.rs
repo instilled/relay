@@ -13,7 +13,6 @@ use rl_detect::Registry;
 use rl_detect::registry::find_bin;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -393,9 +392,9 @@ impl Config {
     /// The file in `home`, or the defaults where there is none.
     pub fn load(home: &Home) -> Result<Config> {
         let path = home.config_json();
-        let file: File = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{}", path.display()))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => File {
+        let file: File = match rl_core::atomic::read_json(&path).with_context(|| format!("{}", path.display()))? {
+            Some(file) => file,
+            None => File {
                 schema: None,
                 harnesses: None,
                 badges: default_badges(),
@@ -404,7 +403,6 @@ impl Config {
                 keys: KeysFile::default(),
                 reader: ReaderPrefs::default(),
             },
-            Err(e) => return Err(e).with_context(|| format!("{}", path.display())),
         };
         file.reader
             .check()

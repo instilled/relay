@@ -145,15 +145,7 @@ fn json_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The notes on `doc`; none where there are none yet.
 pub fn load(home: &Home, doc: &Path) -> io::Result<Vec<Note>> {
-    read(&file_of(home, doc)).map(|f| f.map(|f| f.notes).unwrap_or_default())
-}
-
-fn read(path: &Path) -> io::Result<Option<File>> {
-    match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    rl_core::atomic::read_json::<File>(&file_of(home, doc)).map(|f| f.map(|f| f.notes).unwrap_or_default())
 }
 
 /// Keeps `notes` as the notes on `doc`: none, and its file goes.
@@ -196,7 +188,7 @@ pub fn all(home: &Home) -> Vec<(PathBuf, Vec<Note>)> {
     json_files(&home.notes_dir(), &mut files);
     let mut out: Vec<(PathBuf, Vec<Note>)> = files
         .iter()
-        .filter_map(|p| read(p).ok().flatten())
+        .filter_map(|p| rl_core::atomic::read_json::<File>(p).ok().flatten())
         .map(|f| (f.path, f.notes))
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));

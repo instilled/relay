@@ -189,8 +189,7 @@ pub fn version(bin: &Path) -> Option<String> {
     let file = dir().map(|d| d.join("versions.json"));
     let mut kept: HashMap<String, String> = file
         .as_ref()
-        .and_then(|f| std::fs::read(f).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|f| rl_core::atomic::read_json(f).ok().flatten())
         .unwrap_or_default();
     let v = match kept.get(&key) {
         Some(v) => v.clone(),

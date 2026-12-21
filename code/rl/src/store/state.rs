@@ -51,11 +51,7 @@ pub fn path(home: &Home, agent: &str, session_id: &str) -> Option<PathBuf> {
 
 /// `Ok(None)` when the file does not exist.
 pub fn read(path: &Path) -> io::Result<Option<HookState>> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    rl_core::atomic::read_json(path)
 }
 
 pub fn write(path: &Path, s: &HookState) -> io::Result<()> {

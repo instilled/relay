@@ -30,11 +30,7 @@ pub fn write_exit_file(path: &Path, exit: &Exit) -> io::Result<()> {
 
 /// `Ok(None)` when the file does not exist yet.
 pub fn read_exit_file(path: &Path) -> io::Result<Option<Exit>> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    rl_core::atomic::read_json(path)
 }
 
 /// Name for a Unix signal number, matching what `portable-pty` reports.

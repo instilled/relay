@@ -81,9 +81,9 @@ pub fn whats_new(home: &Home) -> PathBuf {
 }
 
 pub fn load(home: &Home) -> State {
-    std::fs::read(state_file(home))
+    rl_core::atomic::read_json(&state_file(home))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .flatten()
         .unwrap_or_default()
 }
 
