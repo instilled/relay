@@ -2659,6 +2659,63 @@ async fn shift_or_alt_enter_adds_a_line_and_enter_starts_it_whole() {
 }
 
 #[tokio::test]
+async fn a_long_line_wraps_on_the_command_line_and_the_caret_follows() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let words = "word ".repeat(40);
+    typed(&mut app, words.trim_end());
+    // 100 wide: 94 columns for the text, so 200 of it stand on three rows.
+    assert_eq!(app.line_h(100), 3);
+    let rows = screen(&app, 100, 30);
+    let at = rows.iter().rposition(|r| r.contains('❯')).expect("the prompt");
+    assert!(rows[at].starts_with(" ❯ word word"), "{}", rows[at]);
+    assert!(rows[at + 1].starts_with("   word word"), "{}", rows[at + 1]);
+    assert!(rows[at + 2].starts_with("   word word"), "{}", rows[at + 2]);
+    assert!(
+        rows[at + 3].starts_with("───"),
+        "the separator under it: {}",
+        rows[at + 3]
+    );
+    // Nothing typed is cut for what it would start.
+    let text: String = rows[at..at + 3]
+        .iter()
+        .map(|r| r[r.char_indices().nth(3).unwrap().0..].to_string())
+        .collect();
+    assert_eq!(text.split_whitespace().count(), 40, "{text}");
+    // Past LINE_MOST rows, the rows follow the caret.
+    typed(&mut app, &format!(" {}", "word ".repeat(100).trim_end()));
+    assert_eq!(app.line_h(100), super::draw::LINE_MOST as u16);
+    let rows = screen(&app, 100, 30);
+    let at = rows
+        .iter()
+        .rposition(|r| r.contains('⋮'))
+        .expect("rows above out of sight");
+    assert!(
+        rows[at + 4].trim_end().ends_with("word"),
+        "the caret's row: {}",
+        rows[at + 4]
+    );
+}
+
+#[tokio::test]
+async fn ctrl_a_and_ctrl_e_keep_to_the_line_the_cursor_is_on() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    typed(&mut app, "fix the login");
+    key_with(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    typed(&mut app, "and the logout");
+    ctrl(&mut app, 'a');
+    assert_eq!(app.cmd.line.cursor(), 14, "the start of the second line");
+    ctrl(&mut app, 'e');
+    assert_eq!(app.cmd.line.cursor(), 28, "its end");
+    press(&mut app, KeyCode::Up);
+    ctrl(&mut app, 'e');
+    assert_eq!(app.cmd.line.cursor(), 13, "the end of the first");
+    ctrl(&mut app, 'a');
+    assert_eq!(app.cmd.line.cursor(), 0);
+}
+
+#[tokio::test]
 async fn a_paste_keeps_its_newlines_on_the_command_line_and_not_in_the_search() {
     let f = fixture();
     let mut app = list(&f).await;
@@ -3672,7 +3729,7 @@ async fn the_reply_box_says_a_permission_prompt_is_attached_to() {
 fn foot_edge(app: &App) -> String {
     let rows = screen(app, 100, 30);
     let at = rows.iter().rposition(|r| r.contains('❯')).expect("the prompt");
-    rows[at + app.line_h() as usize].trim_end().to_string()
+    rows[at + app.line_h(100) as usize].trim_end().to_string()
 }
 
 #[tokio::test]

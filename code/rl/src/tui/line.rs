@@ -1,6 +1,8 @@
 //! The search's line (`^f`): one line of text, edited where it stands. The
 //! usual editing keys work: `^e` to the end (`^a` is the agents' filter;
-//! the command line takes `home` and `end`), `^u` `^k` to cut to them, `^w` the word behind (to the last space, as a shell does), and by
+//! the command line takes `home` and `end`), `^u` `^k` to cut to them — in
+//! the command line's text of several lines, `^a` `^e` `^u` `^k` keep to the
+//! line the cursor is on — `^w` the word behind (to the last space, as a shell does), and by
 //! word — alt or ctrl with `←`/`→`, `alt-b`/`alt-f`, `alt-backspace`,
 //! `alt-delete`/`alt-d` — where a word ends at anything that is not a letter
 //! or a digit, so a path stops at its slashes. `↑`/`↓` and `home`/`end` are
@@ -185,13 +187,18 @@ impl Line {
             KeyCode::Char('f') if alt => self.cursor = self.word_right(),
             KeyCode::Left => self.cursor = self.before().unwrap_or(0),
             KeyCode::Right => self.cursor = self.after().unwrap_or(self.text.len()),
-            KeyCode::Char('a') if ctrl => self.cursor = 0,
-            KeyCode::Char('e') if ctrl => self.cursor = self.text.len(),
+            // In text of several lines, the line the cursor is on.
+            KeyCode::Char('a') if ctrl => self.cursor = self.line_start(),
+            KeyCode::Char('e') if ctrl => self.cursor = self.line_end(),
             KeyCode::Char('u') if ctrl => {
-                self.text.drain(..self.cursor);
-                self.cursor = 0;
+                let start = self.line_start();
+                self.text.drain(start..self.cursor);
+                self.cursor = start;
             }
-            KeyCode::Char('k') if ctrl => self.text.truncate(self.cursor),
+            KeyCode::Char('k') if ctrl => {
+                let end = self.line_end();
+                self.text.drain(self.cursor..end);
+            }
             KeyCode::Char('w') if ctrl => {
                 let start = self.word_start();
                 self.text.drain(start..self.cursor);
@@ -243,6 +250,18 @@ impl Line {
     fn go(&mut self, at: usize) {
         self.selected = None;
         self.cursor = at;
+    }
+
+    /// Where the line the cursor is on starts: past the newline before it.
+    fn line_start(&self) -> usize {
+        self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    /// Where the line the cursor is on ends: at the newline after it.
+    fn line_end(&self) -> usize {
+        self.text[self.cursor..]
+            .find('\n')
+            .map_or(self.text.len(), |i| self.cursor + i)
     }
 
     /// Where the char before the cursor starts, if there is one.
@@ -381,6 +400,27 @@ mod tests {
         }
         assert_eq!(l.key(&ctrl('k')), Act::Typing);
         assert_eq!((l.text(), l.cursor()), ("make ", 5));
+    }
+
+    #[test]
+    fn in_text_of_several_lines_the_line_keys_keep_to_the_cursors_line() {
+        let mut l = Line::default();
+        l.set_with_cursor("fix the login\nand the logout\nthanks", 18);
+        l.key(&ctrl('a'));
+        assert_eq!(l.cursor(), 14, "the start of the second line");
+        l.key(&ctrl('a'));
+        assert_eq!(l.cursor(), 14, "and stays there");
+        l.key(&ctrl('e'));
+        assert_eq!(l.cursor(), 28, "its end, before the newline");
+        l.set_with_cursor(l.text().to_string(), 18);
+        l.key(&ctrl('k'));
+        assert_eq!((l.text(), l.cursor()), ("fix the login\nand \nthanks", 18));
+        l.key(&ctrl('u'));
+        assert_eq!((l.text(), l.cursor()), ("fix the login\n\nthanks", 14));
+        // On the last line, the end is the text's.
+        l.set_with_cursor("ab\ncd", 3);
+        l.key(&ctrl('e'));
+        assert_eq!(l.cursor(), 5);
     }
 
     #[test]
