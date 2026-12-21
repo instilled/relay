@@ -1248,7 +1248,7 @@ mod tests {
         let replies = f.home.path().join("replies");
         std::fs::create_dir_all(replies.join("claude")).unwrap();
         std::fs::write(replies.join("claude/7.md"), "x").unwrap();
-        let copy = crate::annotate::reply_copy(&f.home, "claude", 7, "", "x").unwrap();
+        let copy = crate::annotate::reply_copy(&f.home, "claude", 7, None, "x").unwrap();
         let q = crate::md::anchor::Quote {
             quote: "x".into(),
             phrase: false,

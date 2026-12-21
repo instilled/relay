@@ -921,11 +921,11 @@ impl App {
             Some(ListLine::Session(r)) => r.clone(),
             _ => return self.say(NO_REPLIES),
         };
-        let annotate = crate::rows::registry()
+        let profile = crate::rows::registry()
             .profile(&row.harness)
-            .filter(|_| row.kind == rl_core::state::RunKind::Agent)
-            .and_then(|p| p.annotate.clone());
-        let Some(a) = annotate else {
+            .filter(|_| row.kind == rl_core::state::RunKind::Agent);
+        let shared = profile.is_some_and(|p| p.shared_process());
+        let Some(a) = profile.and_then(|p| p.annotate.clone()) else {
             return self.say(NO_REPLIES);
         };
         let none = if self.config.setup.annotate {
@@ -936,14 +936,8 @@ impl App {
         let Some(pid) = row.pid else {
             return self.say(none);
         };
-        let text = match replies::reply(
-            &self.home,
-            &row.harness,
-            pid,
-            &row.session.session_id,
-            &a,
-            crate::annotate::started(pid),
-        ) {
+        let thread = shared.then_some(row.session.session_id.as_str());
+        let text = match replies::reply(&self.home, &row.harness, pid, thread, &a, crate::annotate::started(pid)) {
             Ok(t) => t,
             Err(Unread::None) => return self.say(none),
             Err(Unread::Drift(why)) => {
@@ -957,7 +951,7 @@ impl App {
                 return self.say(said);
             }
         };
-        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, pid, &row.session.session_id, &text) {
+        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, pid, thread, &text) {
             Ok(c) => c,
             Err(e) => return self.say(format!("its last reply could not be kept to read: {e:#}")),
         };

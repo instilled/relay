@@ -307,6 +307,15 @@ pub const SESSION: &str = "{session}";
 pub const PROMPT: &str = "{prompt}";
 
 impl Profile {
+    /// Whether one of its processes runs several of its sessions at once
+    /// (`UserHooks::shared_process`).
+    pub fn shared_process(&self) -> bool {
+        self.sessions
+            .as_ref()
+            .and_then(|s| s.hooks.as_ref())
+            .is_some_and(|h| h.shared_process)
+    }
+
     /// The arguments that hand it `prompt` as it starts, as its `prompt`
     /// says; nothing for an empty one.
     pub fn prompt_args(&self, prompt: &str) -> Vec<String> {

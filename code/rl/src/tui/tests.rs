@@ -1090,7 +1090,7 @@ async fn the_line_starts_codex_on_its_daemon_and_enter_resumes_the_thread() {
     let mut config = Config::load(&f.home).unwrap();
     config.setup.annotate = true;
     config.save(&f.home).unwrap();
-    assert!(super::annotate_env(&f.home, &hand).contains(&(crate::annotate::CODEX_SESSION.into(), id.clone())));
+    assert!(super::annotate_env(&f.home, &hand).contains(&(crate::annotate::EDIT_SESSION.into(), id.clone())));
     // ctrl+x twice asks as for any other; s: its running turn interrupted on
     // the daemon.
     ctrl(&mut app, 'x');

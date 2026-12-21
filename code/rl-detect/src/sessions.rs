@@ -12,6 +12,7 @@
 //!     file: ["$CODEX_HOME/hooks.json", "~/.codex/hooks.json"]
 //!     timeout: 3s
 //!     async: true
+//!     shared_process: true
 //!     after_install: "codex asks you to trust it once: open codex, /hooks"
 //!     events:
 //!       SessionStart: started
@@ -139,6 +140,7 @@ struct HooksFile {
     timeout: Option<String>,
     #[serde(rename = "async")]
     background: Option<bool>,
+    shared_process: Option<bool>,
     marker: Option<String>,
     after_install: Option<String>,
     events: Option<Map<String, Value>>,
@@ -187,6 +189,7 @@ impl SessionsFile {
                 file,
                 timeout,
                 background,
+                shared_process,
                 marker,
                 after_install,
                 events,
@@ -302,6 +305,12 @@ pub struct UserHooks {
     /// Whether the agent runs the hooks in its background (codex's
     /// `async`). Never an end's: the agent may not wait for it as it exits.
     pub background: bool,
+    /// Whether one process of the agent's runs several of its sessions at
+    /// once and sends all their hooks (codex's app-server daemon): a hook's
+    /// pid names no one session, so what Relay keeps by pid it keeps by
+    /// session too, and a session starting in a process does not end the
+    /// others there.
+    pub shared_process: bool,
     /// The word after the event in the command, where a Relay run of the
     /// agent's has hooks of its own beside these (Claude's): it tells this
     /// copy apart, and this copy is then never the run's signal.
@@ -608,6 +617,7 @@ fn compile_hooks(name: &str, h: HooksFile) -> Result<UserHooks> {
         file,
         timeout,
         background: h.background.unwrap_or(false),
+        shared_process: h.shared_process.unwrap_or(false),
         marker: h.marker,
         after_install: h.after_install,
         events,
@@ -1127,6 +1137,8 @@ mod tests {
         assert_eq!(hooks("claude").marker.as_deref(), Some(MARKER));
         assert_eq!(hooks("codex").marker, None);
         let r = Registry::builtin();
+        let shared: Vec<_> = r.names().filter(|n| r.profile(n).unwrap().shared_process()).collect();
+        assert_eq!(shared, ["codex"], "its daemon runs every thread");
         let claude = r.profile("claude").unwrap().sessions.as_ref().unwrap();
         assert_eq!(
             claude.list,

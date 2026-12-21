@@ -217,7 +217,7 @@ async fn launch(
     let bin = rl_core::locate_bin("rl-session", SESSION_BIN_ENV);
     // ctrl+g annotate for a harness whose editor comes by the environment.
     let annotate = rl_core::own_exe()
-        .map(|rl| crate::annotate::annotate_env(home, plan.profile, rl))
+        .map(|rl| crate::annotate::annotate_env(home, plan.profile, rl, ""))
         .unwrap_or_default();
     let mut cmd = tokio::process::Command::new(&bin);
     cmd.arg("--id")
