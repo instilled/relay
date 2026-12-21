@@ -1,8 +1,9 @@
 //! `rl mcp --harness <h>`: a stdio MCP server so agents can message each
-//! other. JSON-RPC 2.0, one message per line. Five tools: `who` (the list's
+//! other. JSON-RPC 2.0, one message per line. Six tools: `who` (the list's
 //! rows), `send` (drop a file in the recipient's mail folder), `inbox` (take
-//! your own mail), and for the notes you write in the reader (`/open`),
-//! `notes` (a file's open ones) and `resolve` (say one is done). The recipient is told it has mail as its harness
+//! your own mail), `show` (ask the person to read a file, on your row), and
+//! for the notes you write in the reader (`/open`), `notes` (a file's open
+//! ones) and `resolve` (say one is done). The recipient is told it has mail as its harness
 //! tells one (`Harness::notify`): Codex's thread has it queued (`codex queue
 //! … --resume`); an idle Claude of its own background is stopped and carried
 //! on with the mail's line as its prompt, one that has ended carried on so,
