@@ -473,7 +473,7 @@ impl<'a> RowKey<'a> {
     pub fn parse(key: &'a str) -> Option<Self> {
         let (kind, rest) = key.split_once(':')?;
         if kind == "r" {
-            return Some(Self::Held(rest)).filter(|_| !rest.is_empty());
+            return (!rest.is_empty()).then_some(Self::Held(rest));
         }
         let (harness, id) = rest.split_once(':').filter(|(h, id)| !h.is_empty() && !id.is_empty())?;
         match kind {
