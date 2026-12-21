@@ -5,12 +5,9 @@
 //! Frame = `tag: u8`, `len: u32` (big-endian), `payload`. Text payloads
 //! (`Hello`, `Exit`) are JSON; everything else is raw bytes or fixed-width.
 //!
-//! Read frames through [`FrameReader`], never [`read_frame`], anywhere the
-//! read shares a `select!` with anything else. `read_frame` holds a
-//! half-read frame on the stack of the future doing the reading, so losing
-//! that race drops those bytes for good and every read after it lands in the
-//! middle of a payload. [`FrameReader`] keeps the same state in the struct,
-//! so a poll that loses carries on where it left off.
+//! Frames are read through [`FrameReader`], which keeps a half-read frame in
+//! the struct rather than on the stack of the reading future, so a read that
+//! loses a `select!` carries on where it left off.
 
 use crate::exit::Exit;
 use jiff::Timestamp;
@@ -267,29 +264,6 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     }
 }
 
-/// `Ok(None)` on a clean EOF between frames.
-///
-/// Not cancel-safe: a half-read frame is lost with the future. Use
-/// [`FrameReader`] wherever the read shares a `select!`.
-pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Frame>> {
-    let mut head = [0u8; 5];
-    match r.read_exact(&mut head).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]);
-    if len > MAX_PAYLOAD {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("frame of {len} bytes exceeds limit"),
-        ));
-    }
-    let mut payload = vec![0u8; len as usize];
-    r.read_exact(&mut payload).await?;
-    Frame::decode(head[0], payload).map(Some)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,9 +279,9 @@ mod tests {
     }
 
     /// The bug this type exists for: a big frame read inside a `select!`
-    /// that loses to a ticker. `read_frame` drops what it had read along
-    /// with its future, so the next read lands inside the payload and takes
-    /// the child's own output for a frame header.
+    /// that loses to a ticker. A reader that kept the half-read frame in its
+    /// future would drop it with that future, so the next read would land
+    /// inside the payload and take the child's own output for a frame header.
     ///
     /// The frame is fed in slices with a poll between each, so the read is
     /// cut short a known number of times rather than whenever the scheduler
@@ -393,16 +367,17 @@ mod tests {
                 at: Timestamp::UNIX_EPOCH,
             }),
         ];
-        let (mut a, mut b) = tokio::io::duplex(1 << 16);
+        let (mut a, b) = tokio::io::duplex(1 << 16);
         for f in &frames {
             write_frame(&mut a, f).await.unwrap();
         }
         drop(a);
+        let mut fr = FrameReader::new(b);
         for want in &frames {
-            let got = read_frame(&mut b).await.unwrap().unwrap();
+            let got = fr.next().await.unwrap().unwrap();
             assert_eq!(&got, want);
         }
-        assert!(read_frame(&mut b).await.unwrap().is_none());
+        assert!(fr.next().await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -412,9 +387,9 @@ mod tests {
             &[T_ATTACH, 0, 0, 0, 0],
             &[T_ATTACH, 0, 0, 0, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0],
         ] {
-            let (mut a, mut b) = tokio::io::duplex(64);
+            let (mut a, b) = tokio::io::duplex(64);
             a.write_all(bad).await.unwrap();
-            let e = read_frame(&mut b).await.unwrap_err();
+            let e = FrameReader::new(b).next().await.unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
         }
     }
@@ -461,9 +436,20 @@ mod tests {
 
     #[tokio::test]
     async fn truncated_frame_is_an_error_not_eof() {
-        let (mut a, mut b) = tokio::io::duplex(64);
+        let (mut a, b) = tokio::io::duplex(64);
         a.write_all(&[T_INPUT, 0, 0, 0, 10, 1, 2]).await.unwrap();
         drop(a);
-        assert!(read_frame(&mut b).await.is_err());
+        assert!(FrameReader::new(b).next().await.is_err());
+    }
+
+    /// A stream cut inside a header is broken too, not a clean end.
+    #[tokio::test]
+    async fn a_stream_cut_mid_header_is_an_error() {
+        let (mut a, b) = tokio::io::duplex(64);
+        a.write_all(&[T_INPUT, 0, 0]).await.unwrap();
+        drop(a);
+        let e = FrameReader::new(b).next().await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof, "{e}");
+        assert!(e.to_string().contains("3 bytes into a frame header"), "{e}");
     }
 }
