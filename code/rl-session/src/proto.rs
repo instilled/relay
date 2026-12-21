@@ -1,6 +1,6 @@
-//! Holder wire protocol. Deliberately not JSON-RPC and not shared with
-//! `rl-proto`: a session must stay reachable with nothing but this binary
-//! alive, so the protocol is frozen and tiny.
+//! Holder wire protocol. Deliberately not JSON-RPC: a session must stay
+//! reachable with nothing but this binary alive, so the protocol is frozen
+//! and tiny.
 //!
 //! Frame = `tag: u8`, `len: u32` (big-endian), `payload`. Text payloads
 //! (`Hello`, `Exit`) are JSON; everything else is raw bytes or fixed-width.
@@ -183,10 +183,11 @@ pub async fn write_output<W: AsyncWrite + Unpin>(w: &mut W, bytes: &[u8]) -> io:
 ///
 /// The half-read frame lives here rather than on the stack of the future,
 /// which is the whole point: `select!` drops the losing branch's future, and
-/// with it anything that future was holding. A 256 KiB scrollback replay
-/// takes long enough to read that a ticker on another branch will interrupt
-/// it, and before this existed that quietly desynchronised the connection —
-/// every later read starting somewhere inside a payload.
+/// with it anything that future was holding. A scrollback replay (up to
+/// [`RING_CAPACITY`](crate::holder::RING_CAPACITY)) takes long enough to read
+/// that a ticker on another branch will interrupt it, and before this existed
+/// that quietly desynchronised the connection — every later read starting
+/// somewhere inside a payload.
 pub struct FrameReader<R> {
     rd: R,
     /// The header, as far as it has been read.
