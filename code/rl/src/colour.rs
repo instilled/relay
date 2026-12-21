@@ -27,12 +27,9 @@ pub fn picked(name: &str) -> Option<Color> {
 
 /// One of your own colours: a palette name, or `#rrggbb`.
 pub fn parse(s: &str) -> Option<Color> {
-    if let Some(hex) = s.strip_prefix('#') {
-        if hex.len() != 6 || !hex.is_ascii() {
-            return None;
-        }
-        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-        return Some(Color::Rgb(byte(0)?, byte(2)?, byte(4)?));
+    if s.starts_with('#') {
+        let (r, g, b) = rl_detect::registry::hex_rgb(s)?;
+        return Some(Color::Rgb(r, g, b));
     }
     picked(s)
 }
@@ -65,7 +62,18 @@ mod tests {
         assert_eq!(parse("pink"), picked("pink"));
         assert_eq!(parse("#ff8800"), Some(Color::Rgb(0xFF, 0x88, 0x00)));
         assert_eq!(parse("#FF8800"), Some(Color::Rgb(0xFF, 0x88, 0x00)));
-        for bad in ["", "#", "#fff", "#ff88001", "#gg0000", "ff8800", "chartreuse", "#ééé"] {
+        for bad in [
+            "",
+            "#",
+            "#fff",
+            "#ff88001",
+            "#gg0000",
+            "ff8800",
+            "chartreuse",
+            "#ééé",
+            "#+f+f+f",
+            "# ff 00",
+        ] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
     }
