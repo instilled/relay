@@ -70,6 +70,15 @@ pub fn pane_h(h: u16) -> u16 {
     pane
 }
 
+/// What came of a mail `App::mail_row` sent: to whom, what it said, and
+/// what `mcp::deliver` answered.
+pub(super) struct Mailed {
+    pub home: rl_core::Home,
+    pub address: String,
+    pub text: String,
+    pub result: Result<String, String>,
+}
+
 impl App {
     /// `ctrl+n`: the cursor on the next session after it that needs you,
     /// round the list. None does, and the footer says so. The peek pane,
@@ -189,19 +198,44 @@ impl App {
     /// it is said once it is delivered.
     pub(super) fn send_reply(&mut self, text: String) {
         let Some(row) = self.reply_to().cloned() else { return };
-        let address = Names::new(&self.config.list.names).title(&row).to_string();
-        let to = crate::mcp::Recipient::of_row(&self.home, &self.rows, &row, &address);
-        let (home, harnesses) = (self.home.clone(), self.harnesses);
-        self.say(format!("replying to {address}…"));
-        self.work.spawn_blocking(move || {
-            let all: crate::mcp::Harnesses = Box::new(harnesses);
-            match crate::mcp::deliver(&home, &all, to, crate::mcp::FROM_LIST, "relay", &text) {
+        self.mail_row(
+            &row,
+            text,
+            |address| format!("replying to {address}…"),
+            |sent| match sent.result {
                 Ok(said) => super::app::Done::said(said),
                 Err(e) => super::app::Done {
-                    unsent: Some(text),
-                    ..super::app::Done::said(format!("reply to {address} not sent: {e}"))
+                    unsent: Some(sent.text),
+                    ..super::app::Done::said(format!("reply to {} not sent: {e}", sent.address))
                 },
-            }
+            },
+        );
+    }
+
+    /// Mails `text` to `row`'s session, from you (the list, as `relay`),
+    /// addressed by its title: `saying` what is said meanwhile, and once it
+    /// is delivered, off the UI thread, `done` what came of it. A reply from
+    /// the pane, `/config`, and the reader's notes all go this way.
+    pub(super) fn mail_row(
+        &mut self,
+        row: &Row,
+        text: String,
+        saying: impl FnOnce(&str) -> String,
+        done: impl FnOnce(Mailed) -> super::app::Done + Send + 'static,
+    ) {
+        let address = Names::new(&self.config.list.names).title(row).to_string();
+        let to = crate::mcp::Recipient::of_row(&self.home, &self.rows, row, &address);
+        let (home, harnesses) = (self.home.clone(), self.harnesses);
+        self.say(saying(&address));
+        self.work.spawn_blocking(move || {
+            let all: crate::mcp::Harnesses = Box::new(harnesses);
+            let result = crate::mcp::deliver(&home, &all, to, crate::mcp::FROM_LIST, "relay", &text);
+            done(Mailed {
+                home,
+                address,
+                text,
+                result,
+            })
         });
     }
 

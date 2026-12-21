@@ -22,7 +22,6 @@ mod tests;
 
 use super::app::{App, Done};
 use super::line;
-use crate::mcp::{self, Recipient};
 use crate::md::anchor::{self, Anchor};
 use crate::md::{self, Doc};
 use crate::rows::{Line as ListLine, Names};
@@ -860,38 +859,40 @@ impl App {
             self.open_targets();
             return self.say("send the notes to whom? · pick a session, then s");
         };
-        let address = Names::new(&self.config.list.names).title(row).to_string();
-        let to = Recipient::of_row(&self.home, &self.rows, row, &address);
         let text = if self.on_reply {
             notes::reply_mail_text(&drafts)
         } else {
             notes::mail_text(&shown_path(&r.path, &row.cwd), &drafts)
         };
         let ids: Vec<String> = drafts.iter().map(|n| n.id.clone()).collect();
-        let (home, doc, harnesses) = (self.home.clone(), r.path.clone(), self.harnesses);
-        self.say(format!("sending {} note{} to {address}…", ids.len(), plural(ids.len())));
-        self.work.spawn_blocking(move || {
-            let all: mcp::Harnesses = Box::new(harnesses);
-            match mcp::deliver(&home, &all, to, mcp::FROM_LIST, "relay", &text) {
-                Ok(said) => {
-                    let now = jiff::Timestamp::now();
-                    let kept = notes::change(&home, &doc, |ns| {
-                        for n in ns.iter_mut().filter(|n| ids.contains(&n.id)) {
-                            n.state = State::Sent;
-                            n.sent_to = Some(address.clone());
-                            n.sent_at = Some(now);
+        let (row, doc) = (row.clone(), r.path.clone());
+        let n = ids.len();
+        self.mail_row(
+            &row,
+            text,
+            |address| format!("sending {n} note{} to {address}…", plural(n)),
+            move |sent| {
+                let (home, address) = (sent.home, sent.address);
+                match sent.result {
+                    Ok(said) => {
+                        let now = jiff::Timestamp::now();
+                        let kept = notes::change(&home, &doc, |ns| {
+                            for n in ns.iter_mut().filter(|n| ids.contains(&n.id)) {
+                                n.state = State::Sent;
+                                n.sent_to = Some(address.clone());
+                                n.sent_at = Some(now);
+                            }
+                        });
+                        let rest = said.strip_prefix(&format!("sent to {address}")).unwrap_or("");
+                        match kept {
+                            Ok(()) => Done::said(format!("sent {n} note{} to {address}{rest}", plural(n))),
+                            Err(e) => Done::said(format!("sent {n} to {address}, but not marked sent: {e}")),
                         }
-                    });
-                    let rest = said.strip_prefix(&format!("sent to {address}")).unwrap_or("");
-                    let n = ids.len();
-                    match kept {
-                        Ok(()) => Done::said(format!("sent {n} note{} to {address}{rest}", plural(n))),
-                        Err(e) => Done::said(format!("sent {n} to {address}, but not marked sent: {e}")),
                     }
+                    Err(e) => Done::said(format!("notes not sent: {e}")),
                 }
-                Err(e) => Done::said(format!("notes not sent: {e}")),
-            }
-        });
+            },
+        );
     }
 }
 
