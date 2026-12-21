@@ -261,6 +261,10 @@ pub struct App {
     pub hit: RefCell<ListHit>,
     /// How tall the list was, for paging.
     pub list_h: Cell<u16>,
+    /// How wide the command line's text may run (`draw::line_room`), as
+    /// last drawn: where `↑`/`↓` find its rows wrap. Not drawn yet: no
+    /// wrapping, the lines as typed.
+    pub line_room: Cell<usize>,
     /// `ctrl+]` or `/open` alone: the markdown files of a project to pick
     /// from, while it is open (`reader::pick`).
     pub picker: Option<super::reader::pick::Picker>,
@@ -354,6 +358,7 @@ impl App {
             scroll: Cell::new(0),
             hit: RefCell::default(),
             list_h: Cell::new(0),
+            line_room: Cell::new(usize::MAX),
             picker: None,
             picks: JoinSet::new(),
             pick_tab: None,

@@ -513,6 +513,7 @@ impl App {
         // The command line's text wraps the same whether or not it stands in
         // a reply's box, so its height is known before the box is.
         let room = line_room(f.area().width);
+        self.line_room.set(room);
         let lines = self.lines();
         let title = rows::headline(&lines, &self.filter);
         self.draw_head(f, a.head, &title);
@@ -672,6 +673,12 @@ impl App {
         wrap_rows(self.cmd.line.text(), line_room(width))
             .len()
             .clamp(1, LINE_MOST) as u16
+    }
+
+    /// The command line's text in the rows it was last drawn on
+    /// (`wrap_rows` at the room `draw` gave it): what `↑`/`↓` walk.
+    pub fn line_rows(&self) -> Vec<std::ops::Range<usize>> {
+        wrap_rows(self.cmd.line.text(), self.line_room.get())
     }
 
     /// The rows over the footer: the command line, with at the right of its
