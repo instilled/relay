@@ -440,6 +440,42 @@ impl Server {
         entries.iter().find(|e| e.session_ids.contains(id))
     }
 
+    /// Whether the caller may name itself `e` (`inbox`'s `as`, `send`'s
+    /// `from`). One whose session is known, by its environment, only as
+    /// that session. One Relay cannot tell (its harness sets nothing it can
+    /// read, as Codex's daemon): only as a session no one could prove to be
+    /// — of its own harness, and not one Relay holds (whose own server
+    /// knows it). So no session can read the mail of, or write as, one of
+    /// another harness, or one Relay holds, by naming its address.
+    fn may_be(&self, e: &Entry) -> bool {
+        match (&self.caller.relay_session, &self.caller.session_id) {
+            (Some(name), _) => e.row.source == Source::Held && &e.address == name,
+            (None, Some(id)) => e.session_ids.contains(id),
+            (None, None) => e.row.source != Source::Held && e.row.harness == self.caller.harness,
+        }
+    }
+
+    /// The words that refuse the caller naming itself `name`, which is
+    /// `e`'s address on the list (`may_be`).
+    fn not_you(&self, name: &str, e: &Entry) -> String {
+        let why = if self.caller.relay_session.is_some() || self.caller.session_id.is_some() {
+            "this session is another".to_string()
+        } else if e.row.source == Source::Held {
+            "Relay holds it, and this session is not it".to_string()
+        } else {
+            let mine = if self.caller.harness.is_empty() {
+                "none"
+            } else {
+                &self.caller.harness
+            };
+            format!(
+                "Relay cannot tell which session this is, and that one is {}'s, not this harness's ({mine})",
+                e.row.harness
+            )
+        };
+        format!("`{name}` is a session on the list that this one cannot show it is: {why}")
+    }
+
     /// The caller's own address from what costs no harness a run: a held
     /// session's name, or the id of an agent its hooks told of.
     fn me_cheaply(&self, held: &[Held]) -> Option<String> {
@@ -492,6 +528,8 @@ impl Server {
         let to = arg(args, "to").ok_or("send needs `to`: an address from who")?;
         let text = arg(args, "text").ok_or("send needs `text`")?;
         let held = sessions::list(&self.home);
+        // What the harnesses listed, where they were asked.
+        let mut listed: Option<Vec<Entry>> = None;
         // A held session is found by its name alone; the harnesses are not
         // asked.
         let (key, address, me, (row_key, to), tell) = if let Some(h) = held.iter().find(|h| h.meta.name == to) {
@@ -519,13 +557,15 @@ impl Server {
                 None => (e, false),
             };
             let me = (self.caller.relay_session.clone()).or_else(|| self.me(&entries).map(|e| e.address.clone()));
-            (
+            let found = (
                 now,
                 e.address.clone(),
                 me,
                 (e.row.key.clone(), e.row.session.clone()),
                 tell,
-            )
+            );
+            listed = Some(entries);
+            found
         };
         let from = match me {
             Some(me) => me,
@@ -539,6 +579,16 @@ impl Server {
                     return Err(format!(
                         "`from` must be your address as who lists it: no control characters, at most {FROM_MAX} characters"
                     ));
+                }
+                if from == FROM_LIST {
+                    return Err(format!(
+                        "`from` cannot be `{FROM_LIST}`: that is the person at Relay's list"
+                    ));
+                }
+                // Never another session on the list.
+                let entries = listed.unwrap_or_else(|| self.entries(sessions::list(&self.home)).0);
+                if let Some(e) = resolve(&entries, from).ok().filter(|e| !self.may_be(e)) {
+                    return Err(self.not_you(from, e));
                 }
                 from.to_string()
             }
@@ -630,14 +680,29 @@ impl Server {
             // Held: its name, and the ids it has had; no harness is asked.
             Some(_) => own_keys(&self.home, &self.caller),
             None => {
-                let (entries, _) = self.entries(sessions::list(&self.home));
+                let (entries, notes) = self.entries(sessions::list(&self.home));
                 match self.me(&entries) {
                     Some(e) => e.keys(),
                     None => {
-                        let me = arg(args, "as").ok_or(
-                            "inbox needs `as`: your own address (who lists it); this session's address is not known",
-                        )?;
-                        resolve(&entries, me).map_or_else(|_| vec![me.to_string()], Entry::keys)
+                        let asked = arg(args, "as");
+                        // Another session's address is never read as.
+                        let named = asked.and_then(|a| resolve(&entries, a).ok().map(|e| (a, e)));
+                        if let Some((a, e)) = named.filter(|(_, e)| !self.may_be(e)) {
+                            return Err(self.not_you(a, e));
+                        }
+                        match (&self.caller.session_id, named) {
+                            // Known, not listed yet: its conversation's mail.
+                            (Some(_), _) => own_keys(&self.home, &self.caller),
+                            (None, Some((_, e))) => e.keys(),
+                            (None, None) => {
+                                let me = asked.ok_or(
+                                    "inbox needs `as`: your own address (who lists it); this session's address is not known",
+                                )?;
+                                let notes: String = notes.iter().map(|n| format!("\n({n})")).collect();
+                                let e = resolve(&entries, me).err().unwrap_or_default();
+                                return Err(format!("{e}{notes}"));
+                            }
+                        }
                     }
                 }
             }
@@ -949,7 +1014,7 @@ fn tools() -> Value {
                     "text": { "type": "string", "description": "The message." },
                     "from": {
                         "type": "string",
-                        "description": "Your own address. Only needed where this session's address is not known (see who).",
+                        "description": "Your own address. Only needed where this session's address is not known (see who); never another session's.",
                     },
                 },
                 "required": ["to", "text"],
@@ -968,7 +1033,7 @@ fn tools() -> Value {
                     },
                     "as": {
                         "type": "string",
-                        "description": "Your own address. Only needed where this session's address is not known (see who).",
+                        "description": "Your own address. Only needed where this session's address is not known (see who); never another session's.",
                     },
                 },
                 "additionalProperties": false,
@@ -1470,10 +1535,19 @@ mod tests {
         assert!(folders(&f.home).is_empty());
     }
 
+    /// A caller of `harness` whose session Relay cannot tell (as Codex's).
+    fn unknown(f: &Fixture, harness: &str) -> Server {
+        let c = Caller {
+            harness: harness.into(),
+            ..Caller::default()
+        };
+        server(f, c)
+    }
+
     #[test]
     fn where_the_caller_is_not_known_send_needs_from_and_inbox_needs_as() {
         let f = fixture();
-        let s = server(&f, Caller::default());
+        let s = unknown(&f, "claude");
         let r = drive(
             &s,
             &[
@@ -1488,6 +1562,98 @@ mod tests {
         assert_eq!(r[1]["result"].get("isError"), None);
         assert_eq!(r[2]["result"]["isError"], true);
         assert!(text(&r[3]).contains("from me"));
+    }
+
+    #[test]
+    fn a_caller_relay_cannot_tell_takes_no_other_harness_or_held_sessions_mail() {
+        let f = fixture();
+        held(&f.home, "api-claude", None);
+        let leave = |key: &str| {
+            let m = Message {
+                from: "web".into(),
+                to: key.into(),
+                text: "secret".into(),
+                at: Timestamp::now(),
+            };
+            mail::send(&f.home, key, &m).unwrap();
+        };
+        leave("sess-bbbb");
+        leave("api-claude");
+        // Another harness's session, and one Relay holds.
+        let codex = unknown(&f, "codex");
+        let refused = [
+            (&codex, "sess-bbbb", "claude's, not this harness's (codex)"),
+            (&unknown(&f, "claude"), "api-claude", "Relay holds it"),
+        ];
+        for (s, who, why) in refused {
+            for tool in ["inbox", "send"] {
+                let args = match tool {
+                    "inbox" => json!({ "as": who }),
+                    _ => json!({ "to": "sess-aaaa", "text": "x", "from": who }),
+                };
+                let r = drive(s, &[call(1, tool, args)]);
+                assert_eq!(r[0]["result"]["isError"], true, "{tool} as {who}");
+                assert!(text(&r[0]).contains(why), "{}", text(&r[0]));
+            }
+        }
+        assert_eq!(mail::waiting(&f.home, "sess-bbbb").len(), 1, "left unread");
+        assert_eq!(mail::waiting(&f.home, "api-claude").len(), 1, "left unread");
+        assert!(
+            mail::waiting(&f.home, "sess-aaaa").is_empty(),
+            "nothing sent as another"
+        );
+        // A word no session goes by is not read as a mail key either.
+        let r = drive(&codex, &[call(1, "inbox", json!({ "as": "nobody" }))]);
+        assert_eq!(r[0]["result"]["isError"], true);
+        // A session of its own harness: its mail, as before.
+        let mine = ok_text(&unknown(&f, "claude"), "inbox", json!({ "as": "sess-bbbb" }));
+        assert!(mine.contains("secret"), "{mine}");
+    }
+
+    #[test]
+    fn a_caller_whose_session_is_known_is_only_that_one() {
+        let f = fixture();
+        let m = |to: &str| Message {
+            from: "web".into(),
+            to: to.into(),
+            text: "for you".into(),
+            at: Timestamp::now(),
+        };
+        mail::send(&f.home, "sess-bbbb", &m("sess-bbbb")).unwrap();
+        mail::send(&f.home, "conv-new", &m("conv-new")).unwrap();
+        // Its harness says its conversation, which no row has yet.
+        let s = server(&f, claude_caller("conv-new"));
+        let r = drive(&s, &[call(1, "inbox", json!({ "as": "sess-bbbb" }))]);
+        assert_eq!(r[0]["result"]["isError"], true);
+        assert!(text(&r[0]).contains("this session is another"), "{}", text(&r[0]));
+        let r = drive(
+            &s,
+            &[call(
+                1,
+                "send",
+                json!({ "to": "sess-aaaa", "text": "x", "from": "sess-bbbb" }),
+            )],
+        );
+        assert_eq!(r[0]["result"]["isError"], true);
+        assert_eq!(mail::waiting(&f.home, "sess-bbbb").len(), 1, "left unread");
+        // Its own, without `as`.
+        assert!(ok_text(&s, "inbox", json!({})).contains("for you"));
+    }
+
+    #[test]
+    fn no_session_writes_as_the_person_at_the_list() {
+        let f = fixture();
+        let s = unknown(&f, "codex");
+        let r = drive(
+            &s,
+            &[call(
+                1,
+                "send",
+                json!({ "to": "sess-aaaa", "text": "x", "from": FROM_LIST }),
+            )],
+        );
+        assert_eq!(r[0]["result"]["isError"], true);
+        assert!(mail::waiting(&f.home, "sess-aaaa").is_empty());
     }
 
     #[test]
