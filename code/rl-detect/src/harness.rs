@@ -1108,7 +1108,12 @@ fn run_watched(argv: &[String], cwd: Option<&Path>, asking: bool, wait: Duration
         let said = if err.trim().is_empty() { &out } else { &err };
         return Err(Failed {
             what,
-            first: err.lines().next().unwrap_or("no reason given").to_string(),
+            first: said
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("no reason given")
+                .to_string(),
             said: said.trim().to_string(),
         }
         .into());
@@ -1117,7 +1122,7 @@ fn run_watched(argv: &[String], cwd: Option<&Path>, asking: bool, wait: Duration
 }
 
 /// A run that exited unsuccessfully: in a line, `` `<what>` failed: <the
-/// first line of its stderr> ``; `said` keeps all it printed, its stderr
+/// first line of what it said that is not blank> ``; `said` keeps all it printed, its stderr
 /// (its stdout where that is empty), trimmed.
 #[derive(Debug)]
 pub struct Failed {
@@ -1215,6 +1220,16 @@ mod tests {
         );
         let e = run(&sh("echo nope >&2; exit 3"), None, false, LIST_WAIT).unwrap_err();
         assert_eq!(e.to_string(), "`sh -c` failed: nope");
+        let e = run(&sh("echo >&2; echo '  nope  ' >&2; exit 3"), None, false, LIST_WAIT).unwrap_err();
+        assert_eq!(e.to_string(), "`sh -c` failed: nope", "the first line not blank");
+        let e = run(&sh("echo; echo on stdout; exit 3"), None, false, LIST_WAIT).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "`sh -c` failed: on stdout",
+            "stdout where stderr says nothing"
+        );
+        let e = run(&sh("exit 3"), None, false, LIST_WAIT).unwrap_err();
+        assert_eq!(e.to_string(), "`sh -c` failed: no reason given");
         let at = Instant::now();
         let e = run(&sh("sleep 5"), None, false, Duration::from_millis(200)).unwrap_err();
         assert!(e.to_string().contains("did not answer"), "{e}");
