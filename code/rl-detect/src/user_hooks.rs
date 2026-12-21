@@ -342,8 +342,23 @@ fn installed_doc(path: &Path, hooks: &UserHooks, rl_bin: &Path) -> Result<Option
             names.push(e);
         }
     }
+    // An event Relay no longer hooks loses Relay's hook, and one it no
+    // longer waits on its waiter, as `named_install` has it.
+    let hooked = |event: &str| hooks.event_names().any(|e| e == event);
+    prune(
+        events,
+        hooks,
+        |event, word| {
+            if word == WAIT {
+                waits(event).is_some()
+            } else {
+                hooked(event)
+            }
+        },
+        &names,
+    );
     for event in names {
-        let hooked = hooks.event_names().any(|e| e == event);
+        let hooked = hooked(event);
         let cmd = command(rl_bin, hooks, event);
         let groups = match events.entry(event).or_insert_with(|| Value::Array(vec![])) {
             Value::Array(g) => g,
@@ -392,31 +407,7 @@ pub fn uninstall(path: &Path, hooks: &UserHooks) -> Result<bool> {
     let Some(Value::Object(events)) = doc.get_mut("hooks") else {
         return Ok(false);
     };
-    let mut changed = false;
-    let relays = |h: &Value| {
-        h.get("command")
-            .and_then(Value::as_str)
-            .is_some_and(|c| is_relays(c, hooks))
-    };
-    events.retain(|_, groups| {
-        let Value::Array(list) = groups else { return true };
-        let had = list.len();
-        list.retain_mut(|g| {
-            let Some(inner) = g.get_mut("hooks").and_then(Value::as_array_mut) else {
-                return true;
-            };
-            let n = inner.len();
-            inner.retain(|h| !relays(h));
-            if inner.len() == n {
-                return true;
-            }
-            changed = true;
-            !inner.is_empty()
-        });
-        // Emptied by this, it goes; one that was empty already stays.
-        !(list.is_empty() && had > 0)
-    });
-    if !changed {
+    if !prune(events, hooks, |_, _| false, &[]) {
         return Ok(false);
     }
     if events.is_empty() {
@@ -425,6 +416,41 @@ pub fn uninstall(path: &Path, hooks: &UserHooks) -> Result<bool> {
     }
     write(path, &doc)?;
     Ok(true)
+}
+
+/// Takes out of `events` each of Relay's hooks that `keep`, given its event
+/// and the word it says after the agent (the event, `Wait`), does not
+/// keep; and a group, or an event's list but one of `stays`, left empty by
+/// that. Nothing not Relay's is touched. True when anything went.
+fn prune(
+    events: &mut Map<String, Value>,
+    hooks: &UserHooks,
+    keep: impl Fn(&str, &str) -> bool,
+    stays: &[&str],
+) -> bool {
+    let mut changed = false;
+    events.retain(|event, groups| {
+        let Value::Array(list) = groups else { return true };
+        let had = list.len();
+        list.retain_mut(|g| {
+            let Some(inner) = g.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let n = inner.len();
+            inner.retain(|h| {
+                let said = h.get("command").and_then(Value::as_str).and_then(|c| relays(c, hooks));
+                said.is_none_or(|(_, word)| keep(event, &word))
+            });
+            if inner.len() == n {
+                return true;
+            }
+            changed = true;
+            !inner.is_empty()
+        });
+        // Emptied by this, it goes; one that was empty already stays.
+        !(list.is_empty() && had > 0) || stays.contains(&event.as_str())
+    });
+    changed
 }
 
 /// The name Relay's hooks go under in a file of the `Named` shape.
@@ -1125,5 +1151,42 @@ mod tests {
             "the user's copy and a held one's alike"
         );
         assert_eq!(wait.timeout, u64::from(crate::claude::WAIT_TIMEOUT_SECS));
+    }
+
+    #[test]
+    fn an_event_relay_no_longer_hooks_or_waits_on_loses_relays_hook_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+        let before = h("claude");
+        install(&file, &before, Path::new(RL)).unwrap();
+        let mut v = doc(&file);
+        let theirs = json!({"hooks": [{"type": "command", "command": "notify-send hi"}]});
+        v["hooks"]["Notification"].as_array_mut().unwrap().push(theirs.clone());
+        std::fs::write(&file, v.to_string()).unwrap();
+        // The profile now hooks neither Notification nor PostToolUse, and
+        // waits on Stop alone.
+        let mut now = before.clone();
+        now.events.retain(|(e, _)| e != "Notification" && e != "PostToolUse");
+        now.wait.as_mut().unwrap().events.retain(|e| e == "Stop");
+        assert!(install_needed(&file, &now, Path::new(RL)).unwrap());
+        install(&file, &now, Path::new(RL)).unwrap();
+        let v = doc(&file);
+        assert_eq!(v["hooks"]["Notification"], json!([theirs]), "the user's own stays: {v}");
+        assert!(v["hooks"].get("PostToolUse").is_none(), "emptied by it, it goes: {v}");
+        let start = v["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(start.len(), 1, "no waiter on SessionStart: {v}");
+        assert_eq!(
+            start[0]["hooks"][0]["command"],
+            json!(command(Path::new(RL), &now, "SessionStart"))
+        );
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop[1]["hooks"][0]["command"], json!(wait_command(Path::new(RL), &now)));
+        assert!(!install_needed(&file, &now, Path::new(RL)).unwrap(), "settled");
+        // Back as it was: each comes back.
+        install(&file, &before, Path::new(RL)).unwrap();
+        let v = doc(&file);
+        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 2, "{v}");
+        assert_eq!(v["hooks"]["Notification"].as_array().unwrap().len(), 2, "{v}");
+        assert!(v["hooks"].get("PostToolUse").is_some(), "{v}");
     }
 }
