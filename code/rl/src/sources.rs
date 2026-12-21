@@ -6,7 +6,7 @@
 
 use crate::rows::{registry, state_words};
 use crate::store::sessions::{Held, Status};
-use crate::store::state::{HookState, Said};
+use crate::store::state::HookState;
 use jiff::Timestamp;
 use rl_core::state::{Confidence, RunKind, RunState};
 #[cfg(not(test))]
@@ -602,11 +602,7 @@ fn attach(s: &Session) -> Attach {
 fn elsewhere_row(hook: Option<&HookState>, listed: Option<&NativeRow>, answered: &BTreeSet<String>) -> Row {
     let (harness, sid, cwd, state, words) = match (hook, listed) {
         (Some(h), _) => {
-            let state = match h.state {
-                Said::Idle => RunState::Idle,
-                Said::Busy => RunState::Working,
-                Said::Waiting => RunState::NeedsInput,
-            };
+            let state = RunState::from(h.state);
             let words = state_words(state, Confidence::Exact);
             (&h.agent, &h.session_id, &h.cwd, state, words)
         }
@@ -715,6 +711,7 @@ fn native_row(n: &NativeRow) -> Row {
 mod tests {
     use super::*;
     use crate::store::sessions::Meta;
+    use crate::store::state::Said;
     use rl_session::exit::Exit;
     use rl_session::state::StateFile;
 

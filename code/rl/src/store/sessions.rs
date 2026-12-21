@@ -2,7 +2,7 @@
 //! There is no registry: the folders are the truth, and a session's liveness is
 //! read from its files and its socket.
 
-use super::state::{self, HookState, Said};
+use super::state::{self, HookState};
 use anyhow::{Result, bail};
 use jiff::Timestamp;
 use rl_core::Home;
@@ -82,11 +82,7 @@ impl Held {
     pub fn current(&self) -> Option<Current> {
         match (&self.hook, &self.state) {
             (Some(h), s) if s.as_ref().is_none_or(|s| h.at > s.at) => Some(Current {
-                state: match h.state {
-                    Said::Idle => RunState::Idle,
-                    Said::Busy => RunState::Working,
-                    Said::Waiting => RunState::NeedsInput,
-                },
+                state: h.state.into(),
                 detail: h.detail.clone(),
                 exact: true,
                 confidence: Confidence::Exact,
@@ -345,6 +341,7 @@ fn discard_socket(dir: &Path, meta: &Meta) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::state::Said;
     use std::os::unix::net::UnixListener;
 
     fn home() -> (tempfile::TempDir, Home) {

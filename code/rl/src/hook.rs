@@ -438,11 +438,7 @@ fn hear(
     if let Told::Stands { status, waiting_for } = told
         && changes
     {
-        s.state = match status {
-            Status::Busy => Said::Busy,
-            Status::Waiting => Said::Waiting,
-            Status::Idle => Said::Idle,
-        };
+        s.state = status.into();
         s.detail = (s.state == Said::Waiting)
             .then(|| waiting_for.map(str::to_string).or(word.detail))
             .flatten();

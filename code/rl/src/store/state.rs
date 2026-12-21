@@ -24,6 +24,29 @@ pub enum Said {
     Waiting,
 }
 
+/// What an event's hook says of how its session stands, as kept.
+impl From<rl_detect::sessions::Status> for Said {
+    fn from(status: rl_detect::sessions::Status) -> Self {
+        use rl_detect::sessions::Status;
+        match status {
+            Status::Idle => Self::Idle,
+            Status::Busy => Self::Busy,
+            Status::Waiting => Self::Waiting,
+        }
+    }
+}
+
+/// How a session its hooks told of stands on the list: exactly so.
+impl From<Said> for rl_core::state::RunState {
+    fn from(said: Said) -> Self {
+        match said {
+            Said::Idle => Self::Idle,
+            Said::Busy => Self::Working,
+            Said::Waiting => Self::NeedsInput,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookState {
@@ -120,6 +143,21 @@ fn list_with(home: &Home, now: Timestamp, alive: impl Fn(u32) -> bool) -> Vec<Ho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_hooks_say_reads_the_same_kept_and_listed() {
+        use rl_core::state::RunState;
+        use rl_detect::sessions::Status;
+        let all = [
+            (Status::Idle, Said::Idle, RunState::Idle),
+            (Status::Busy, Said::Busy, RunState::Working),
+            (Status::Waiting, Said::Waiting, RunState::NeedsInput),
+        ];
+        for (status, said, state) in all {
+            assert_eq!(Said::from(status), said);
+            assert_eq!(RunState::from(said), state);
+        }
+    }
 
     fn put(home: &Home, id: &str, cwd: &Path, pid: Option<u32>, at: Timestamp) -> PathBuf {
         let p = path(home, "claude", id).unwrap();
