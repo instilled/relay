@@ -593,8 +593,8 @@ fn in_git(dir: &Path, root: &Path) -> Vec<(String, Option<Mark>)> {
             "--exclude-standard",
             "--full-name",
             "--",
-            "*.md",
-            "*.markdown",
+            ":(icase)*.md",
+            ":(icase)*.markdown",
         ],
     )
     .unwrap_or_default();
