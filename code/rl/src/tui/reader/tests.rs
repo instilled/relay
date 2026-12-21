@@ -1291,3 +1291,23 @@ async fn edit_a_note_taken_out_of_the_prompt_is_a_draft_again_and_s_puts_it_back
         assert_eq!(reply_notes(&f, &app)[0].state, notes::State::Sent, "{harness}");
     }
 }
+
+#[tokio::test]
+async fn ctrl_j_k_roll_over_from_the_last_paragraph_to_the_first_and_back() {
+    let f = fixture();
+    let (mut app, _) = opened(&f);
+    let on = |app: &App| app.reader.as_ref().unwrap().sel;
+    let n = app.reader.as_ref().unwrap().shown().doc.blocks.len();
+    assert!(n > 1, "the fixture has paragraphs");
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    app.key(ctrl('j'));
+    assert_eq!(on(&app), Some(super::Sel::on(0)));
+    app.key(ctrl('k'));
+    assert_eq!(on(&app), Some(super::Sel::on(n - 1)));
+    app.key(ctrl('j'));
+    assert_eq!(on(&app), Some(super::Sel::on(0)));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(on(&app), Some(super::Sel::on(n - 1)));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(on(&app), Some(super::Sel::on(0)));
+}

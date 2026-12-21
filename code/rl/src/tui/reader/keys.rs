@@ -516,13 +516,15 @@ fn step(r: &mut Reader, by: isize) {
 
 /// `↑↓` and ctrl+j/k: the block cursor, one block at a time. With none
 /// yet, it goes on from the block a note was just kept on (still in
-/// sight), else starts on the block on top.
+/// sight), else starts on the block on top. Past the last block it rolls
+/// over to the first, and before the first to the last.
 fn para(r: &mut Reader, by: isize) {
     let n = r.shown().doc.blocks.len();
     let after = r.after.take().filter(|&b| r.in_sight(b));
     let from = r.sel.map(|s| s.cursor).or(after);
     let to = match from {
-        Some(b) => b.saturating_add_signed(by).min(n.saturating_sub(1)),
+        Some(_) if n == 0 => return,
+        Some(b) => (b as isize + by).rem_euclid(n as isize) as usize,
         None => match r.block_on_top() {
             Some(b) => b,
             None => return,
