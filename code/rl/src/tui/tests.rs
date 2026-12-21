@@ -1016,7 +1016,7 @@ async fn the_line_starts_claude_in_its_own_background_and_the_cursor_waits_for_i
 fn codex_sent() -> Vec<serde_json::Value> {
     // Shared by the tests running at once: a line another test's stand-in is
     // still writing is not read yet.
-    std::fs::read_to_string(crate::sources::codex_stand_in().with_extension("log"))
+    std::fs::read_to_string(crate::sources::stand_ins::codex_stand_in().with_extension("log"))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -1194,7 +1194,11 @@ async fn a_bare_codex_runs_here_in_the_folder() {
     assert_eq!(
         hand.to,
         super::app::To::Here {
-            argv: vec![crate::sources::codex_stand_in().to_string_lossy().into_owned()],
+            argv: vec![
+                crate::sources::stand_ins::codex_stand_in()
+                    .to_string_lossy()
+                    .into_owned()
+            ],
             cwd: f.repo.clone(),
         }
     );
