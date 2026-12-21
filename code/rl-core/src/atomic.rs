@@ -11,6 +11,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_as(path, bytes, false)
+}
+
+/// `write`, the file 0600 whatever mode it had: for what holds a reply.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_as(path, bytes, true)
+}
+
+fn write_as(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let tmp = path.with_file_name(format!(
         ".{}.{}.{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -26,7 +35,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
-        if let Ok(was) = std::fs::metadata(path) {
+        if !private && let Ok(was) = std::fs::metadata(path) {
             f.set_permissions(std::fs::Permissions::from_mode(was.permissions().mode() & 0o7777))?;
         }
         f.write_all(bytes)?;
@@ -134,6 +143,9 @@ mod tests {
         std::fs::set_permissions(&x, std::fs::Permissions::from_mode(0o755)).unwrap();
         write(&x, b"two").unwrap();
         assert_eq!(mode(&x), 0o755);
+        write_private(&x, b"three").unwrap();
+        assert_eq!(mode(&x), 0o600, "a private write makes it 0600");
+        assert_eq!(std::fs::read(&x).unwrap(), b"three");
     }
 
     #[test]

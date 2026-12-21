@@ -189,7 +189,8 @@ pub(crate) fn reply_copy(home: &Home, agent: &str, pid: u32, session: &str, text
             .and_then(|f| f.set_modified(SystemTime::now()));
     } else {
         replies::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        replies::write_private(&path, text.as_bytes()).with_context(|| format!("writing {}", path.display()))?;
+        rl_core::atomic::write_private(&path, text.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
     }
     Ok(path)
 }

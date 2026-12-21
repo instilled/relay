@@ -11,8 +11,8 @@
 use rl_core::Home;
 use rl_detect::registry::{Annotate, Reply};
 use serde_json::Value;
-use std::io::{self, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -69,27 +69,6 @@ pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `bytes` to `path` whole (a tmp beside it, renamed over), 0600.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let wrote = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        f.write_all(bytes)?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if wrote.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    wrote
-}
-
 /// Keeps what a turn's end says of the reply for agent process `pid`. False
 /// where the payload has none (an empty or missing field): nothing is written.
 pub fn record(home: &Home, agent: &str, pid: u32, session: &str, a: &Annotate, payload: &Value) -> io::Result<bool> {
@@ -101,7 +80,7 @@ pub fn record(home: &Home, agent: &str, pid: u32, session: &str, a: &Annotate, p
         return Ok(false);
     };
     private_dir(&dir(home, agent))?;
-    write_private(&file(home, agent, pid, session, ext), text.as_bytes())?;
+    rl_core::atomic::write_private(&file(home, agent, pid, session, ext), text.as_bytes())?;
     Ok(true)
 }
 

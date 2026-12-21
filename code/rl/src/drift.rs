@@ -86,7 +86,7 @@ fn change<T>(dir: &Path, f: impl FnOnce(&mut Vec<Event>) -> T) -> Result<T> {
         let mut all = load(dir);
         let out = f(&mut all);
         let text = serde_json::to_vec_pretty(&all)?;
-        rl_detect::drift::write_atomic(&file, &text)?;
+        rl_core::atomic::write(&file, &text)?;
         Ok(out)
     })?
 }

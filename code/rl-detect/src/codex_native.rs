@@ -732,7 +732,7 @@ pub fn compat(bin: &Path) -> Option<Compat> {
         kept.insert(key, compat.clone());
         if let Ok(text) = serde_json::to_vec_pretty(&kept) {
             let _ = std::fs::create_dir_all(&dir);
-            let _ = crate::drift::write_atomic(&dir.join(COMPAT_FILE), &text);
+            let _ = rl_core::atomic::write(&dir.join(COMPAT_FILE), &text);
         }
     }
     compat

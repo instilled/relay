@@ -89,7 +89,7 @@ pub fn load(home: &Home) -> State {
 
 fn save(home: &Home, s: &State) -> Result<()> {
     std::fs::create_dir_all(dir(home))?;
-    rl_detect::drift::write_atomic(&state_file(home), &serde_json::to_vec_pretty(s)?)?;
+    rl_core::atomic::write(&state_file(home), &serde_json::to_vec_pretty(s)?)?;
     Ok(())
 }
 
