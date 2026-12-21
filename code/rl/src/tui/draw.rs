@@ -360,6 +360,65 @@ pub struct Areas {
 /// within them.
 pub const LINE_MOST: usize = 5;
 
+/// How wide the command line's text may run on a screen `width` wide: less
+/// its prompt (` ❯ `), a column for the caret after the last character, and
+/// the reply box's sides, which it may stand between.
+pub fn line_room(width: u16) -> usize {
+    (width as usize).saturating_sub(3 + 1 + 2).max(1)
+}
+
+/// The command line's text in rows at most `room` columns wide: a row for
+/// each line typed, and a line wider than that broken after its last space
+/// that fits (mid-word where a word alone is wider; a space that would spill
+/// over stays at the end of its row, where it shows as nothing). Byte ranges
+/// into `text`, the newlines left out.
+pub fn wrap_rows(text: &str, room: usize) -> Vec<std::ops::Range<usize>> {
+    use unicode_width::UnicodeWidthChar;
+    let room = room.max(1);
+    let mut out = Vec::new();
+    let mut from = 0;
+    for line in text.split('\n') {
+        let end = from + line.len();
+        let mut start = from;
+        loop {
+            let (mut used, mut space, mut cut) = (0, None, None);
+            for (i, c) in text[start..end].char_indices() {
+                let w = c.width().unwrap_or(0);
+                if used + w > room {
+                    cut = Some(if c == ' ' {
+                        start + i + 1
+                    } else {
+                        space.unwrap_or(start + i)
+                    });
+                    break;
+                }
+                used += w;
+                if c == ' ' {
+                    space = Some(start + i + 1);
+                }
+            }
+            match cut {
+                // A char wider than the room on its own: a row of its own.
+                Some(to) if to == start => {
+                    let to = start + text[start..].chars().next().map_or(0, char::len_utf8);
+                    out.push(start..to);
+                    start = to;
+                }
+                Some(to) => {
+                    out.push(start..to);
+                    start = to;
+                }
+                None => {
+                    out.push(start..end);
+                    break;
+                }
+            }
+        }
+        from = end + 1;
+    }
+    out
+}
+
 /// `line_h` rows for the command line (`App::line_h`), `foot_h` for the
 /// footer.
 pub fn areas(area: Rect, line_h: u16, foot_h: u16) -> Areas {
@@ -450,7 +509,10 @@ impl App {
             return;
         }
         let foot = self.foot_lines(f.area().width);
-        let a = areas(f.area(), self.line_h(), foot.len() as u16);
+        let a = areas(f.area(), self.line_h(f.area().width), foot.len() as u16);
+        // The command line's text wraps the same whether or not it stands in
+        // a reply's box, so its height is known before the box is.
+        let room = line_room(f.area().width);
         let lines = self.lines();
         let title = rows::headline(&lines, &self.filter);
         self.draw_head(f, a.head, &title);
@@ -483,9 +545,9 @@ impl App {
                     width: a.line.width.saturating_sub(2),
                     ..a.line
                 };
-                f.render_widget(Paragraph::new(self.bottom_lines(inner.width, Some(r))), inner);
+                f.render_widget(Paragraph::new(self.bottom_lines(inner.width, room, Some(r))), inner);
             }
-            None => f.render_widget(Paragraph::new(self.bottom_lines(a.line.width, None)), a.line),
+            None => f.render_widget(Paragraph::new(self.bottom_lines(a.line.width, room, None)), a.line),
         }
         let footer = Rect {
             x: a.footer.x + TEXT_INDENT,
@@ -600,20 +662,23 @@ impl App {
         ]
     }
 
-    /// How many rows the command line stands on: one for each line typed
-    /// (`shift+enter`), up to `LINE_MOST`; one for the search.
-    pub fn line_h(&self) -> u16 {
+    /// How many rows the command line stands on, on a screen `width` wide:
+    /// one for each row its text wraps to (`wrap_rows`), up to `LINE_MOST`;
+    /// one for the search.
+    pub fn line_h(&self, width: u16) -> u16 {
         if self.search.is_some() {
             return 1;
         }
-        self.cmd.line.text().split('\n').count().clamp(1, LINE_MOST) as u16
+        wrap_rows(self.cmd.line.text(), line_room(width))
+            .len()
+            .clamp(1, LINE_MOST) as u16
     }
 
     /// The rows over the footer: the command line, with at the right of its
     /// first row what it would start, and the topic it files it in where it
     /// starts something — or, where it is a reply to a session, who it goes
     /// to; or, while one is open, the search in its place.
-    fn bottom_lines(&self, width: u16, reply: Option<&Row>) -> Vec<Line<'static>> {
+    fn bottom_lines(&self, width: u16, room: usize, reply: Option<&Row>) -> Vec<Line<'static>> {
         let width = width as usize;
         let Some(s) = &self.search else {
             let starting = || {
@@ -635,11 +700,16 @@ impl App {
                 None => starting(),
             };
             return self
-                .command_rows(reply)
+                .command_rows(reply, room)
                 .into_iter()
                 .enumerate()
                 .map(|(i, row)| {
-                    let right = label.clone().filter(|_| i == 0);
+                    // Where the text fills the row, the label gives way: what
+                    // is typed is never cut for it.
+                    let used: usize = row.iter().map(Span::width).sum();
+                    let right = label
+                        .clone()
+                        .filter(|l| i == 0 && used + unicode_width::UnicodeWidthStr::width(l.as_str()) + 2 <= width);
                     with_right(row, right, width)
                 })
                 .collect();
@@ -653,25 +723,25 @@ impl App {
     }
 
     /// The command line's rows: the prompt, then what is typed, the caret,
-    /// and the best completion dim after it — a row for each line typed,
-    /// the prompt on the first only (`⋮` where lines above are out of
-    /// sight: past `LINE_MOST` the rows follow the cursor). Empty, it says
-    /// what it is for, or the filter in force. As a reply its prompt is in
-    /// the session's colour, and empty it says who it goes to — or, where
-    /// the session waits on a permission, that attaching is the way.
-    fn command_rows(&self, reply: Option<&Row>) -> Vec<Vec<Span<'static>>> {
+    /// and the best completion dim after it — a row for each line typed, and
+    /// more where a line is wider than `room` (`wrap_rows`), the prompt on
+    /// the first only (`⋮` where rows above are out of sight: past
+    /// `LINE_MOST` the rows follow the cursor). Empty, it says what it is
+    /// for, or the filter in force. As a reply its prompt is in the
+    /// session's colour, and empty it says who it goes to — or, where the
+    /// session waits on a permission, that attaching is the way.
+    fn command_rows(&self, reply: Option<&Row>, room: usize) -> Vec<Vec<Span<'static>>> {
         let prompt = reply.map_or_else(theme::accent, super::peek::edge);
         let l = &self.cmd.line;
         let (text, cur) = (l.text(), l.cursor());
-        let starts: Vec<usize> = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-            .collect();
-        let at = starts.iter().rposition(|&s| s <= cur).unwrap_or(0);
+        let rows = wrap_rows(text, room);
+        // A cursor where a row breaks is at the start of the next: only at a
+        // newline does it stay at the end of its row.
+        let at = rows.iter().rposition(|r| r.start <= cur).unwrap_or(0);
         let top = (at + 1).saturating_sub(LINE_MOST);
         let mut out = Vec::new();
-        for (i, &from) in starts.iter().enumerate().skip(top).take(LINE_MOST) {
-            let to = starts.get(i + 1).map_or(text.len(), |&n| n - 1);
-            let seg = &text[from..to];
+        for (i, r) in rows.iter().enumerate().skip(top).take(LINE_MOST) {
+            let (from, seg) = (r.start, &text[r.clone()]);
             let mut spans = match i {
                 0 => vec![Span::raw(" "), Span::styled("❯ ", prompt)],
                 _ if i == top => vec![Span::styled(" ⋮ ", theme::dim())],
@@ -1192,6 +1262,27 @@ struct RowCx<'a> {
 mod tests {
     use super::*;
     use crate::git::Checkout;
+
+    #[test]
+    fn the_command_lines_text_wraps_at_its_last_space_that_fits() {
+        let shown = |text: &str, room| -> Vec<String> {
+            wrap_rows(text, room).into_iter().map(|r| text[r].to_string()).collect()
+        };
+        assert_eq!(shown("fix the login", 20), ["fix the login"]);
+        assert_eq!(
+            shown("fix the login and the logout", 12),
+            ["fix the ", "login and ", "the logout"]
+        );
+        // A space that would spill over stays at the end of its row.
+        assert_eq!(shown("fix the login", 7), ["fix the ", "login"]);
+        // A word wider than the room is broken where it must be.
+        assert_eq!(shown("~/Projects/flint", 6), ["~/Proj", "ects/f", "lint"]);
+        // Newlines are rows of their own, empty ones too.
+        assert_eq!(shown("ab\n\ncd", 10), ["ab", "", "cd"]);
+        assert_eq!(shown("", 10), [""]);
+        // Wide chars count as two.
+        assert_eq!(shown("🌍🌍🌍", 4), ["🌍🌍", "🌍"]);
+    }
 
     #[test]
     fn a_click_finds_the_line_it_fell_on() {
