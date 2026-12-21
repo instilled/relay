@@ -12,7 +12,7 @@
 //! on you or ended (its other hooks disarm it, `hook_event`), when its agent's
 //! process is gone, and a little before the agent's own timeout for it.
 
-use super::{WITHIN, Words, agent_pid, asking, caller_of, held_session, registry, stdin_until};
+use super::{WITHIN, Words, agent_pid, asking, caller_of, drain, held_session, registry, stdin_until};
 use crate::mcp;
 use crate::store::mail;
 use rl_core::Home;
@@ -39,16 +39,13 @@ const ALIVE_EVERY: Duration = Duration::from_secs(5);
 pub async fn wait(home: &Home, words: &Words) -> i32 {
     let deadline = Instant::now() + WITHIN;
     if asking() {
-        let _ = stdin_until(deadline);
+        drain(deadline);
         return 0;
     }
     let registry = registry(home);
-    let Some(hooks) = registry.user_hooks(&words.agent) else {
-        let _ = stdin_until(deadline);
-        return 0;
-    };
-    let Some(waits) = hooks.wait.as_ref() else {
-        let _ = stdin_until(deadline);
+    let hooks = registry.user_hooks(&words.agent);
+    let Some((hooks, waits)) = hooks.and_then(|h| Some((h, h.wait.as_ref()?))) else {
+        drain(deadline);
         return 0;
     };
     let lasts = Duration::from_secs(waits.timeout);
@@ -91,7 +88,7 @@ pub async fn watch(
     until: Instant,
     grace: Duration,
 ) -> Option<String> {
-    let key = keys.first()?;
+    let key = mail::session_key(keys)?;
     mail::arm(home, key, me).ok()?;
     tokio::time::sleep(grace).await;
     let mut alive_at: Option<Instant> = None;
@@ -122,7 +119,7 @@ pub async fn watch(
 /// session was told of, kept as told now; None where there is none, or
 /// where that it was told cannot be kept (it would tell again and again).
 fn untold(home: &Home, keys: &[String]) -> Option<String> {
-    let key = keys.first()?;
+    let key = mail::session_key(keys)?;
     let told = mail::told(home, key);
     let fresh: Vec<mail::Message> = keys
         .iter()
@@ -131,15 +128,9 @@ fn untold(home: &Home, keys: &[String]) -> Option<String> {
         .collect();
     let newest = fresh.iter().map(|m| m.at).max()?;
     mail::set_told(home, key, newest).ok()?;
-    let mut from: Vec<&str> = Vec::new();
-    for m in &fresh {
-        if !from.contains(&m.from.as_str()) {
-            from.push(&m.from);
-        }
-    }
     Some(format!(
         "relay mail from {}: call the relay inbox tool to read it",
-        from.join(", ")
+        mail::senders(&fresh)
     ))
 }
 

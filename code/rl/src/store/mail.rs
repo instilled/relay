@@ -74,6 +74,24 @@ pub fn waiting(home: &Home, key: &str) -> Vec<Message> {
         .collect()
 }
 
+/// Who `messages` are from, each once, in the order they first wrote:
+/// what a notice of them names (`web, api`).
+pub fn senders(messages: &[Message]) -> String {
+    let mut from: Vec<&str> = Vec::new();
+    for m in messages {
+        if !from.contains(&m.from.as_str()) {
+            from.push(&m.from);
+        }
+    }
+    from.join(", ")
+}
+
+/// Of a session's mail keys (`mcp::own_keys`, its own first), the one its
+/// told mark (`told`) and its waiter (`arm`) are kept under: its own.
+pub fn session_key(keys: &[String]) -> Option<&str> {
+    keys.first().map(String::as_str)
+}
+
 /// Where the newest message a session was told of is kept: hidden in its
 /// mail folder, where `take` never looks.
 const TOLD: &str = ".told";
@@ -408,6 +426,21 @@ fn claim_file(path: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn senders_are_named_once_in_the_order_they_wrote() {
+        let m = |from: &str| Message {
+            from: from.into(),
+            to: "s1".into(),
+            text: "hi".into(),
+            at: Timestamp::now(),
+        };
+        assert_eq!(senders(&[m("web"), m("api"), m("web")]), "web, api");
+        assert_eq!(senders(&[]), "");
+        let keys = ["own".to_string(), "was".to_string()];
+        assert_eq!(session_key(&keys), Some("own"));
+        assert_eq!(session_key(&[]), None);
+    }
 
     #[test]
     fn a_session_carried_on_twice_reads_every_key_it_had_and_mail_to_any_goes_to_the_last() {

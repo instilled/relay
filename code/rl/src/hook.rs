@@ -178,17 +178,18 @@ async fn hook_event(home: &Home, words: &Words) {
         let Some(word) = Word::of(hooks, &words.event, &payload) else {
             return Ok(());
         };
+        let told = hooks.told(&words.event, word.detail.as_deref());
         // Working, waiting on you, or gone: its waiter has nothing to wake.
         if hooks.wait.is_some()
             && matches!(
-                hooks.told(&words.event, word.detail.as_deref()),
+                told,
                 Told::Ended
                     | Told::Stands {
                         status: Status::Busy | Status::Waiting,
                         ..
                     }
             )
-            && let Some(key) = mcp::own_keys(home, &caller_of(hooks, held.as_deref(), &payload)).first()
+            && let Some(key) = mail::session_key(&mcp::own_keys(home, &caller_of(hooks, held.as_deref(), &payload)))
         {
             mail::disarm(home, key, None);
         }
@@ -216,7 +217,7 @@ async fn hook_event(home: &Home, words: &Words) {
             .and_then(|p| p.annotate.as_ref())
             .filter(|_| {
                 matches!(
-                    hooks.told(&words.event, word.detail.as_deref()),
+                    told,
                     Told::Stands {
                         status: Status::Idle,
                         ..
@@ -240,7 +241,7 @@ async fn hook_event(home: &Home, words: &Words) {
             replies::sweep(home, &words.agent, rl_core::pid_alive);
             replies::sweep_read(home, rl_core::pid_alive, std::time::SystemTime::now());
         } else if let Some(kept_pid) = kept_pid
-            && hooks.told(&words.event, word.detail.as_deref()) == Told::Ended
+            && told == Told::Ended
         {
             replies::forget(home, &words.agent, kept_pid, thread);
         }
@@ -321,13 +322,7 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
     let keys = mcp::own_keys(home, &caller_of(hooks, held, payload));
     let waiting: Vec<mail::Message> = keys.iter().flat_map(|k| mail::waiting(home, k)).collect();
     let newest = waiting.iter().map(|m| m.at).max()?;
-    let mut from: Vec<&str> = Vec::new();
-    for m in &waiting {
-        if !from.contains(&m.from.as_str()) {
-            from.push(&m.from);
-        }
-    }
-    let (n, from) = (waiting.len(), from.join(", "));
+    let (n, from) = (waiting.len(), mail::senders(&waiting));
     if event == prompt {
         let line =
             format!("You have {n} relay message(s) waiting (from {from}). Call the relay inbox tool to read them.");
@@ -346,7 +341,7 @@ pub(crate) fn news(home: &Home, hooks: &UserHooks, event: &str, held: Option<&st
         MailHooks::Antigravity => "continuationActive",
     };
     let going = payload.get(going_on).and_then(Value::as_bool) == Some(true);
-    let key = keys.first()?;
+    let key = mail::session_key(&keys)?;
     if going || mail::told(home, key).is_some_and(|t| t >= newest) {
         return None;
     }
