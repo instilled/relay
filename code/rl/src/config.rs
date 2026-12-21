@@ -236,6 +236,21 @@ impl Default for ListPrefs {
 }
 
 impl ListPrefs {
+    /// What was kept for the row `key` — your name for it, its colour,
+    /// topic, pin, place, hiding — let go of once the row is.
+    pub fn forget(&mut self, key: &str) {
+        self.names.remove(key);
+        self.colors.remove(key);
+        self.topic_of.remove(key);
+        self.prune_topics();
+        self.pins.retain(|k| k != key);
+        self.hidden.retain(|h| h.key != key);
+        for o in &mut self.order {
+            o.rows.retain(|k| k != key);
+        }
+        self.order.retain(|o| !o.rows.is_empty());
+    }
+
     /// A session its harness carried on under a new row (`from` → `to`:
     /// Claude's `--resume … --bg` starts a new session on the same
     /// conversation): what you kept for the old row — your name for it, its

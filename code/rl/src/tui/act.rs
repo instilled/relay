@@ -379,7 +379,7 @@ impl App {
         }
         if let Some(key) = &d.forget {
             let key = key.clone();
-            self.change_prefs(|p| forget(p, &key));
+            self.change_prefs(|p| p.forget(&key));
             // Gone from its harness too: off the list now, not at its next
             // listing.
             self.native.rows.retain(|r| sources::key_of(r) != key);
@@ -941,18 +941,4 @@ pub struct RenameTarget {
     pub own: String,
     /// The harness that still calls it `own`, for a session that is its own.
     pub outside: Option<String>,
-}
-
-/// What was kept for a row, let go of once the row is.
-fn forget(p: &mut ListPrefs, key: &str) {
-    p.names.remove(key);
-    p.colors.remove(key);
-    p.topic_of.remove(key);
-    p.prune_topics();
-    p.pins.retain(|k| k != key);
-    p.hidden.retain(|h| h.key != key);
-    for o in &mut p.order {
-        o.rows.retain(|k| k != key);
-    }
-    p.order.retain(|o| !o.rows.is_empty());
 }
