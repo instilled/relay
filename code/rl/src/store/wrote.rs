@@ -50,8 +50,8 @@ pub fn is_markdown(p: &Path) -> bool {
 
 /// `wrote/<agent>/<session_id>.json`; None where either would leave it.
 pub fn path(home: &Home, agent: &str, session_id: &str) -> Option<PathBuf> {
-    let safe = |s: &str| !s.is_empty() && !s.contains(['/', '\\', '\0']) && !s.starts_with('.');
-    (safe(agent) && safe(session_id)).then(|| home.wrote_dir().join(agent).join(format!("{session_id}.json")))
+    (rl_core::is_component(agent) && rl_core::is_component(session_id))
+        .then(|| home.wrote_dir().join(agent).join(format!("{session_id}.json")))
 }
 
 /// A held session's file: in its folder.

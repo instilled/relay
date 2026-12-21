@@ -227,6 +227,14 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// Whether `s` can name one file in a folder of Relay's and stay in it: a
+/// held session's name, an agent's, a session id. Not empty, no `/`, `\`
+/// or NUL, and no leading `.` (so neither `.` nor `..`, nor a hidden file
+/// beside Relay's own tmp and lock files).
+pub fn is_component(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', '\0'])
+}
+
 /// Renders a path with `$HOME` collapsed to `~`, for humans.
 pub fn display_path(p: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME")
@@ -240,6 +248,16 @@ pub fn display_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_component_stays_in_its_folder() {
+        for ok in ["a", "s1", "claude", "my-app-2", "a.b", "a..b"] {
+            assert!(is_component(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "../x", "a/b", "/a", ".hidden", "a\\b", "a\0b"] {
+            assert!(!is_component(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_pid_is_alive_while_its_process_is_and_never_zero() {

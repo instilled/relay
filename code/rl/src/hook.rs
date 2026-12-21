@@ -125,7 +125,7 @@ fn target(home: &Home, hooks: &UserHooks, words: &Words, held: Option<&str>) -> 
     match held {
         Some(name) => {
             let dir = home.session_dir(name);
-            (!user && !name.contains('/') && dir.is_dir()).then(|| Target::Held(dir.join(HOOK_FILE)))
+            (!user && rl_core::is_component(name) && dir.is_dir()).then(|| Target::Held(dir.join(HOOK_FILE)))
         }
         None => (user || !marked).then_some(Target::Own),
     }
@@ -777,6 +777,11 @@ mod tests {
         assert_eq!(target(&home, &codex, &w("codex", false), None), Some(Target::Own));
         assert_eq!(target(&home, &codex, &w("codex", false), Some("x")), held);
         assert_eq!(target(&home, &codex, &w("codex", false), Some("nope")), None);
+        assert_eq!(
+            target(&home, &codex, &w("codex", false), Some("..")),
+            None,
+            "a name that leaves sessions/ is no held session"
+        );
     }
 
     #[test]

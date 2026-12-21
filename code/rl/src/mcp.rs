@@ -579,7 +579,7 @@ impl Server {
             return Err(format!("no such file: {path}"));
         }
         let to = match (&self.caller.relay_session, &self.caller.session_id) {
-            (Some(name), _) if !name.contains('/') => wrote::held_path(&self.home, name),
+            (Some(name), _) if rl_core::is_component(name) => wrote::held_path(&self.home, name),
             (_, Some(id)) => {
                 wrote::path(&self.home, &self.caller.harness, id).ok_or("this session's id is not one Relay keeps")?
             }
@@ -831,7 +831,7 @@ fn own_keys_now(home: &Home, caller: &Caller) -> Vec<String> {
     let keys = |(name, ids): (String, Vec<String>)| dedup(std::iter::once(name).chain(ids).collect());
     if let Some(name) = &caller.relay_session {
         return Some(name)
-            .filter(|n| !n.contains('/'))
+            .filter(|n| rl_core::is_component(n))
             .and_then(|n| ids_of(&home.session_dir(n)))
             .filter(|(n, _)| n == name)
             .map_or_else(|| vec![name.clone()], keys);

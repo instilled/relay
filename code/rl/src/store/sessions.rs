@@ -272,7 +272,7 @@ pub fn sweep(home: &Home) {
 
 /// Removes a session's folder; refuses while its holder is live.
 pub fn remove(home: &Home, name: &str) -> Result<()> {
-    if name.is_empty() || name.contains('/') || name.starts_with('.') {
+    if !rl_core::is_component(name) {
         bail!("no such session: {name}");
     }
     let dir = home.session_dir(name);
