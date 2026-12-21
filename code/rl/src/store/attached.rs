@@ -71,9 +71,7 @@ pub fn is(home: &Home, harness: &str, id: &str) -> bool {
     let Ok(text) = std::fs::read_to_string(path(home, harness, id)) else {
         return false;
     };
-    text.trim()
-        .parse::<i32>()
-        .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
+    text.trim().parse::<u32>().is_ok_and(rl_core::pid_alive)
 }
 
 #[cfg(test)]

@@ -236,19 +236,6 @@ pub fn list(home: &Home) -> Vec<Held> {
     out
 }
 
-pub(crate) fn pid_alive(pid: u32) -> bool {
-    use nix::errno::Errno;
-    use nix::sys::signal::kill;
-    use nix::unistd::Pid;
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    match kill(Pid::from_raw(pid), None) {
-        Ok(()) => true,
-        Err(e) => e == Errno::EPERM,
-    }
-}
-
 /// Removes lost sessions whose holder is gone: its pid is dead, or was never
 /// recorded and the session is older than a minute; and folders left without
 /// a `meta.json` past the claim grace.
@@ -271,7 +258,7 @@ pub fn sweep(home: &Home) {
             continue;
         }
         let gone = match held.meta.holder_pid {
-            Some(pid) => !pid_alive(pid),
+            Some(pid) => !rl_core::pid_alive(pid),
             None => {
                 let started = Timestamp::now().duration_since(held.meta.started);
                 started.as_secs() >= NO_PID_GRACE.as_secs() as i64

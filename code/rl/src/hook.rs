@@ -236,8 +236,8 @@ async fn hook_event(home: &Home, words: &Words) {
             if let (Some(a), Some(kept_pid)) = (keep, kept_pid) {
                 let _ = replies::record(home, &words.agent, kept_pid, &word.session_id, a, &payload);
             }
-            replies::sweep(home, &words.agent, alive);
-            replies::sweep_read(home, alive, std::time::SystemTime::now());
+            replies::sweep(home, &words.agent, rl_core::pid_alive);
+            replies::sweep_read(home, rl_core::pid_alive, std::time::SystemTime::now());
         } else if let Some(kept_pid) = kept_pid
             && hooks.told(&words.event, word.detail.as_deref()) == Told::Ended
         {
@@ -630,17 +630,6 @@ fn names(args: &str, agent: &str) -> bool {
 /// keeps nothing, and fails nothing.
 fn recording<'a>(home: &Home, turn_end: Option<&'a Annotate>) -> Option<&'a Annotate> {
     turn_end.filter(|_| crate::config::Config::load(home).is_ok_and(|c| c.setup.annotate))
-}
-
-/// Whether process `pid` is there (one of another user's counts).
-pub(crate) fn alive(pid: u32) -> bool {
-    use nix::errno::Errno;
-    use nix::sys::signal::kill;
-    use nix::unistd::Pid;
-    i32::try_from(pid).is_ok_and(|p| match kill(Pid::from_raw(p), None) {
-        Ok(()) => true,
-        Err(e) => e == Errno::EPERM,
-    })
 }
 
 #[cfg(test)]

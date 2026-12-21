@@ -214,6 +214,19 @@ pub fn locate_bin(name: &str, env_var: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Whether process `pid` is there: one that `kill(pid, 0)` finds, or that
+/// is another user's (`EPERM`). Pid 0 (which would ask of this process
+/// group) and pids past `i32` are not.
+pub fn pid_alive(pid: u32) -> bool {
+    use nix::errno::Errno;
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    match i32::try_from(pid) {
+        Ok(p) if p > 0 => matches!(kill(Pid::from_raw(p), None), Ok(()) | Err(Errno::EPERM)),
+        _ => false,
+    }
+}
+
 /// Renders a path with `$HOME` collapsed to `~`, for humans.
 pub fn display_path(p: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME")
@@ -227,6 +240,18 @@ pub fn display_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pid_is_alive_while_its_process_is_and_never_zero() {
+        assert!(pid_alive(std::process::id()));
+        assert!(pid_alive(1), "another user's process is there too");
+        assert!(!pid_alive(0));
+        assert!(!pid_alive(u32::MAX));
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!pid_alive(pid));
+    }
 
     #[test]
     fn a_short_home_keeps_the_socket_in_the_session_dir() {

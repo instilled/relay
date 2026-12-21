@@ -105,7 +105,7 @@ pub async fn watch(
         }
         if alive_at.is_none_or(|t| t.elapsed() >= ALIVE_EVERY) {
             alive_at = Some(Instant::now());
-            if agent.is_some_and(|pid| !alive(pid)) {
+            if agent.is_some_and(|pid| !rl_core::pid_alive(pid)) {
                 mail::disarm(home, key, Some(me));
                 return None;
             }
@@ -141,11 +141,6 @@ fn untold(home: &Home, keys: &[String]) -> Option<String> {
         "relay mail from {}: call the relay inbox tool to read it",
         from.join(", ")
     ))
-}
-
-/// Whether process `pid` is alive.
-fn alive(pid: u32) -> bool {
-    i32::try_from(pid).is_ok_and(|p| p > 0 && nix::sys::signal::kill(nix::unistd::Pid::from_raw(p), None).is_ok())
 }
 
 #[cfg(test)]

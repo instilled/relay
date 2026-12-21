@@ -114,7 +114,7 @@ pub fn waiter(home: &Home, key: &str) -> Option<u32> {
 /// Whether the session `key` has a waiter armed whose process is alive:
 /// mail for it wakes it now.
 pub fn armed(home: &Home, key: &str) -> bool {
-    waiter(home, key).is_some_and(|pid| i32::try_from(pid).is_ok_and(|p| p > 0 && alive(p)))
+    waiter(home, key).is_some_and(rl_core::pid_alive)
 }
 
 /// Disarms the session `key`'s waiter, whichever it is: it sees it is no
@@ -367,7 +367,7 @@ fn release_stale(dir: &Path) {
         let Some((original, pid)) = claimed_by(&name) else {
             continue;
         };
-        if alive(pid) {
+        if rl_core::pid_alive(pid) {
             continue;
         }
         match std::fs::rename(entry.path(), dir.join(original)) {
@@ -379,22 +379,13 @@ fn release_stale(dir: &Path) {
 }
 
 /// `.<original>.taken-<pid>-<n>` as (original, pid).
-fn claimed_by(name: &str) -> Option<(&str, i32)> {
+fn claimed_by(name: &str) -> Option<(&str, u32)> {
     let rest = name.strip_prefix('.')?;
     let (original, claim) = rest.rsplit_once(".taken-")?;
     let (pid, n) = claim.split_once('-')?;
     n.parse::<u64>().ok()?;
-    let pid = pid.parse::<i32>().ok().filter(|p| *p > 0)?;
+    let pid = pid.parse::<u32>().ok().filter(|p| *p > 0)?;
     (!original.is_empty()).then_some((original, pid))
-}
-
-/// Whether process `pid` lives; one we may not signal still does.
-fn alive(pid: i32) -> bool {
-    use nix::errno::Errno;
-    !matches!(
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-        Err(Errno::ESRCH)
-    )
 }
 
 /// `path` renamed to `.<name>.taken-<pid>-<n>` beside it, where no other

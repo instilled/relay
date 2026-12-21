@@ -32,7 +32,7 @@ fn codex_pid(home: &Home, id: &str) -> Option<u32> {
     let path = state::path(home, "codex", id)?;
     let hook = state::read(&path).ok()??;
     hook.pid
-        .filter(|&pid| hook.agent == "codex" && hook.session_id == id && crate::hook::alive(pid))
+        .filter(|&pid| hook.agent == "codex" && hook.session_id == id && rl_core::pid_alive(pid))
 }
 
 /// `rl edit <args>`: one argument that is a harness's prompt, the reader on
@@ -45,7 +45,7 @@ pub async fn edit(home: &Home, args: &[OsString]) -> Result<()> {
         return own();
     };
     let file = Path::new(file);
-    replies::sweep_read(home, crate::hook::alive, SystemTime::now());
+    replies::sweep_read(home, rl_core::pid_alive, SystemTime::now());
     let reg = Registry::load(home).unwrap_or_else(|_| Registry::builtin());
     let table = processes();
     let found = agent_for(&reg, &table, std::process::id(), file);

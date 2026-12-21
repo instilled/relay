@@ -3,7 +3,6 @@
 //! Relay keeps its word in its own folder (`sessions/<name>/hook.json`)
 //! instead; both are a `HookState`.
 
-use super::sessions::pid_alive;
 use jiff::{SignedDuration, Timestamp};
 use rl_core::Home;
 use serde::{Deserialize, Serialize};
@@ -80,7 +79,7 @@ fn stands(s: &HookState, now: Timestamp, alive: impl Fn(u32) -> bool) -> bool {
 /// Every hooked session that still stands, by agent and id. Files of the
 /// ones that do not are deleted; a file that does not read is left alone.
 pub fn list(home: &Home, now: Timestamp) -> Vec<HookState> {
-    list_with(home, now, pid_alive)
+    list_with(home, now, rl_core::pid_alive)
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
