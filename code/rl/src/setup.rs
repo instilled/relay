@@ -370,7 +370,7 @@ impl Host {
     /// This binary, the real environment and `PATH`.
     pub fn real() -> Result<Host> {
         Ok(Host {
-            rl_bin: std::env::current_exe().context("where rl is")?,
+            rl_bin: rl_core::own_exe().context("where rl is")?.to_path_buf(),
             env: Arc::new(|k| std::env::var_os(k)),
             bin_of: Arc::new(|p| find_bin(&p.bins)),
         })
