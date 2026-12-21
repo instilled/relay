@@ -729,11 +729,7 @@ impl UserHooks {
         if !w.tools.iter().any(|t| t == tool) {
             return None;
         }
-        let mut at = payload;
-        for part in w.path.split('.') {
-            at = at.get(part)?;
-        }
-        at.as_str().map(str::to_string).filter(|p| !p.is_empty())
+        at_path(payload, &w.path).map(str::to_string).filter(|p| !p.is_empty())
     }
 
     /// Whether an event of its tells of the files its tools write.
@@ -876,8 +872,6 @@ pub(crate) fn expand(path: &str, env: &impl Fn(&str) -> Option<OsString>) -> Opt
     Some(PathBuf::from(out))
 }
 
-/// A payload field's first line, trimmed and clipped; none where it is not
-/// there, or says nothing: an empty or blank one is none too.
 /// The text at a dotted path into a payload, a number an array's index:
 /// `workspacePaths.0`.
 pub fn at_path<'a>(payload: &'a Value, path: &str) -> Option<&'a str> {
@@ -891,6 +885,8 @@ pub fn at_path<'a>(payload: &'a Value, path: &str) -> Option<&'a str> {
     here.as_str()
 }
 
+/// A payload field's first line, trimmed and clipped; none where it is not
+/// there, or says nothing: an empty or blank one is none too.
 fn field_of(payload: &Value, field: &str) -> Option<String> {
     payload
         .get(field)
@@ -953,6 +949,15 @@ mod tests {
             "codex's says none"
         );
         assert!(claude.carries_on("PostToolUse"), "and still carries a turn on");
+        // Its path walks into a list by index, as every payload path does.
+        let mut listed = claude.clone();
+        for (e, said) in &mut listed.events {
+            if let (true, Event::Says(s)) = (e == "PostToolUse", said) {
+                s.wrote.as_mut().unwrap().path = "tool_input.edits.1.file_path".into();
+            }
+        }
+        let edits = json!({"tool_name": "Write", "tool_input": {"edits": [{"file_path": "/a"}, {"file_path": "/b"}]}});
+        assert_eq!(listed.wrote("PostToolUse", &edits).as_deref(), Some("/b"));
         // What a profile may say of it.
         assert!(compile_wrote(&json!({"tools": ["Write"], "path": "a.b"})).is_ok());
         for bad in [
