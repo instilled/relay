@@ -376,3 +376,82 @@ fn color_sets_clears_and_errors() {
     env.rl(&cwd, &["stop", &name]);
     env.rl(&cwd, &["rm", &name]);
 }
+
+fn list_prefs(env: &Env) -> serde_json::Value {
+    let config = std::fs::read_to_string(env.home().join("config.json")).unwrap();
+    serde_json::from_str::<serde_json::Value>(&config).unwrap()["list"].take()
+}
+
+#[test]
+fn new_keeps_a_held_sessions_name_and_topic_until_it_is_removed() {
+    let Some(env) = Env::new() else { return };
+    let cwd = env.dir("proj");
+    let (ok, name, err) = env.rl(
+        &cwd,
+        &[
+            "new",
+            "--name",
+            " the build ",
+            "--topic",
+            "billing",
+            "--",
+            "sh",
+            "-c",
+            "exit 0",
+        ],
+    );
+    assert!(ok, "{err}");
+    let key = format!("r:{name}");
+    let list = list_prefs(&env);
+    assert_eq!(list["names"][&key], "the build");
+    assert_eq!(list["topic_of"][&key], "billing");
+    wait_for("it to end", || {
+        env.home().join("sessions").join(&name).join("exit").is_file()
+    });
+    let (ok, _, err) = env.rl(&cwd, &["rm", &name]);
+    assert!(ok, "{err}");
+    assert!(!list_prefs(&env).to_string().contains("billing"));
+}
+
+#[test]
+fn sessions_started_at_once_are_all_filed() {
+    let Some(env) = Env::new() else { return };
+    let cwd = env.dir("proj");
+    std::thread::scope(|s| {
+        for i in 0..6 {
+            let (env, cwd) = (&env, &cwd);
+            s.spawn(move || {
+                let topic = format!("t{i}");
+                let (ok, _, err) = env.rl(cwd, &["new", "--topic", &topic, "--", "sh", "-c", "exit 0"]);
+                assert!(ok, "{err}");
+            });
+        }
+    });
+    assert_eq!(list_prefs(&env)["topics"].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn new_starts_nothing_it_could_not_file_or_put_in_a_background() {
+    let Some(env) = Env::new() else { return };
+    let cwd = env.dir("proj");
+    for (args, why) in [
+        (&["--topic", "two words"][..], "not a topic"),
+        (&["--name", " "], "--name is one line"),
+        (&["--bg"], "--bg starts an agent"),
+        (&["--bg", "--harness", "antigravity"], "no background of its own"),
+        (
+            &["--bg", "--harness", "claude", "--", "--model", "x"],
+            "`--model` can't go",
+        ),
+    ] {
+        let (ok, _, err) = env.rl(&cwd, &[&["new"], args].concat());
+        assert!(!ok, "{args:?}");
+        assert!(err.contains(why), "{args:?}: {err}");
+    }
+    std::fs::create_dir_all(env.home()).unwrap();
+    std::fs::write(env.home().join("config.json"), "{ not json").unwrap();
+    let (ok, _, _) = env.rl(&cwd, &["new", "--topic", "billing", "--", "sh"]);
+    assert!(!ok, "a config.json that does not read");
+    std::fs::remove_file(env.home().join("config.json")).unwrap();
+    assert!(env.ls().is_empty());
+}

@@ -16,29 +16,43 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 const DEFAULT_COLS: u16 = 120;
 const DEFAULT_ROWS: u16 = 32;
 
-pub async fn new(
-    home: &Home,
-    harness: Option<String>,
-    cwd: Option<PathBuf>,
-    name_only: bool,
-    argv: Vec<String>,
-) -> Result<()> {
-    let cwd = match cwd {
+/// What `rl new` was asked for.
+#[derive(Debug, Default)]
+pub struct New {
+    pub harness: Option<String>,
+    pub cwd: Option<PathBuf>,
+    /// Its name on the list, and its harness's own where that takes one.
+    pub name: Option<String>,
+    /// The topic it is filed under.
+    pub topic: Option<String>,
+    /// In its harness's own background, never held by Relay.
+    pub bg: bool,
+    pub name_only: bool,
+    pub argv: Vec<String>,
+}
+
+pub async fn new(home: &Home, new: New) -> Result<()> {
+    let label = Label::of(home, &new)?;
+    let cwd = match new.cwd {
         Some(c) => c,
         None => std::env::current_dir()?,
     };
-    if let Some((a, words)) = asked(harness.as_deref(), &argv)
-        && new_own(a, &cwd, name_only, words).await?
-    {
-        return Ok(());
+    match asked(new.harness.as_deref(), &new.argv) {
+        Some((a, words)) => {
+            if new_own(home, a, &cwd, &label, new.bg, new.name_only, words).await? {
+                return Ok(());
+            }
+        }
+        None if new.bg => bail!("--bg starts an agent: name one with --harness"),
+        None => {}
     }
     let (cols, rows) = terminal_size();
     let meta = spawn::start(
         home,
         Start {
-            harness,
+            harness: new.harness,
             cwd,
-            argv,
+            argv: new.argv,
             shell: false,
             cols,
             rows,
@@ -46,10 +60,73 @@ pub async fn new(
     )
     .await?;
     println!("{}", meta.name);
-    if !name_only {
+    if !new.name_only {
         eprintln!("started {} ({})", meta.name, meta.harness);
     }
-    Ok(())
+    label.keep(home, &sources::RowKey::Held(&meta.name).to_string(), true)
+}
+
+/// The name and topic a session is started with.
+struct Label {
+    name: Option<String>,
+    topic: Option<String>,
+}
+
+impl Label {
+    /// Read before anything starts, `config.json` too where it is to be
+    /// written: what cannot be kept starts nothing.
+    fn of(home: &Home, new: &New) -> Result<Self> {
+        let name = new.name.as_deref().map(str::trim).map(String::from);
+        if name
+            .as_deref()
+            .is_some_and(|n| n.is_empty() || n.chars().any(char::is_control))
+        {
+            bail!("--name is one line, not empty");
+        }
+        if let Some(t) = new.topic.as_deref().filter(|t| !crate::topics::valid(t)) {
+            bail!("not a topic: {t:?} (one word of letters, digits, - _ .)");
+        }
+        let label = Self {
+            name,
+            topic: new.topic.clone(),
+        };
+        if label.any() {
+            crate::config::Config::load(home)?;
+        }
+        Ok(label)
+    }
+
+    fn any(&self) -> bool {
+        self.name.is_some() || self.topic.is_some()
+    }
+
+    /// Files the row `key` under its topic and, where its harness has no
+    /// name of its own for it (`named`), keeps its name.
+    fn keep(&self, home: &Home, key: &str, named: bool) -> Result<()> {
+        let name = self.name.as_ref().filter(|_| named);
+        if name.is_none() && self.topic.is_none() {
+            return Ok(());
+        }
+        change_list(home, |list| {
+            if let Some(n) = name {
+                list.names.insert(key.to_string(), n.clone());
+            }
+            if let Some(t) = &self.topic {
+                list.set_topic(key, Some(t));
+            }
+        })
+        .context("it was started, but its name or topic was not kept")
+    }
+}
+
+/// Changes the list's settings in `config.json` as it stands now, one `rl`
+/// command at a time: several run at once lose none of their changes.
+fn change_list(home: &Home, change: impl FnOnce(&mut crate::config::ListPrefs)) -> Result<()> {
+    rl_core::atomic::locked(&home.config_json(), || {
+        let mut config = crate::config::Config::load(home)?;
+        change(&mut config.list);
+        config.save(home)
+    })?
 }
 
 /// The harness `rl new` was asked for (`--harness`, else what `argv`
@@ -65,17 +142,37 @@ fn asked<'a>(harness: Option<&str>, argv: &'a [String]) -> Option<(&'static dyn 
 /// `rl new` as its harness starts it, `words` after its binary
 /// (`Harness::start`): in its own background (its id printed), or run here
 /// in the foreground, where it begins a session itself (the process exits
-/// as it did). False: Relay is to hold it, as asked.
-async fn new_own(a: &'static dyn Harness, cwd: &Path, name_only: bool, words: &[String]) -> Result<bool> {
+/// as it did). False: Relay is to hold it, as asked. With `bg`, its own
+/// background or an error, `words` its first prompt.
+async fn new_own(
+    home: &Home,
+    a: &'static dyn Harness,
+    cwd: &Path,
+    label: &Label,
+    bg: bool,
+    name_only: bool,
+    words: &[String],
+) -> Result<bool> {
     let what = a.info().name.clone();
     let cwd = std::fs::canonicalize(cwd).with_context(|| format!("cwd {}", cwd.display()))?;
-    let start = rl_detect::harness::Start {
+    let mut start = rl_detect::harness::Start {
         cwd: cwd.clone(),
-        words: Some(words.to_vec()),
+        name: label.name.clone(),
         ..Default::default()
     };
+    if bg {
+        if let Some(flag) = words.iter().find(|w| w.starts_with('-')) {
+            bail!("{what} starts in its own background, where `{flag}` can't go: give it a prompt only");
+        }
+        start.prompt = (!words.is_empty()).then(|| words.join(" "));
+    } else {
+        start.words = Some(words.to_vec());
+    }
     let started = tokio::task::spawn_blocking(move || a.start(&start)).await?;
     match started {
+        Ok(Started::Held(_)) if bg => {
+            bail!("{what} has no background of its own: without --bg Relay holds it, and it runs on when you detach")
+        }
         Ok(Started::Held(_)) => Ok(false),
         Ok(Started::Background(id)) => {
             println!("{id}");
@@ -88,7 +185,16 @@ async fn new_own(a: &'static dyn Harness, cwd: &Path, name_only: bool, words: &[
                     _ => eprintln!("started {what} {id} in its background"),
                 }
             }
+            let key = sources::RowKey::Own {
+                harness: &what,
+                id: &id,
+            }
+            .to_string();
+            label.keep(home, &key, false)?;
             Ok(true)
+        }
+        Ok(Started::Here(_)) if bg || label.any() => {
+            bail!("{what} with no prompt runs here, with no session to name yet: give it a prompt")
         }
         Ok(Started::Here(argv)) => {
             let (bin, args) = argv.split_first().context("nothing to run")?;
@@ -455,13 +561,13 @@ pub fn color(home: &Home, name: &str, colour: &str) -> Result<String> {
         );
     }
     let key = row_key(home, name)?;
-    let mut config = crate::config::Config::load(home)?;
-    if clear {
-        config.list.colors.remove(&key);
-    } else {
-        config.list.colors.insert(key, colour.to_string());
-    }
-    config.save(home)?;
+    change_list(home, |list| {
+        if clear {
+            list.colors.remove(&key);
+        } else {
+            list.colors.insert(key, colour.to_string());
+        }
+    })?;
     Ok(if clear {
         format!("{name}: no colour of your own")
     } else {

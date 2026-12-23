@@ -27,6 +27,16 @@ enum Command {
         /// Where it runs (default: here).
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Its name on the list, and in its harness where that takes one.
+        #[arg(long)]
+        name: Option<String>,
+        /// File it under this topic (one word).
+        #[arg(long)]
+        topic: Option<String>,
+        /// Start it in its harness's own background (claude, codex), not
+        /// held by Relay; the arguments after `--` are its first prompt.
+        #[arg(long)]
+        bg: bool,
         /// Print the name only.
         #[arg(long)]
         name_only: bool,
@@ -174,9 +184,23 @@ async fn run(cli: Cli) -> Result<()> {
         Command::New {
             harness,
             cwd,
+            name,
+            topic,
+            bg,
             name_only,
             argv,
-        } => cmd::new(&home, harness, cwd, name_only, argv).await,
+        } => {
+            let new = cmd::New {
+                harness,
+                cwd,
+                name,
+                topic,
+                bg,
+                name_only,
+                argv,
+            };
+            cmd::new(&home, new).await
+        }
         Command::Ls { json } => cmd::ls(&home, json),
         Command::Attach { name } => cmd::attach(&home, &name).await,
         Command::Stop { name } => cmd::stop(&home, &name).await,

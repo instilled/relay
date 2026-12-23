@@ -161,3 +161,64 @@ fn rl_new_codex_with_no_prompt_runs_codex_here_and_flags_are_refused() {
     assert!(!ok);
     assert!(err.contains("`--model` can't go"), "{err}");
 }
+
+fn list(env: &Env) -> Value {
+    let config = std::fs::read_to_string(env.home().join("config.json")).unwrap();
+    serde_json::from_str::<Value>(&config).unwrap()["list"].take()
+}
+
+#[test]
+fn a_named_codex_thread_is_named_on_the_daemon_and_filed_under_its_topic() {
+    let env = Env::new();
+    let proj = env.dir("proj");
+    let id = "019f0000-0000-7000-8000-000000000001";
+    let (ok, out, err) = env.rl(
+        &proj,
+        &[
+            "new",
+            "--harness",
+            "codex",
+            "--bg",
+            "--name",
+            "invoice ui",
+            "--topic",
+            "billing",
+            "--",
+            "fix it",
+        ],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, id);
+    let sent = env.sent();
+    assert_eq!(
+        methods(&sent),
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "thread/name/set",
+            "turn/start"
+        ]
+    );
+    assert_eq!(sent[3]["params"]["name"], "invoice ui");
+    let list = list(&env);
+    assert_eq!(list["topic_of"][format!("n:codex:{id}")], "billing");
+    assert!(
+        list["names"].as_object().is_none_or(|n| n.is_empty()),
+        "Codex has the name: {list}"
+    );
+}
+
+#[test]
+fn codex_with_no_prompt_starts_nothing_in_the_background_or_to_file() {
+    let env = Env::new();
+    let proj = env.dir("proj");
+    for flags in [&["--bg"][..], &["--topic", "billing"], &["--name", "x"]] {
+        let args = [&["new", "--harness", "codex"], flags].concat();
+        let (ok, _, err) = env.rl(&proj, &args);
+        assert!(!ok);
+        assert!(err.contains("give it a prompt"), "{err}");
+    }
+    assert!(!env.codex().with_extension("argv").exists(), "codex did not run");
+    assert!(env.sent().is_empty());
+}

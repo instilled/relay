@@ -335,7 +335,7 @@ use cases.
 ## From the shell
 
 ```sh
-rl new [--harness H] [--cwd DIR] [--name-only] [-- ARGV...]  # start one (no arguments: a shell); prints its name
+rl new [--harness H] [--cwd DIR] [--name NAME] [--topic T] [--bg] [--name-only] [-- ARGV...]  # start one (no arguments: a shell); prints its name or id
 rl ls [--json]                       # the list once
 rl attach <name>                     # ctrl+\ detaches
 rl stop <name>                       # close a running session
@@ -347,6 +347,17 @@ rl update [--check]                  # install the latest release now (or only s
 rl doctor                            # harnesses found, their versions, annotate on or off, every drift noticed
 rl edit FILE...                      # what ctrl+g runs: a harness's prompt opens its last reply; anything else your editor
 rl mcp --harness H                   # the MCP server agents run
+```
+
+`rl new --topic billing` files what it starts, as `topic:billing` does on the list's command line, and
+`--name` names it: in its harness where that takes a name at its start (Claude with `--bg`, Codex), else in
+Relay. `rl new --harness claude -- <prompt>` runs a Claude that Relay holds; with `--bg` it starts in
+Claude's own background instead, as from the list. Codex always starts in its own; `--bg` on a harness
+with none is an error. With `--bg` the words after `--` are its first prompt, never flags. So an agent
+can start others:
+
+```sh
+rl new --harness claude --bg --name invoice-api --topic billing --cwd ../api -- "build the invoice endpoint"
 ```
 
 `rl ls --json` gives each row `kind` (`held`, `background`, `terminal`), `id`, `name`, `harness`,

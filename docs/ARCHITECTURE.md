@@ -106,6 +106,8 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
   regexes over a held session's screen.
 - **Command line** (`tui/cmdline.rs`). A first word a profile claims starts that agent with the rest
   as its prompt; `!` runs the line in a held shell; `/` is a command.
+  `rl new --bg` starts an agent the same way from a shell (`cmd::new`), and files it under `--topic` by
+  the key the list will know it by; without `--bg`, a Claude is held.
 - **Attach.** A held session: its socket, the screen, then live bytes; `ctrl+\` detaches: the byte
   `0x1c`, or the escape a terminal sends once the program has switched on an enhanced keyboard
   (kitty `ESC[92;5u`, xterm `ESC[27;5;92~`; `keys::find`, any ctrl key in all three; `keys.detach`
