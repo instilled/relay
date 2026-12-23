@@ -236,6 +236,7 @@ fn signal_tree(pid: i32, sig: Signal) {
 /// client's snapshot and subscription line up with no gap and no duplicate.
 async fn pump_output(ctx: Arc<Ctx>, mut output: mpsc::Receiver<Vec<u8>>) {
     while let Some(chunk) = output.recv().await {
+        let chunk = backend::gather(chunk, &mut output);
         let mut s = ctx.shared.lock().unwrap();
         s.ring.push(&chunk);
         s.screen.feed(&chunk);

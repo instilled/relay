@@ -330,6 +330,7 @@ async fn through(
             () = tokio::time::sleep_until(settle), if synced.on() => synced.end(out).await,
             chunk = sp.output.recv() => match chunk {
                 Some(b) => {
+                    let b = backend::gather(b, &mut sp.output);
                     alt.watch(&b);
                     if let Err(e) = write(out, &b).await {
                         return Went::Failed(e.into());

@@ -24,6 +24,12 @@ pub struct Watch {
 /// read for a burst of writes, and never more than this late.
 pub const DEBOUNCE: Duration = Duration::from_millis(100);
 
+/// Whether an access is the end of a write: a file closed that was open for it.
+fn is_written(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    matches!(kind, EventKind::Access(AccessKind::Close(AccessMode::Write)))
+}
+
 impl Watch {
     /// Watches `sessions/` and `state/`, and everything under them. They are
     /// made if they are not there.
@@ -31,7 +37,9 @@ impl Watch {
         home.ensure_store()?;
         let (tx, rx) = mpsc::unbounded_channel();
         let mut watcher = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
-            if ev.is_ok() {
+            // Not a file merely opened or read (Linux says so too): the list's
+            // own reads would have it read again, for as long as it is open.
+            if ev.is_ok_and(|e| !e.kind.is_access() || is_written(&e.kind)) {
                 let _ = tx.send(());
             }
         })?;
@@ -502,5 +510,22 @@ mod tests {
                 .await
                 .unwrap_or_else(|_| panic!("no change seen under {}", dir.display()));
         }
+    }
+
+    #[tokio::test]
+    async fn reading_what_is_there_is_no_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path().join("relay"));
+        let dir = home.session_dir("api-sh");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), "{}").unwrap();
+        let mut w = Watch::start(&home).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while w.rx.try_recv().is_ok() {}
+        // As the list reads it: the folder, and the file.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::read(dir.join("meta.json")).unwrap();
+        let seen = tokio::time::timeout(Duration::from_millis(500), w.changed()).await;
+        assert!(seen.is_err(), "the list would read again for its own reading");
     }
 }
