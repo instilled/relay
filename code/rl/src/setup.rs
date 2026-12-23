@@ -1052,6 +1052,24 @@ mod tests {
     }
 
     #[test]
+    fn the_approvals_you_set_on_codexs_entry_are_kept() {
+        let f = Fixture::new();
+        f.run(&[], false);
+        let path = f.dir.join(".codex/config.toml");
+        let mut toml = std::fs::read_to_string(&path).unwrap();
+        toml.push_str("\n[mcp_servers.relay.tools.send_same_project]\napproval_mode = \"approve\"\n");
+        std::fs::write(&path, &toml).unwrap();
+        assert_eq!(f.run(&[], false), ["nothing to change"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), toml);
+        // Written anew, as after a move of `rl`: they stay.
+        std::fs::write(&path, toml.replace("/opt/relay/bin/rl", "/old/rl")).unwrap();
+        f.run(&[], false);
+        let have = f.codex();
+        assert_eq!(have["command"], "/opt/relay/bin/rl");
+        assert_eq!(have["tools"]["send_same_project"]["approval_mode"], "approve");
+    }
+
+    #[test]
     fn remove_takes_out_only_relays() {
         let f = Fixture::new();
         f.put(

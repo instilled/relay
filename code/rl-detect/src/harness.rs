@@ -633,6 +633,12 @@ pub trait Harness: Send + Sync {
     /// The conversation id a session of it that runs `rl mcp` has, as its
     /// environment (`env`) says: how a caller Relay does not hold is known.
     fn caller(&self, env: &dyn Fn(&str) -> Option<String>) -> Option<String>;
+    /// The conversation id the harness itself puts on a tool call (its
+    /// `_meta`), which the model has no say in: how a caller is known where
+    /// one server's environment does not tell. None for most.
+    fn call_from(&self, _meta: &serde_json::Value) -> Option<String> {
+        None
+    }
     /// How it stands against what Relay uses of it; what is off is drift,
     /// noticed as it is found.
     fn check(&self) -> Compat;

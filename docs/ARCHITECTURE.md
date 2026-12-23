@@ -282,7 +282,8 @@ over (name, pin, colour, place, mail) and hides the old one (`ListPrefs::carry`)
 
 ## Mail and MCP
 
-`rl mcp` is hand-written JSON-RPC 2.0 on stdio with six tools: `who`, `send(to, text)`, `inbox`,
+`rl mcp` is hand-written JSON-RPC 2.0 on stdio with seven tools: `who`, `send(to, text)`,
+`send_same_project(to, text)`, `inbox`,
 and for the reader `notes(path)` (a file's sent, unresolved ones), `show(path, note?)` (a file to
 read, on the caller's row) and `resolve(id, reply?)`.
 The caller is `RL_SESSION` under a held session, else the harness's answer (`Harness::caller`), else
@@ -293,7 +294,12 @@ through its hooks, the only output `rl hook` writes, in its profile's way (`sess
 Claude's `UserPromptSubmit` context and `Stop` block, Antigravity's `PreInvocation` injected step
 and `Stop` continue; a turn's end tells once per mail (`.told`). An idle Claude is woken by its waiter (`rl hook claude Wait`: armed
 from `Stop`/`SessionStart`, disarmed by any event that says it works, waits on you or ended).
-`docs/messaging.md` has the table per harness. A new `rl` build is taken between requests without
+`docs/messaging.md` has the table per harness.
+`send_same_project` is `send` held to the caller's project (`rows::project_of`). It is a tool of its
+own because harnesses allow an MCP tool by name, not by argument, and since you may allow it unasked,
+the caller is never taken on its word (`Server::proven`): its environment, else the id its harness puts
+on the call (`Harness::call_from`: Codex's `_meta.threadId`), else `from` only where the server runs in
+that session's project. `rl setup` keeps the approvals you set on Codex's entry. A new `rl` build is taken between requests without
 a new `initialize` (see "A new build" under Processes).
 
 ## Setup and drift

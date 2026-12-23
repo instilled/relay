@@ -332,6 +332,10 @@ when nobody is attached and nothing was typed lately); the others read it when t
 `send` says which. The [messaging guide](docs/messaging.md) has how it works and more
 use cases.
 
+Agents can also use `send_same_project`, which reaches only sessions in their own project. Allow that
+one tool and they message each other there without asking you, while `send` still asks: see
+[Allow messages within a project](docs/messaging.md#allow-messages-within-a-project).
+
 ## From the shell
 
 ```sh
