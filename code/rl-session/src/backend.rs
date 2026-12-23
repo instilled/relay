@@ -10,6 +10,10 @@
 //! terminal gives a program: without it the holder drains the pty the instant
 //! anything lands, and a child that redraws in a loop spins at full speed
 //! against a reader nobody is even watching.
+//!
+//! Caught up is a read of a few bytes, not one that left room in the buffer: a
+//! pty hands over 4 KiB a read at most on Linux and 1 KiB on macOS, however
+//! much is waiting, so a full screen comes in many reads and none may wait.
 
 use crate::exit::{Exit, signal_name};
 use anyhow::{Context, Result};
@@ -25,6 +29,24 @@ use tracing::{debug, warn};
 const CHUNK: usize = 8192;
 /// Output chunks buffered between the reader thread and the holder.
 const OUTPUT_QUEUE: usize = 256;
+/// A read this long is part of something bigger still on its way (see the
+/// module's words): under what any system's pty gives in one read, over what
+/// one `printf` writes.
+const BACKLOG: usize = 512;
+/// The most `gather` joins.
+const GATHER_MOST: usize = 64 * 1024;
+
+/// `first` and the chunks already waiting after it in `rx`, as one: reads a
+/// reader has fallen behind on cost it one step, not one each. Waits for
+/// nothing.
+pub fn gather(mut first: Vec<u8>, rx: &mut mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    while first.len() < GATHER_MOST
+        && let Ok(more) = rx.try_recv()
+    {
+        first.extend_from_slice(&more);
+    }
+    first
+}
 
 /// One reader thread's whole life: read, hand on, and — once caught up — let
 /// the next burst gather for `settle` before reading again.
@@ -37,10 +59,10 @@ fn pump(mut r: impl Read, tx: mpsc::Sender<Vec<u8>>, settle: Duration, what: &st
                 if tx.blocking_send(buf[..n].to_vec()).is_err() {
                     break;
                 }
-                // A short read means we are level with the child: anything it
+                // A few bytes means we are level with the child: anything it
                 // writes next can gather instead of waking us per `printf`.
-                // A full one means there is a backlog, so go straight back.
-                if n < buf.len() && !settle.is_zero() {
+                // More means there is a backlog, so go straight back.
+                if n < BACKLOG && !settle.is_zero() {
                     std::thread::sleep(settle);
                 }
             }
@@ -237,6 +259,44 @@ mod tests {
         assert_eq!(pty_signal_number("Killed"), Some(9));
         assert_eq!(pty_signal_number("Signal 27"), Some(27));
         assert_eq!(pty_signal_number("nonsense"), None);
+    }
+
+    /// A pty as macOS has it: 1 KiB a read at most, however much there is.
+    struct Pty(usize);
+
+    impl Read for Pty {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.min(1024).min(buf.len());
+            self.0 -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_big_screen_does_not_wait_between_its_reads() {
+        let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE);
+        let began = std::time::Instant::now();
+        // 100 reads: settling after each would take 10 s.
+        pump(Pty(100 * 1024), tx, Duration::from_millis(100), "test");
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+        let mut got = 0;
+        while let Ok(b) = rx.try_recv() {
+            got += b.len();
+        }
+        assert_eq!(got, 100 * 1024);
+    }
+
+    #[test]
+    fn chunks_waiting_are_gathered_in_order_up_to_a_most() {
+        let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE);
+        for b in [b"two ".to_vec(), b"three".to_vec()] {
+            tx.try_send(b).unwrap();
+        }
+        assert_eq!(gather(b"one ".to_vec(), &mut rx), b"one two three");
+        assert_eq!(gather(b"alone".to_vec(), &mut rx), b"alone");
+        tx.try_send(b"next".to_vec()).unwrap();
+        assert_eq!(gather(vec![0; GATHER_MOST], &mut rx).len(), GATHER_MOST);
+        assert_eq!(rx.try_recv().unwrap(), b"next", "left for the next step");
     }
 
     #[test]
