@@ -124,7 +124,7 @@ prompts it), or at once if it had gone idle in its background (Relay wakes it).
 > summary to docs/progress.md.
 
 Start the workers first (`claude …` or `codex …` on the list's command line, or `rl new --harness
-claude`) and name them with `ctrl+r`.
+claude --bg --name worker-1 -- <prompt>`), or name them later with `ctrl+r`.
 
 **Two repos, one API change.**
 
