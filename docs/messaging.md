@@ -6,12 +6,13 @@ in plain words, and it uses Relay's tools.
 ## How it works
 
 `rl setup` registers a small MCP server, `relay`, with each harness it finds (Claude, Codex,
-Antigravity, …). It gives every agent three tools:
+Antigravity, …). It gives every agent four tools:
 
 | tool | does |
 | --- | --- |
 | `who` | the sessions it can message, one line each: address (and your name for the row), harness, state, folder. Its own is marked. |
 | `send(to, text)` | leaves a message for one of them, by address or by the name you gave the row (`ctrl+r`). A wrong address is an error with close matches. |
+| `send_same_project(to, text)` | the same, but refused unless the recipient is in the sender's own project, so that you can [allow it without a prompt](#allow-messages-within-a-project). |
 | `inbox` | its waiting messages, oldest first, which it then has read. `inbox(recent: true)` shows again those of the last 7 days and changes nothing: for an agent that lost them (context compacted, client crashed). |
 
 Three more are for the list's reader (`/open`), where you write notes on a file and send them with
@@ -97,6 +98,43 @@ own address (`from`, `as`): tell it which row it is if it asks. Relay cannot che
 it takes only one that could be the agent's: a session of its own harness that Relay does not hold
 (one it holds knows its own agent). Any other session's address is refused, so no agent reads the
 mail of, or writes as, a session of another harness or one Relay holds, and none writes as `you`.
+
+## Allow messages within a project
+
+Claude, Codex and Antigravity can each allow an MCP tool by its name, but not by what it is called
+with. So "only in this project" is a tool of its own, `send_same_project`, and Relay does the check.
+Allow that one, and `send` (any project) keeps asking. `rl setup` does not write these rules: add
+them yourself.
+
+**Claude**, in `~/.claude/settings.json`:
+
+```json
+{ "permissions": { "allow": ["mcp__relay__send_same_project"] } }
+```
+
+**Codex**, in `~/.codex/config.toml`, below the `[mcp_servers.relay]` that `rl setup` wrote (it keeps
+what you add here):
+
+```toml
+[mcp_servers.relay.tools.send_same_project]
+approval_mode = "approve"
+```
+
+**Antigravity**, in `~/.gemini/antigravity-cli/settings.json`:
+
+```json
+{ "permissions": { "allow": ["mcp(relay/send_same_project)"] } }
+```
+
+An allowed `who` and `inbox` (the same rules with those names) make the whole exchange prompt-free.
+
+A project is what the list groups by: a folder you named, else the git repository with its linked
+worktrees, else the session's own folder. The recipient may be of any harness. Relay does not take
+the sender's word for its project: Claude, and any session Relay holds, is known by its environment,
+and a Codex thread by the id Codex puts on the call. Any other sender (Antigravity in your own
+terminal) passes `from`, and is refused unless its `rl mcp` runs in that session's project. Where
+Relay cannot tell, it refuses and says to use `send`. A message to another project is refused, not
+turned into a `send`.
 
 ## Use cases
 

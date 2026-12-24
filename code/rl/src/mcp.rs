@@ -1,6 +1,8 @@
 //! `rl mcp --harness <h>`: a stdio MCP server so agents can message each
-//! other. JSON-RPC 2.0, one message per line. Six tools: `who` (the list's
-//! rows), `send` (drop a file in the recipient's mail folder), `inbox` (take
+//! other. JSON-RPC 2.0, one message per line. Seven tools: `who` (the list's
+//! rows), `send` (drop a file in the recipient's mail folder),
+//! `send_same_project` (the same, refused outside the caller's project, so a
+//! harness can be told to allow it without asking), `inbox` (take
 //! your own mail), `show` (ask the person to read a file, on your row), and
 //! for the notes you write in the reader (`/open`), `notes` (a file's open
 //! ones) and `resolve` (say one is done). The recipient is told it has mail as its harness
@@ -28,6 +30,7 @@
 //! session lives: a held session's name, else its conversation id.
 
 use crate::config::Config;
+use crate::rows::{Names, project_of};
 use crate::sources::{self, NativeLister, Row, RowKey, Source};
 use crate::store::mail::{self, Message};
 use crate::store::sessions::{self, Held};
@@ -138,6 +141,8 @@ pub struct Server {
     list_wait: Duration,
     caller: Caller,
     harnesses: Harnesses,
+    /// The folder the server runs in: its harness's choice, not the model's.
+    folder: Option<std::path::PathBuf>,
     /// What `initialize` settled, once it came.
     negotiated: Mutex<Option<Negotiated>>,
 }
@@ -216,6 +221,7 @@ impl Server {
             list_wait: LIST_WAIT,
             caller,
             harnesses: Box::new(|_| None),
+            folder: std::env::current_dir().ok(),
             negotiated: Mutex::new(None),
         }
     }
@@ -351,6 +357,10 @@ impl Server {
         let (result, claimed) = match name {
             "who" => (Ok(self.who()), None),
             "send" => (self.send(&args), None),
+            "send_same_project" => {
+                let meta = params.get("_meta").unwrap_or(&Value::Null);
+                (self.send_same_project(&args, meta), None)
+            }
             "inbox" => match self.inbox(&args) {
                 Ok((text, claimed)) => (Ok(text), claimed),
                 Err(e) => (Err(e), None),
@@ -543,19 +553,7 @@ impl Server {
             )
         } else {
             let (entries, notes) = self.entries(held);
-            let e = resolve(&entries, to).map_err(|e| {
-                let notes: String = notes.iter().map(|n| format!("\n({n})")).collect();
-                format!("{e}{notes}")
-            })?;
-            // A session carried on as a new one: its mail is the new one's,
-            // and the new one is told — not the old, which would carry the
-            // conversation on once more. Not listed yet: left for it.
-            let now = mail::now(&self.home, &e.key);
-            let (e, tell) = match entries.iter().find(|x| x.key == now) {
-                _ if now == e.key => (e, true),
-                Some(n) => (n, true),
-                None => (e, false),
-            };
+            let (now, e, tell) = self.recipient(&entries, &notes, to)?;
             let me = (self.caller.relay_session.clone()).or_else(|| self.me(&entries).map(|e| e.address.clone()));
             let found = (
                 now,
@@ -607,6 +605,105 @@ impl Server {
             &self.caller.harness,
             text,
         )
+    }
+
+    /// The session on the list `to` names: the key its mail goes under, its
+    /// entry, and whether it is told now.
+    fn recipient<'a>(
+        &self,
+        entries: &'a [Entry],
+        notes: &[String],
+        to: &str,
+    ) -> Result<(String, &'a Entry, bool), String> {
+        let e = resolve(entries, to).map_err(|e| {
+            let notes: String = notes.iter().map(|n| format!("\n({n})")).collect();
+            format!("{e}{notes}")
+        })?;
+        // A session carried on as a new one: its mail is the new one's,
+        // and the new one is told — not the old, which would carry the
+        // conversation on once more. Not listed yet: left for it.
+        let now = mail::now(&self.home, &e.key);
+        let (e, tell) = match entries.iter().find(|x| x.key == now) {
+            _ if now == e.key => (e, true),
+            Some(n) => (n, true),
+            None => (e, false),
+        };
+        Ok((now, e, tell))
+    }
+
+    /// `send`, but only to a session in the caller's own project, as the
+    /// list groups them (`project_of`). A tool of its own, not an argument
+    /// of `send`: harnesses allow an MCP tool by its name alone, so this one
+    /// can be allowed while `send` still asks. That makes it a boundary, so
+    /// the caller's project is never taken on its word (`proven`), and what
+    /// cannot be told is refused.
+    fn send_same_project(&self, args: &Value, meta: &Value) -> Result<String, String> {
+        let to = arg(args, "to").ok_or("send_same_project needs `to`: an address from who")?;
+        let text = arg(args, "text").ok_or("send_same_project needs `text`")?;
+        let names = Config::load(&self.home).map(|c| c.list.names).unwrap_or_default();
+        let names = Names::new(&names);
+        let (entries, notes) = self.entries(sessions::list(&self.home));
+        let me = self.proven(&entries, &names, args, meta)?;
+        let (key, e, tell) = self.recipient(&entries, &notes, to)?;
+        let (mine, theirs) = (project_of(&me.row, &names), project_of(&e.row, &names));
+        if !same_folder(&mine, &theirs) {
+            return Err(format!(
+                "`{to}` is in another project ({}; yours is {}): nothing was sent. `send` reaches any project, and may need the person's approval",
+                rl_core::display_path(&theirs),
+                rl_core::display_path(&mine)
+            ));
+        }
+        deliver(
+            &self.home,
+            &self.harnesses,
+            Recipient {
+                key,
+                address: e.address.clone(),
+                row_key: e.row.key.clone(),
+                session: e.row.session.clone(),
+                tell,
+            },
+            &me.address,
+            &self.caller.harness,
+            text,
+        )
+    }
+
+    /// The caller's own entry, by what the model cannot say otherwise: the
+    /// server's environment, or the id its harness puts on the call
+    /// (`Harness::call_from`). Where neither tells, the `from` it passes,
+    /// if it may be that session (`may_be`) and the server itself runs in
+    /// that session's project.
+    fn proven<'a>(&self, entries: &'a [Entry], names: &Names, args: &Value, meta: &Value) -> Result<&'a Entry, String> {
+        const UNLISTED: &str = "Relay does not list this session yet, so it cannot tell its project; use `send`";
+        if self.caller.relay_session.is_some() || self.caller.session_id.is_some() {
+            return self.me(entries).ok_or_else(|| UNLISTED.into());
+        }
+        if let Some(id) = (self.harnesses)(&self.caller.harness).and_then(|h| h.call_from(meta)) {
+            return entries
+                .iter()
+                .find(|e| e.row.harness == self.caller.harness && e.session_ids.contains(&id))
+                .ok_or_else(|| UNLISTED.into());
+        }
+        let from = arg(args, "from").ok_or(
+            "send_same_project needs `from`: your own address (who lists it); this session's address is not known",
+        )?;
+        let e = resolve(entries, from)?;
+        if !self.may_be(e) {
+            return Err(self.not_you(from, e));
+        }
+        let here = self.folder.as_ref().map(|f| {
+            names
+                .containing(f)
+                .or_else(|| crate::git::project(f))
+                .unwrap_or_else(|| f.clone())
+        });
+        if !here.is_some_and(|h| same_folder(&h, &project_of(&e.row, names))) {
+            return Err(format!(
+                "Relay cannot tell that this session is in the project of `{from}`; use `send`"
+            ));
+        }
+        Ok(e)
     }
 
     /// The notes sent on the file at `path` and not resolved yet: their
@@ -967,6 +1064,12 @@ fn doc_path(path: &str) -> std::path::PathBuf {
     std::fs::canonicalize(&p).unwrap_or(p)
 }
 
+/// Whether two folders are one, links resolved where they are there.
+fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    a == b || real(a) == real(b)
+}
+
 fn dedup(keys: Vec<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     keys.into_iter().filter(|k| seen.insert(k.clone())).collect()
@@ -1007,6 +1110,23 @@ fn tools() -> Value {
         {
             "name": "send",
             "description": "Leave a message for another session. They read it when they call inbox; a Codex session is also told it has mail, an idle Claude one is woken to read it, and a busy one hears of it from its hooks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "description": "The recipient's address or title, as who lists it." },
+                    "text": { "type": "string", "description": "The message." },
+                    "from": {
+                        "type": "string",
+                        "description": "Your own address. Only needed where this session's address is not known (see who); never another session's.",
+                    },
+                },
+                "required": ["to", "text"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "send_same_project",
+            "description": "Leave a message for another session in your own project (the same repository, its worktrees included): prefer it to send there, as the person may have allowed it without asking. Refused for a session in any other project; use send for those.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1362,13 +1482,16 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_six_tools_with_schemas() {
+    fn tools_list_has_seven_tools_with_schemas() {
         let f = fixture();
         let s = server(&f, Caller::default());
         let r = drive(&s, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })]);
         let tools = r[0]["result"]["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["who", "send", "inbox", "notes", "show", "resolve"]);
+        assert_eq!(
+            names,
+            ["who", "send", "send_same_project", "inbox", "notes", "show", "resolve"]
+        );
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
         assert_eq!(tools[1]["inputSchema"]["required"], json!(["to", "text"]));
     }
@@ -1638,6 +1761,158 @@ mod tests {
         assert_eq!(mail::waiting(&f.home, "sess-bbbb").len(), 1, "left unread");
         // Its own, without `as`.
         assert!(ok_text(&s, "inbox", json!({})).contains("for you"));
+    }
+
+    /// `id`'s hooks said it is `harness`'s, in `cwd`.
+    fn hooked_in(home: &Home, harness: &str, id: &str, cwd: &std::path::Path) {
+        std::fs::create_dir_all(cwd).unwrap();
+        let mut h = hooked(home, id);
+        std::fs::remove_file(state::path(home, "claude", id).unwrap()).unwrap();
+        h.agent = harness.into();
+        h.cwd = cwd.into();
+        state::write(&state::path(home, harness, id).unwrap(), &h).unwrap();
+    }
+
+    /// Two repositories, `app` (with a linked worktree, `app-wt`) and `web`.
+    fn repos(f: &Fixture) -> std::path::PathBuf {
+        let w = f.home.path().parent().unwrap().join("w");
+        std::fs::create_dir_all(w.join("app/.git/worktrees/wt")).unwrap();
+        std::fs::write(w.join("app/.git/worktrees/wt/commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(w.join("app-wt")).unwrap();
+        let gitdir = w.join("app/.git/worktrees/wt");
+        std::fs::write(w.join("app-wt/.git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        std::fs::create_dir_all(w.join("web/.git")).unwrap();
+        w
+    }
+
+    /// The one call's error text.
+    fn err_text(s: &Server, msg: Value) -> String {
+        let r = drive(s, &[msg]);
+        assert_eq!(r[0]["result"]["isError"], true, "{r:?}");
+        text(&r[0]).to_string()
+    }
+
+    #[test]
+    fn send_same_project_reaches_the_repository_and_its_worktrees_only() {
+        let f = fixture();
+        let w = repos(&f);
+        hooked_in(&f.home, "claude", "me", &w.join("app"));
+        hooked_in(&f.home, "claude", "sub", &w.join("app/src"));
+        hooked_in(&f.home, "claude", "tree", &w.join("app-wt"));
+        hooked_in(&f.home, "claude", "other", &w.join("web"));
+        let s = server(&f, claude_caller("me"));
+        for to in ["sub", "tree"] {
+            let said = ok_text(&s, "send_same_project", json!({ "to": to, "text": "hi" }));
+            assert!(said.starts_with(&format!("sent to {to}")), "{said}");
+            assert_eq!(mail::waiting(&f.home, to).len(), 1);
+        }
+        // Naming another as `from` does not move a caller that is known.
+        for args in [
+            json!({ "to": "other", "text": "hi" }),
+            json!({ "to": "other", "text": "hi", "from": "other" }),
+        ] {
+            let e = err_text(&s, call(1, "send_same_project", args));
+            assert!(e.contains("another project") && e.contains("nothing was sent"), "{e}");
+        }
+        assert!(mail::waiting(&f.home, "other").is_empty());
+        ok_text(&s, "send", json!({ "to": "other", "text": "hi" }));
+        assert_eq!(mail::waiting(&f.home, "other").len(), 1, "send still reaches it");
+    }
+
+    #[test]
+    fn send_same_project_goes_by_the_folder_you_named_a_project() {
+        let f = fixture();
+        let w = repos(&f);
+        hooked_in(&f.home, "claude", "me", &w.join("app"));
+        hooked_in(&f.home, "claude", "other", &w.join("web"));
+        let mut c = Config::load(&f.home).unwrap();
+        c.list.names.insert(crate::rows::head_key(&w), "all".into());
+        c.save(&f.home).unwrap();
+        let s = server(&f, claude_caller("me"));
+        ok_text(&s, "send_same_project", json!({ "to": "other", "text": "hi" }));
+    }
+
+    #[test]
+    fn send_same_project_refuses_a_caller_not_on_the_list() {
+        let f = fixture();
+        let s = server(&f, claude_caller("gone"));
+        let e = err_text(
+            &s,
+            call(
+                1,
+                "send_same_project",
+                json!({ "to": "sess-aaaa", "text": "x", "from": "sess-aaaa" }),
+            ),
+        );
+        assert!(e.contains("does not list this session"), "{e}");
+        assert!(folders(&f.home).is_empty());
+    }
+
+    #[test]
+    fn a_codex_thread_is_known_by_the_id_codex_puts_on_the_call() {
+        let f = fixture();
+        let w = repos(&f);
+        hooked_in(&f.home, "codex", "t-app", &w.join("app"));
+        hooked_in(&f.home, "codex", "t-web", &w.join("web"));
+        hooked_in(&f.home, "claude", "other", &w.join("web"));
+        let tmp = tempfile::tempdir().unwrap();
+        let s = unknown(&f, "codex").with_harnesses(stand_in_harnesses(tmp.path()).0);
+        let from = |thread: &str, to: &str| {
+            // It names itself as the one in the other project all the same.
+            let mut m = call(
+                1,
+                "send_same_project",
+                json!({ "to": to, "text": "x", "from": "t-web" }),
+            );
+            m["params"]["_meta"] = json!({ "threadId": thread });
+            m
+        };
+        let e = err_text(&s, from("t-app", "other"));
+        assert!(e.contains("another project"), "{e}");
+        let e = err_text(&s, from("t-none", "other"));
+        assert!(e.contains("does not list this session"), "{e}");
+        assert!(folders(&f.home).is_empty());
+        let r = drive(&s, &[from("t-web", "other")]);
+        assert!(text(&r[0]).starts_with("sent to other"), "{r:?}");
+        assert_eq!(mail::waiting(&f.home, "other")[0].from, "t-web");
+    }
+
+    #[test]
+    fn an_unknown_caller_is_held_to_the_project_its_server_runs_in() {
+        let f = fixture();
+        let w = repos(&f);
+        hooked_in(&f.home, "antigravity", "a-app", &w.join("app"));
+        hooked_in(&f.home, "antigravity", "a-web", &w.join("web"));
+        hooked_in(&f.home, "claude", "in-app", &w.join("app"));
+        hooked_in(&f.home, "claude", "in-web", &w.join("web"));
+        let mut s = unknown(&f, "antigravity");
+        s.folder = Some(w.join("app-wt"));
+        let e = err_text(
+            &s,
+            call(
+                1,
+                "send_same_project",
+                json!({ "to": "in-web", "text": "x", "from": "a-web" }),
+            ),
+        );
+        assert!(e.contains("cannot tell that this session is in the project"), "{e}");
+        let e = err_text(&s, call(1, "send_same_project", json!({ "to": "in-app", "text": "x" })));
+        assert!(e.contains("needs `from`"), "{e}");
+        let e = err_text(
+            &s,
+            call(
+                1,
+                "send_same_project",
+                json!({ "to": "in-app", "text": "x", "from": "in-app" }),
+            ),
+        );
+        assert!(e.contains("cannot show it is"), "{e}");
+        assert!(folders(&f.home).is_empty());
+        ok_text(
+            &s,
+            "send_same_project",
+            json!({ "to": "in-app", "text": "x", "from": "a-app" }),
+        );
     }
 
     #[test]

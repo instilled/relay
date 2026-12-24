@@ -344,6 +344,13 @@ impl Harness for Codex {
         None
     }
 
+    /// The thread's id, which Codex puts on each call (seen on 0.180.0; not
+    /// in its docs, so one without it is only not known).
+    fn call_from(&self, meta: &serde_json::Value) -> Option<String> {
+        let id = meta.get("threadId")?.as_str()?;
+        (!id.is_empty()).then(|| id.to_string())
+    }
+
     fn annotate(&self) -> Option<&crate::registry::Annotate> {
         self.profile.annotate.as_ref()
     }

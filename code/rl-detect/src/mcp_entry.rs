@@ -8,7 +8,8 @@
 //! - A harness CLI that owns its file and adds and removes entries itself
 //!   (`How::Cli`: `agy mcp add|remove`).
 //! - `[mcp_servers.relay]` with `command`, `args`, `env_vars` and `env?` in a
-//!   TOML file (`How::Toml`: Codex's `config.toml`).
+//!   TOML file (`How::Toml`: Codex's `config.toml`). The approvals you set
+//!   there (`TOML_YOURS`) are kept.
 //!
 //! Edits keep everything else in a file; one that does not read is left as
 //! it was. `need` reads the file alone: it never writes nor runs a CLI.
@@ -26,6 +27,10 @@ pub const SERVER: &str = "relay";
 /// What a TOML entry hands the server from the harness's own environment:
 /// where Relay is, and which held session (and harness) it runs under.
 pub const TOML_ENV_VARS: [&str; 3] = [rl_core::HOME_ENV, rl_core::SESSION_ENV, rl_core::AGENT_ENV];
+
+/// What of a TOML entry is yours, not Relay's: which of its tools Codex may
+/// call without asking. A run leaves these as they are.
+const TOML_YOURS: [&str; 2] = ["default_tools_approval_mode", "tools"];
 
 /// How long a harness's `mcp` CLI call may take.
 const MCP_CLI_WAIT: Duration = Duration::from_secs(30);
@@ -128,7 +133,13 @@ impl Place {
             How::Toml => {
                 let doc = read_toml(path)?;
                 let servers = doc.get("mcp_servers");
-                match servers.and_then(|s| s.get(SERVER)).map(toml_json) {
+                let have = servers.and_then(|s| s.get(SERVER)).map(toml_json).map(|mut h| {
+                    if let Some(o) = h.as_object_mut() {
+                        o.retain(|k, _| !TOML_YOURS.contains(&k.as_str()));
+                    }
+                    h
+                });
+                match have {
                     Some(h) if h == toml_entry(want, &args) => None,
                     _ if servers.is_some_and(|s| !s.is_table()) => {
                         bail!("{}: `mcp_servers` is not a table; left as it was", path.display())
@@ -206,6 +217,13 @@ impl Place {
                     let mut env = InlineTable::new();
                     env.insert(rl_core::HOME_ENV, h.as_str().into());
                     t.insert("env", value(env));
+                }
+                if let Some(old) = servers.get(SERVER).and_then(Item::as_table_like) {
+                    for k in TOML_YOURS {
+                        if let Some(yours) = old.get(k) {
+                            t.insert(k, yours.clone());
+                        }
+                    }
                 }
                 servers.insert(SERVER, Item::Table(t));
                 Ok(true)

@@ -110,7 +110,7 @@ fn rl_mcp_carries_its_session_on_in_a_new_build_put_where_it_was() {
     assert_eq!(pings.len(), 1, "{got:?}");
     assert_eq!(pings[0]["result"], json!({}));
     let r = got.last().unwrap();
-    assert_eq!(r["result"]["tools"].as_array().map(Vec::len), Some(6), "{r}");
+    assert_eq!(r["result"]["tools"].as_array().map(Vec::len), Some(7), "{r}");
     assert_eq!(got.len(), 2, "nothing else came: {got:?}");
     assert!(child.try_wait().unwrap().is_none(), "still the same process");
 
