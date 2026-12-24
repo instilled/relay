@@ -42,9 +42,9 @@ impl Heading {
     pub const ALL: [Heading; 3] = [Heading::NeedsInput, Heading::Working, Heading::Done];
 
     /// The heading a row stands under: its state's, or Needs input while a
-    /// file it wrote waits to be read.
+    /// file it wrote waits to be read or a to-do of it is due.
     pub fn of_row(r: &Row) -> Heading {
-        if to_read(r) {
+        if flagged(r) {
             return Heading::NeedsInput;
         }
         Heading::of(r.state)

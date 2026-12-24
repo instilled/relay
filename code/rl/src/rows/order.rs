@@ -163,7 +163,7 @@ pub fn counts(lines: &[Line]) -> (usize, usize, usize) {
     let mut c = (0, 0, 0);
     for r in lines.iter().filter_map(Line::row) {
         use RunState::*;
-        if to_read(r) {
+        if flagged(r) {
             c.0 += 1;
             continue;
         }

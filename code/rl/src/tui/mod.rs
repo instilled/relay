@@ -30,6 +30,7 @@ mod restart;
 mod select;
 mod slash;
 pub(crate) mod theme;
+mod todo;
 mod update;
 pub mod wizard;
 
@@ -39,6 +40,8 @@ mod over_tests;
 mod tests;
 #[cfg(test)]
 mod to_read_tests;
+#[cfg(test)]
+mod todo_tests;
 
 pub use app::App;
 use app::{Hand, To};

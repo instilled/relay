@@ -31,6 +31,9 @@ state.</sub>
 - **Topics across projects.** `topic:billing` on the line files what it starts; `/topic` files what
   is running. Group the list by topic with `ctrl+s`, find by `topic:` with `ctrl+f`, and see each
   session's topic in its colour beside its PR.
+- **A to-do list that knows where each one came from.** `/todo tomorrow 9am merge it` on a session
+  keeps it with that session and its project. When it is due, the session's row, the header and the
+  footer say so, even if you had hidden it; `/todo` lists them all. Agents can keep it for you too.
 - **Agents talk across harnesses.** A small MCP server (`who`, `send`, `inbox`) lets a Claude ask a
   Codex to review its diff and get the answer back.
 - **Nothing leaves your machine.** No account, no server, no daemon, no telemetry, and Relay calls
@@ -41,7 +44,8 @@ state.</sub>
   of Relay ([Update](#update)); `"update": "off"` in `config.json`'s `setup` stops it.
 
 For one person running several agents at once, in more than one harness, who wants to see which
-need them and get back into any of them. Not an orchestrator: no flows, schedules or summaries.
+need them and get back into any of them. Not an orchestrator: no flows, schedules or summaries; a
+to-do reminds you, it runs nothing.
 
 ## Install
 
@@ -283,6 +287,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | --- | --- |
 | `/colour [name\|#rrggbb\|none]` (`/color`) | your colour for the row (a colour the harness set wins on screen); alone, the next colour of the palette, each `/colour` once; on a topic's header (topic view), the topic's colour |
 | `/topic [name]` | file the session under a topic (one word; `tab` completes the ones there); with no name, take it out of its topic. `shift+↑↓` on a topic's header moves it among the topics |
+| `/todo [when] <what>` | put it on your [to-do list](#to-dos), from the session or project under the cursor; alone, the list of them |
 | `/rename [name]` | rename the row or project; with no name, as `ctrl+r` |
 | `/pin` | pin or unpin |
 | `/hide` | hide the row or project, or bring it back; an empty project you added comes off the list |
@@ -306,6 +311,35 @@ Claude background session takes it the next time Relay starts it (carrying it on
 mail). Otherwise (a hooked session, a held one) the name is Relay's, shown with the harness's own
 dim beside it; search finds both. An empty name goes back to
 the harness's own.
+
+### To-dos
+
+`/todo merge it` puts something on your to-do list, with the session (or project) under the cursor
+as where it came from. Start with a time to be reminded: `in 2h`, `5pm`, `tomorrow 9am`,
+`fri 14:30`, `next week`, `2026-12-28 09:00`. A day alone is 9:00 that day; a time alone, the next
+time it is that. `/todo tomorrow` with nothing after it is `come back to this`.
+
+![The to-do list, each item with its session or project and when it is due](docs/img/todo.svg)
+
+`/todo` alone opens the list: what is due, what has no time, what is to come, then what you did in
+the last week.
+
+| key | does |
+| --- | --- |
+| type, `enter` | add one, from where the cursor was when you opened it |
+| `space`, or a click on its box | tick it off, or back |
+| `enter` | go to the session it came from; where that is gone, to its project |
+| `ctrl+r` | edit it, its time at the start (take that away and it has none) |
+| `ctrl+x ctrl+x` | delete it |
+| `esc` | back |
+
+One that is due shows in amber on its session's row, which then counts as needing you (`ctrl+n`
+goes to it), and in the footer and the header. A session you hid is back on the list until you tick
+the to-do off, so `/todo mon 9am` and `/hide` park a session until Monday.
+
+Relay has no daemon, so nothing reaches you while the list is closed: what came due meanwhile shows
+when you open it. Agents can add, list, edit, tick off and delete them for you too: "remind me
+tomorrow to merge this", "what is on my to-do list?". They are kept in `~/.relay/todo.json`.
 
 ### Codex
 

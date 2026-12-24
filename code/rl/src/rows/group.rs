@@ -61,11 +61,12 @@ pub fn hidden_with(project: &Path, hidden: &[Hidden]) -> Option<&'static str> {
 }
 
 /// How many hidden rows — by their own hide or their project's — need you:
-/// the count the header's hidden toggle carries while it is off.
+/// the count the header's hidden toggle carries while it is off. One with a
+/// to-do due is on the list, so not among them.
 pub fn hidden_wanting(rows: &[Row], prefs: &ListPrefs) -> usize {
     let names = Names::new(&prefs.names);
     rows.iter()
-        .filter(|r| wants_row(r) && hidden_since(r, &project_of(r, &names), &prefs.hidden).is_some())
+        .filter(|r| wants_row(r) && !todo_due(r) && hidden_since(r, &project_of(r, &names), &prefs.hidden).is_some())
         .count()
 }
 
@@ -80,8 +81,19 @@ pub fn to_read(r: &Row) -> bool {
     r.docs.as_ref().is_some_and(crate::docs::Docs::wants)
 }
 
-/// Whether a row wants you: its state does, or a file it wrote waits to be
-/// read — counted, sorted and hinted at as a session waiting on you is.
+/// Whether a to-do formed from the row's session is due.
+pub fn todo_due(r: &Row) -> bool {
+    r.todo.as_ref().is_some_and(|t| t.due.is_some())
+}
+
+/// Whether a row wants you whatever its state: a file it wrote waits to be
+/// read, or a to-do of it is due.
+pub fn flagged(r: &Row) -> bool {
+    to_read(r) || todo_due(r)
+}
+
+/// Whether a row wants you: its state does, or it is `flagged` — counted, sorted and hinted at as a
+/// session waiting on you is.
 pub fn wants_row(r: &Row) -> bool {
-    wants(r.state) || to_read(r)
+    wants(r.state) || flagged(r)
 }

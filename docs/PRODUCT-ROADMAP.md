@@ -11,6 +11,8 @@ daemon: `rl`, `rl-session` holders and plain files. What is done is in git.
 
 ## Later
 
+* To-dos that reach you with the list closed (a desktop notification), and messages to agents at a
+  time: both need something running while `rl` is not.
 * `option+enter` as a new line under tmux (pending a capture of the bytes it sends).
 * Antigravity in its own background (`agy remote-control`, untested for local sessions).
 * `rl mcp` inside Codex knowing its caller (Codex runs MCP servers without the session's env).

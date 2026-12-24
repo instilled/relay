@@ -48,12 +48,15 @@ impl App {
         if self.over.is_some() && self.config.keys.read.is(&k) {
             return self.over_done();
         }
-        // The picker, then the reader, while open, have every key.
+        // The picker, the reader, then the to-dos, while open, have every key.
         if self.picker.is_some() {
             return self.picker_key(k);
         }
         if self.reader.is_some() {
             return self.reader_key(k, armed);
+        }
+        if self.todo_box.is_some() {
+            return self.todo_key(k, armed);
         }
         // A name being typed has every key until it is done.
         match self.mode {
@@ -335,6 +338,9 @@ impl App {
         if self.reader.is_some() {
             return self.reader_mouse(m);
         }
+        if self.todo_box.is_some() {
+            return self.todo_mouse(m);
+        }
         if !self.hit.borrow().has(m.column, m.row) {
             return;
         }
@@ -401,6 +407,9 @@ impl App {
             let s = s.replace("\r\n", "\n").replace('\r', "\n");
             self.reader_paste(&s);
             return;
+        }
+        if self.todo_box.is_some() {
+            return self.todo_paste(s);
         }
         let to_line = matches!(self.mode, Mode::List) && self.search.is_none();
         let s: String = s

@@ -96,7 +96,7 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
     // What you hid is off the list unless `show_hidden` brings it back inline,
     // in its place. One that needs you stays off too: its project's header
     // hints at it, so the list is what the toggle says and nothing urgent is
-    // lost.
+    // lost. Only a to-do due on it brings it back.
     // Per project, and per heading, how many of its rows need you but are
     // off the list now. Its header hints at them.
     let mut buried: HashMap<PathBuf, usize> = HashMap::new();
@@ -134,7 +134,9 @@ pub fn build<'a>(rows: &'a [Row], cx: &Context<'_>) -> Vec<Line<'a>> {
             ))
         };
         let kept = keeps(r, prefs.show_agents, prefs.show_shells);
-        if since.is_some() && !prefs.show_hidden {
+        // Hidden, but a to-do of it is due: that is when you asked to come
+        // back to it, so it is on the list till the to-do is done.
+        if since.is_some() && !prefs.show_hidden && !todo_due(r) {
             if wants_row(r) {
                 bury(&project, r);
             }

@@ -206,6 +206,9 @@ pub struct Row {
     /// The markdown files it wrote and what its tag says (`docs::read`);
     /// none until the list's read looks, and where it wrote none.
     pub docs: Option<crate::docs::Docs>,
+    /// Your to-dos formed from it, still open (`store::todo::mark`); none
+    /// until the list looks, and where it has none.
+    pub todo: Option<crate::store::todo::Mark>,
     /// Its agent's process, as its hooks last said (`HookState::pid`):
     /// what its last reply is kept by (`store::replies`).
     pub pid: Option<u32>,
@@ -367,6 +370,7 @@ fn held_row(h: &Held) -> Row {
         kind: m.kind,
         repo: None,
         docs: None,
+        todo: None,
         pid: h.hook.as_ref().and_then(|k| k.pid),
         session,
     }
@@ -449,6 +453,7 @@ fn elsewhere_row(hook: Option<&HookState>, listed: Option<&NativeRow>, answered:
         kind: RunKind::Agent,
         repo: None,
         docs: None,
+        todo: None,
         pid: None,
         session,
     }
@@ -551,6 +556,7 @@ fn native_row(n: &NativeRow) -> Row {
         kind: RunKind::Agent,
         repo: None,
         docs: None,
+        todo: None,
         pid: None,
         session,
     }

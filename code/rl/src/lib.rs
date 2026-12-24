@@ -29,3 +29,4 @@ pub mod topics;
 pub mod trace;
 pub mod tui;
 pub mod update;
+pub mod when;

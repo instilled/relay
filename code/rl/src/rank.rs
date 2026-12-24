@@ -6,7 +6,7 @@ use rl_core::state::RunState;
 
 /// Lower is more urgent.
 pub fn score(r: &Row) -> u8 {
-    if crate::rows::to_read(r) {
+    if crate::rows::flagged(r) {
         return 0;
     }
     state_score(r.state)

@@ -515,7 +515,7 @@ impl App {
         let room = line_room(f.area().width);
         self.line_room.set(room);
         let lines = self.lines();
-        let title = rows::headline(&lines, &self.filter);
+        let title = self.headline(&lines);
         self.draw_head(f, a.head, &title);
         // The peek pane, while it is open on a session, under the list; where
         // it takes a reply its box runs on around the command line, so the
@@ -535,6 +535,8 @@ impl App {
         }
         if self.picker.is_some() {
             self.draw_picker(f, a.list);
+        } else if self.todo_box.is_some() {
+            self.draw_todos(f, a.list);
         } else if !self.help {
             self.draw_command_menu(f, a.list, self.selected_y());
         }
@@ -852,6 +854,9 @@ impl App {
                 self.config.keys.back.label()
             );
         }
+        if let Some(words) = self.todo_foot() {
+            return words.into();
+        }
         if matches!(self.mode, Mode::Rename(_)) {
             return "type a name · enter keeps it · empty goes back to its own · esc cancels".into();
         }
@@ -912,6 +917,9 @@ impl App {
             hints.insert(0, n);
         }
         if let Some(n) = self.update_notice() {
+            hints.insert(0, n);
+        }
+        if let Some(n) = self.todo_notice() {
             hints.insert(0, n);
         }
         // An ignore regex of yours that is none: passed over, and said.
@@ -1125,6 +1133,14 @@ impl App {
             ));
             lead.push(Span::raw("  "));
         }
+        // Your to-dos formed from it: the one due in its words, else how many.
+        if let Some(t) = &r.todo {
+            lead.push(match &t.due {
+                Some(text) => Span::styled(format!("☐ {}", fit(text, TODO_MOST).trim_end()), theme::needs()),
+                None => Span::styled(format!("☐ {}", t.open), theme::dim()),
+            });
+            lead.push(Span::raw("  "));
+        }
         // Its topic, in the topic's colour.
         let topic = self.badge_topic(r).map(|t| {
             let style = crate::colour::parse(&t.color).map_or(Style::default(), |c| Style::default().fg(c));
@@ -1234,6 +1250,9 @@ impl App {
         };
     }
 }
+
+/// The widest a to-do due stands on its row; a longer one is cut.
+const TODO_MOST: usize = 32;
 
 /// What a hidden row says before its summary.
 const HIDDEN_LEAD: &str = "◌ hidden  ";

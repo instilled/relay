@@ -369,6 +369,9 @@ impl App {
         if let Some((from, to)) = &d.carried {
             let at = Timestamp::now();
             self.change_prefs(|p| p.carry(from, to, at));
+            if let Err(e) = crate::store::todo::carried(&self.home, from, to) {
+                tracing::warn!("to-dos of {from} not carried to {to}: {e}");
+            }
         }
         // What was started is filed under its topic, by the key the cursor
         // goes to: listed yet or not. A start with no key files nothing.
@@ -380,6 +383,9 @@ impl App {
         if let Some(key) = &d.forget {
             let key = key.clone();
             self.change_prefs(|p| p.forget(&key));
+            if let Err(e) = crate::store::todo::forget(&self.home, &key) {
+                tracing::warn!("to-dos of {key} still name it: {e}");
+            }
             // Gone from its harness too: off the list now, not at its next
             // listing.
             self.native.rows.retain(|r| sources::key_of(r) != key);
