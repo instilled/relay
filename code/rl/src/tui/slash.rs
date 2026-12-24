@@ -44,6 +44,8 @@ pub enum Arg {
     Text,
     /// Nothing, or a topic's name: one word, completed from the topics there.
     Topic,
+    /// Nothing, or what to do (any words), a time before it.
+    Todo,
     /// Nothing, `dismiss`, or what went wrong (any words).
     Bug,
 }
@@ -52,6 +54,7 @@ pub enum Arg {
 pub enum Verb {
     Colour,
     Topic,
+    Todo,
     Rename,
     Pin,
     Hide,
@@ -98,7 +101,7 @@ const fn cmd(name: &'static str, arg: Arg, verb: Verb, about: &'static str) -> C
 /// Every command, in the order `tab` offers them (and the menu lists
 /// them); what each does in the words the keys' grid has where a key does
 /// it too (`help::KEYS`).
-pub const CMDS: [Cmd; 22] = [
+pub const CMDS: [Cmd; 23] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
@@ -107,6 +110,7 @@ pub const CMDS: [Cmd; 22] = [
         about: "to colour",
     },
     cmd("topic", Arg::Topic, Verb::Topic, "to file in a topic"),
+    cmd("todo", Arg::Todo, Verb::Todo, "to list your to-dos, or add one"),
     cmd("rename", Arg::Name, Verb::Rename, "to rename"),
     cmd("pin", Arg::Nothing, Verb::Pin, "to pin to top"),
     cmd("hide", Arg::Nothing, Verb::Hide, "to hide, or bring back"),
@@ -157,6 +161,7 @@ pub fn arg_hint(arg: Arg) -> &'static str {
         Arg::File => "<file>",
         Arg::Text => "<request>",
         Arg::Topic => "<topic>",
+        Arg::Todo => "<when> <what>",
     }
 }
 
@@ -424,6 +429,7 @@ impl App {
                 Err(why) => self.say(why),
             },
             Verb::Topic => self.file_topic(&by, &arg),
+            Verb::Todo => self.todo_command(&arg),
             // No name: typed where it stands, as `^r` does.
             Verb::Rename if arg.is_empty() => self.rename_here(&by),
             Verb::Rename => match self.rename_target(&by) {

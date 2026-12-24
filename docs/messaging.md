@@ -23,6 +23,22 @@ not yet resolved, and `resolve(id, reply?)` marks one done; the reader shows the
 note. The mail itself says everything, so an agent without
 these tools can act on it too. Mail from the list is from `you`.
 
+Five are for your [to-do list](../README.md#to-dos), the one `/todo` shows, so you can ask an agent
+for what you would do there:
+
+| tool | does |
+| --- | --- |
+| `todo_add(text, when?)` | puts something on it ("remind me tomorrow to merge this"), formed from the agent's session and its project |
+| `todo_list` | all of it, each item with its id |
+| `todo_edit(id, text?, when?)` | changes what it says or when it is due (`none`: no time) |
+| `todo_done(id, done?)` | ticks it off, or with `done: false` puts it back |
+| `todo_delete(id)` | deletes it |
+
+The list is one for all projects, and an agent sees and can change all of it. Each is a tool of its
+own, so you can allow `todo_add` and `todo_list` [without a prompt](#allow-messages-within-a-project)
+and still be asked about `todo_delete`. Where Relay cannot tell an agent's session (Antigravity in
+your own terminal), it passes its own address (`from`), else the to-do names only its project.
+
 A message is a file under `~/.relay/mail/` and waits there until the recipient calls `inbox`. How
 the recipient learns of it depends on its harness, and `send` says honestly which: `· it will see
 it now` only where something wakes it now.

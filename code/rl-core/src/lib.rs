@@ -120,6 +120,10 @@ impl Home {
     pub fn read_json(&self) -> PathBuf {
         self.0.join("read.json")
     }
+    /// Your to-do list (`/todo`).
+    pub fn todo_json(&self) -> PathBuf {
+        self.0.join("todo.json")
+    }
     pub fn config_json(&self) -> PathBuf {
         self.0.join("config.json")
     }

@@ -91,6 +91,24 @@ keys C-l
 keys C-o
 shot filters "rl — shells off, hidden shown (ctrl+l, ctrl+o)"
 
+# Shells on and hidden off again. Three to-dos: one due, on the first
+# agent's row; one to come and one with no time, on its project.
+keys C-l
+keys C-o
+keys Home
+keys -l "/todo today merge the fix once CI is green"
+keys Enter
+keys Down
+keys -l "/todo tomorrow 9am ask for a second review"
+keys Enter
+keys -l "/todo write the release notes"
+keys Enter
+keys -l "/todo"
+keys Enter
+shot todo "rl — your to-dos (/todo), each from its session"
+keys Escape
+shot todo-due "rl — a to-do due, on its session's row"
+
 PATH=$real_path
 # Nothing of the real machine may be in a picture.
 if grep -l -e "$tmp" -e "$real_home" -e "$(dirname "$root")" -e "/Users/" "$out"/*.svg 2>/dev/null; then

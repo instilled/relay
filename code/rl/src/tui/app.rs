@@ -265,6 +265,12 @@ pub struct App {
     /// last drawn: where `↑`/`↓` find its rows wrap. Not drawn yet: no
     /// wrapping, the lines as typed.
     pub line_room: Cell<usize>,
+    /// Your to-dos, as last read and in the order they are listed.
+    pub todos: Vec<crate::store::todo::Item>,
+    /// Why they could not be read again, while they cannot.
+    pub todos_unread: Option<String>,
+    /// `/todo`: the box that lists them, while it is open (`todo`).
+    pub todo_box: Option<super::todo::Todos>,
     /// `ctrl+]` or `/open` alone: the markdown files of a project to pick
     /// from, while it is open (`reader::pick`).
     pub picker: Option<super::reader::pick::Picker>,
@@ -359,6 +365,9 @@ impl App {
             hit: RefCell::default(),
             list_h: Cell::new(0),
             line_room: Cell::new(usize::MAX),
+            todos: Vec::new(),
+            todos_unread: None,
+            todo_box: None,
             picker: None,
             picks: JoinSet::new(),
             pick_tab: None,
@@ -437,6 +446,7 @@ impl App {
     /// `rows`, just read, on the list.
     fn take_rows(&mut self, rows: Vec<Row>) {
         self.rows = rows;
+        self.read_todos();
         self.rebuild();
         let folders = rows::project_folders(&self.rows, &self.config.list);
         if folders
@@ -806,7 +816,16 @@ impl App {
 
     /// The window's title: how things stand, as the header says it.
     pub fn title(&self) -> String {
-        rows::headline(&self.lines(), &self.filter)
+        self.headline(&self.lines())
+    }
+
+    /// The tally of what the list shows, and of your to-dos.
+    pub fn headline(&self, lines: &[Line]) -> String {
+        let title = rows::headline(lines, &self.filter);
+        match self.todo_tally() {
+            Some(t) => format!("{title} · {t}"),
+            None => title,
+        }
     }
 }
 

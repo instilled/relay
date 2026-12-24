@@ -86,6 +86,7 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
 | `replies/<agent>/<pid>.md` | the agent's last reply, written by its end-of-turn hook for `rl edit` only while `setup.annotate` is on (agy: `<pid>.path`, where its transcript is, the one place Relay reads a harness's own file); removed when the session ends or its pid is gone. 0700/0600; `rl setup --remove` deletes `replies/` |
 | `replies/read/<agent>-<pid>-<sha256[..12]>.md` | the copy of a reply the reader opens (its notes kept by this path); removed, with its notes, once the agent's pid is gone, or when it and its notes were last touched over 7 days ago (`replies::sweep_read`, at each turn's end and each `rl edit`) |
 | `read.json` | each file you have read in the reader, as it stood (its last change) then |
+| `todo.json` | your to-dos (`store/todo.rs`): what, when it is due, the project and the session it was formed from, and which harness's agent added it; done ones go after 7 days. A file that does not read is said, never written over |
 | `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them), `reader.groups` (an ordered list of `{"name", "match": [regex], "quiet"}` over the same path: a file is the first group's whose regex matches, after `ignore`, else the implicit `rest`'s; names unique, not empty, not `all`; a `rest` entry takes `quiet` only, a `match` on it is an error; a bad regex is skipped and said as `ignore`'s are; none, or `rest` alone: one list, no tabs, no group named). Strict: an unknown field (`reader.plans`, or one in a group, too) is an error; `$schema` alone is allowed, kept, never added |
 | `config.schema.json` | the JSON Schema of `config.json` (`schema::json`, `additionalProperties: false`), written by `rl setup` and by the list's start where missing or stale |
 | `config.md` | the guide an agent reads to change `config.json` (`config_guide::text`: rules, recipes, the key reference from `schema::TOP`); `/config` points it here. Written with the schema, at the same moments (byte compare) |
@@ -144,6 +145,13 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
   (`setup.editor_found`: Claude's settings hide your shell's `VISUAL`), `$VISUAL`, `$EDITOR`, `vi`,
   Relay's own passed over. The wizard names the same choice (`own_editor_after`). `rl doctor` says
   `annotate: on`/`off` and, on, each annotate harness whose hooks or editor `rl setup --check` names.
+- **To-dos** (`tui/todo.rs`, `store/todo.rs`, `when.rs`). `/todo <when> <what>` keeps one with what is
+  under the cursor; `/todo` alone opens the box that lists them. An item names its session by its
+  mail key, which it keeps where it is carried on (`mail::now`), and by its row's key; removing the
+  session leaves it the name only. Each read of the rows reads the to-dos too and puts a session's
+  open ones on its row (`Row::todo`), so one that comes due shows at the next 3s tick: its row wants
+  you (`rows::todo_due`) and is on the list even where it is hidden. Nothing runs while the list is
+  closed. `when::take` reads a time at the start of the text, only where the words are one whole.
 - **Reader** (`tui/reader/`). `/open <file>` (or `ctrl+]` / `/open` alone, a picker of markdown files from
   `git ls-files`: on a session, its own checkout's first (its worktree where it has one; what it
   wrote unread, then changed, new and `â–¤ on branch` before the rest, newest first: on branch is
@@ -282,8 +290,11 @@ over (name, pin, colour, place, mail) and hides the old one (`ListPrefs::carry`)
 
 ## Mail and MCP
 
-`rl mcp` is hand-written JSON-RPC 2.0 on stdio with seven tools: `who`, `send(to, text)`,
+`rl mcp` is hand-written JSON-RPC 2.0 on stdio with these tools: `who`, `send(to, text)`,
 `send_same_project(to, text)`, `inbox`,
+for your to-do list `todo_add(text, when?)` (from the caller's session and project), `todo_list`,
+`todo_edit(id, text?, when?)`, `todo_done(id, done?)` and `todo_delete(id)` (a tool each, as a
+harness allows one by its name),
 and for the reader `notes(path)` (a file's sent, unresolved ones), `show(path, note?)` (a file to
 read, on the caller's row) and `resolve(id, reply?)`.
 The caller is `RL_SESSION` under a held session, else the harness's answer (`Harness::caller`), else

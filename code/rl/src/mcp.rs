@@ -1,9 +1,11 @@
 //! `rl mcp --harness <h>`: a stdio MCP server so agents can message each
-//! other. JSON-RPC 2.0, one message per line. Seven tools: `who` (the list's
+//! other. JSON-RPC 2.0, one message per line. Its tools: `who` (the list's
 //! rows), `send` (drop a file in the recipient's mail folder),
 //! `send_same_project` (the same, refused outside the caller's project, so a
 //! harness can be told to allow it without asking), `inbox` (take
-//! your own mail), `show` (ask the person to read a file, on your row), and
+//! your own mail), `show` (ask the person to read a file, on your row),
+//! `todo_add`, `todo_list`, `todo_edit`, `todo_done` and `todo_delete` (the
+//! person's to-do list, a tool each so a harness can allow each by name), and
 //! for the notes you write in the reader (`/open`), `notes` (a file's open
 //! ones) and `resolve` (say one is done). The recipient is told it has mail as its harness
 //! tells one (`Harness::notify`): Codex's thread has it queued (`codex queue
@@ -35,9 +37,11 @@ use crate::sources::{self, NativeLister, Row, RowKey, Source};
 use crate::store::mail::{self, Message};
 use crate::store::sessions::{self, Held};
 use crate::store::state;
+use crate::store::todo;
 use crate::store::wrote;
+use crate::when;
 use anyhow::Result;
-use jiff::Timestamp;
+use jiff::{Timestamp, Zoned};
 use rl_core::Home;
 use rl_detect::harness::{Harness, Mail, Notified, Session};
 use serde::{Deserialize, Serialize};
@@ -354,13 +358,11 @@ impl Server {
     fn call(&self, id: Value, params: &Value) -> (Value, Option<mail::Claimed>) {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+        let meta = params.get("_meta").unwrap_or(&Value::Null);
         let (result, claimed) = match name {
             "who" => (Ok(self.who()), None),
             "send" => (self.send(&args), None),
-            "send_same_project" => {
-                let meta = params.get("_meta").unwrap_or(&Value::Null);
-                (self.send_same_project(&args, meta), None)
-            }
+            "send_same_project" => (self.send_same_project(&args, meta), None),
             "inbox" => match self.inbox(&args) {
                 Ok((text, claimed)) => (Ok(text), claimed),
                 Err(e) => (Err(e), None),
@@ -368,6 +370,11 @@ impl Server {
             "notes" => (self.notes(&args), None),
             "resolve" => (self.resolve_note(&args), None),
             "show" => (self.show(&args), None),
+            "todo_add" => (self.todo_add(&args, meta), None),
+            "todo_list" => (self.todo_list(), None),
+            "todo_edit" => (self.todo_edit(&args), None),
+            "todo_done" => (self.todo_done(&args), None),
+            "todo_delete" => (self.todo_delete(&args), None),
             _ => return (error(id, -32602, &format!("unknown tool: {name}")), None),
         };
         let reply = ok(
@@ -679,11 +686,8 @@ impl Server {
         if self.caller.relay_session.is_some() || self.caller.session_id.is_some() {
             return self.me(entries).ok_or_else(|| UNLISTED.into());
         }
-        if let Some(id) = (self.harnesses)(&self.caller.harness).and_then(|h| h.call_from(meta)) {
-            return entries
-                .iter()
-                .find(|e| e.row.harness == self.caller.harness && e.session_ids.contains(&id))
-                .ok_or_else(|| UNLISTED.into());
+        if let Some(id) = self.call_id(meta) {
+            return self.by_id(entries, &id).ok_or_else(|| UNLISTED.into());
         }
         let from = arg(args, "from").ok_or(
             "send_same_project needs `from`: your own address (who lists it); this session's address is not known",
@@ -704,6 +708,19 @@ impl Server {
             ));
         }
         Ok(e)
+    }
+
+    /// The conversation id the caller's harness puts on the call, where it
+    /// does (`Harness::call_from`).
+    fn call_id(&self, meta: &Value) -> Option<String> {
+        (self.harnesses)(&self.caller.harness)?.call_from(meta)
+    }
+
+    /// The caller's harness's session with the conversation `id`.
+    fn by_id<'a>(&self, entries: &'a [Entry], id: &str) -> Option<&'a Entry> {
+        entries
+            .iter()
+            .find(|e| e.row.harness == self.caller.harness && e.session_ids.iter().any(|i| i == id))
     }
 
     /// The notes sent on the file at `path` and not resolved yet: their
@@ -754,6 +771,135 @@ impl Server {
             "{} will appear on your row in Relay's list as one to read; their notes on it come to you as mail (see notes and resolve)",
             rl_core::display_path(&doc)
         ))
+    }
+
+    /// `todo_add(text, when?, from?)`: something on your to-do list
+    /// (`store::todo`), formed from the caller's session and its project.
+    /// Where Relay cannot tell the session and it does not say (`from`), it
+    /// is formed from the project the server runs in.
+    fn todo_add(&self, args: &Value, meta: &Value) -> Result<String, String> {
+        let now = Zoned::now();
+        let text = todo_text(args)?.ok_or("todo_add needs `text`: what there is to do")?;
+        let due = arg(args, "when").map(|w| todo_when(w, &now)).transpose()?;
+        let (entries, _) = self.entries(sessions::list(&self.home));
+        let call_id = self.call_id(meta);
+        let known = self
+            .me(&entries)
+            .or_else(|| call_id.as_deref().and_then(|id| self.by_id(&entries, id)));
+        // Known by its call, it is not another it says it is.
+        let from = arg(args, "from").filter(|_| call_id.is_none());
+        let me = match (known, from) {
+            (Some(e), _) => Some(e),
+            (None, Some(from)) => {
+                let e = resolve(&entries, from)?;
+                if !self.may_be(e) {
+                    return Err(self.not_you(from, e));
+                }
+                Some(e)
+            }
+            (None, None) => None,
+        };
+        let names = Config::load(&self.home).map(|c| c.list.names).unwrap_or_default();
+        let names = Names::new(&names);
+        let here = || {
+            let dir = std::env::current_dir().unwrap_or_default();
+            names
+                .containing(&dir)
+                .or_else(|| crate::git::project(&dir))
+                .unwrap_or(dir)
+        };
+        let (project, session) = match me {
+            Some(e) => (
+                project_of(&e.row, &names),
+                Some(todo::From {
+                    key: e.key.clone(),
+                    row: e.row.key.clone(),
+                    name: names.title(&e.row).to_string(),
+                }),
+            ),
+            // Known, but not listed yet: found by its key once it is.
+            None => (
+                here(),
+                own_keys_now(&self.home, &self.caller)
+                    .into_iter()
+                    .next()
+                    .or(call_id)
+                    .map(|key| todo::From {
+                        key,
+                        row: String::new(),
+                        name: String::new(),
+                    }),
+            ),
+        };
+        let from = if session.is_some() {
+            "this session".to_string()
+        } else {
+            format!(
+                "{} (Relay does not know this session: pass `from`, your address from who, to name it)",
+                rl_core::display_path(&project)
+            )
+        };
+        let by = (!self.caller.harness.is_empty()).then(|| self.caller.harness.clone());
+        let id = todo::add(&self.home, &text, due, project, session, by).map_err(unkept)?;
+        let when = due.map(|d| format!(", {}", when::say(d, &now))).unwrap_or_default();
+        Ok(format!("on their to-do list{when}: {text} ({id}) · formed from {from}"))
+    }
+
+    /// `todo_list()`: your to-do list as `/todo` shows it, each item with
+    /// the id the other `todo_*` tools take.
+    fn todo_list(&self) -> Result<String, String> {
+        let items = todo::load(&self.home).map_err(|e| format!("could not read the to-do list: {e}"))?;
+        if items.is_empty() {
+            return Ok("nothing on their to-do list".into());
+        }
+        let now = Zoned::now();
+        let (entries, _) = self.entries(sessions::list(&self.home));
+        let names = Config::load(&self.home).map(|c| c.list.names).unwrap_or_default();
+        let names = Names::new(&names);
+        let mut out = todo::tally(&items, now.timestamp()).unwrap_or_else(|| "nothing left to do".into());
+        for i in &items {
+            let place = todo::place(&self.home, i, entries.iter().map(|e| &e.row), &names);
+            out.push_str(&format!("\n{} · {place}", todo_line(i, &now)));
+        }
+        Ok(out)
+    }
+
+    /// `todo_edit(id, text?, when?)`: what it says, when it is due (`none`
+    /// for no time), or both.
+    fn todo_edit(&self, args: &Value) -> Result<String, String> {
+        let now = Zoned::now();
+        let text = todo_text(args)?;
+        let due = match arg(args, "when").map(str::trim) {
+            Some("none") => Some(None),
+            Some(w) => Some(Some(todo_when(w, &now)?)),
+            None => None,
+        };
+        if text.is_none() && due.is_none() {
+            return Err("todo_edit needs `text`, `when` or both: what to change".into());
+        }
+        let id = todo_id(args)?;
+        let item = todo::change_one(&self.home, id, |i| {
+            i.text = text.unwrap_or_else(|| std::mem::take(&mut i.text));
+            i.due = due.unwrap_or(i.due);
+        });
+        todo_said("changed", id, item, &now)
+    }
+
+    /// `todo_done(id, done?)`: ticked off, or with `done: false` to do again.
+    fn todo_done(&self, args: &Value) -> Result<String, String> {
+        let done = args.get("done").and_then(Value::as_bool).unwrap_or(true);
+        let now = Zoned::now();
+        let id = todo_id(args)?;
+        let item = todo::change_one(&self.home, id, |i| {
+            i.done = done.then(|| i.done.unwrap_or(now.timestamp()));
+        });
+        todo_said(if done { "ticked off" } else { "to do again" }, id, item, &now)
+    }
+
+    /// `todo_delete(id)`: off the list for good.
+    fn todo_delete(&self, args: &Value) -> Result<String, String> {
+        let id = todo_id(args)?;
+        todo_said("deleted", id, todo::delete(&self.home, id), &Zoned::now())
     }
 
     /// Note `id` resolved, with what you say of it (`reply`): the reader
@@ -886,7 +1032,7 @@ impl Recipient {
 
 /// Where a row's mail is kept: a held session's name, else its
 /// conversation id (its key's id, where none is known).
-fn mail_key(r: &Row) -> String {
+pub(crate) fn mail_key(r: &Row) -> String {
     match r.source {
         Source::Held => r.session.id.clone(),
         _ if !r.session.session_id.is_empty() => r.session.session_id.clone(),
@@ -1070,6 +1216,45 @@ fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
     a == b || real(a) == real(b)
 }
 
+/// The `text` a to-do is to say, clean; none where it is not given.
+fn todo_text(args: &Value) -> Result<Option<String>, String> {
+    match args.get("text").and_then(Value::as_str).map(todo::clean) {
+        Some(t) if t.is_empty() => Err("`text` is empty: say what there is to do".into()),
+        t => Ok(t),
+    }
+}
+
+/// `when`, all of it a time.
+fn todo_when(when: &str, now: &Zoned) -> Result<Timestamp, String> {
+    when::whole(when, now).ok_or_else(|| format!("`when` is no time: {when} (such as {})", when::FORMS))
+}
+
+fn todo_id(args: &Value) -> Result<&str, String> {
+    arg(args, "id").ok_or_else(|| "needs `id`: the item's, as todo_list lists it".into())
+}
+
+/// An item in a line: `t18f… ☐ merge it · tomorrow 09:00`.
+fn todo_line(i: &todo::Item, now: &Zoned) -> String {
+    let (mark, due) = match i.done {
+        Some(_) => ("☑", None),
+        None => ("☐", i.due),
+    };
+    let due = due.map(|d| format!(" · {}", when::say(d, now))).unwrap_or_default();
+    format!("{} {mark} {}{due}", i.id, i.text)
+}
+
+/// What came of `did` to the item `id`.
+fn todo_said(did: &str, id: &str, item: std::io::Result<Option<todo::Item>>, now: &Zoned) -> Result<String, String> {
+    match item.map_err(unkept)? {
+        Some(i) => Ok(format!("{did}: {}", todo_line(&i, now))),
+        None => Err(format!("no to-do `{id}` (todo_list lists them)")),
+    }
+}
+
+fn unkept(e: std::io::Error) -> String {
+    format!("could not keep it: {e}")
+}
+
 fn dedup(keys: Vec<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     keys.into_iter().filter(|k| seen.insert(k.clone())).collect()
@@ -1099,6 +1284,8 @@ fn initialize(params: &Value) -> Value {
         "serverInfo": { "name": "relay", "version": env!("RL_VERSION") },
     })
 }
+
+const TODO_ID: &str = "The item's id, as todo_list lists it.";
 
 fn tools() -> Value {
     json!([
@@ -1181,6 +1368,71 @@ fn tools() -> Value {
                     "note": { "type": "string", "description": "What it is, or what you want from them, briefly." },
                 },
                 "required": ["path"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "todo_add",
+            "description": "Put something on the to-do list of the person using Relay, for them to do or be reminded of: it names your session and project, and with a time their list shows it as due then. For what they asked to be reminded of, or have to do themselves later; not for your own tasks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "What there is to do, in one line." },
+                    "when": {
+                        "type": "string",
+                        "description": format!("When it is due, in their local time: {}. Without it, it has no time.", when::FORMS),
+                    },
+                    "from": {
+                        "type": "string",
+                        "description": "Your own address. Only needed where this session's address is not known (see who); never another session's.",
+                    },
+                },
+                "required": ["text"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "todo_list",
+            "description": "The to-do list of the person using Relay, all of it: each item's id, what it says, when it is due and the project and session it came from; those done in the last 7 days last.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+        },
+        {
+            "name": "todo_edit",
+            "description": "Change what an item on their to-do list says, when it is due, or both. Only when they ask for it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": TODO_ID },
+                    "text": { "type": "string", "description": "What it says now, in one line. Without it, the same." },
+                    "when": {
+                        "type": "string",
+                        "description": format!("When it is due now, in their local time: {}; `none` for no time. Without it, the same.", when::FORMS),
+                    },
+                },
+                "required": ["id"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "todo_done",
+            "description": "Tick an item off their to-do list, or put it back. Only when they ask for it or it is plainly done.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": TODO_ID },
+                    "done": { "type": "boolean", "description": "false puts it back on the list. Without it, true." },
+                },
+                "required": ["id"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "todo_delete",
+            "description": "Delete an item from their to-do list for good. Only when they ask for it; todo_done is for one that is done.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": TODO_ID } },
+                "required": ["id"],
                 "additionalProperties": false,
             },
         },
@@ -1490,7 +1742,20 @@ mod tests {
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            ["who", "send", "send_same_project", "inbox", "notes", "show", "resolve"]
+            [
+                "who",
+                "send",
+                "send_same_project",
+                "inbox",
+                "notes",
+                "show",
+                "todo_add",
+                "todo_list",
+                "todo_edit",
+                "todo_done",
+                "todo_delete",
+                "resolve"
+            ]
         );
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
         assert_eq!(tools[1]["inputSchema"]["required"], json!(["to", "text"]));
@@ -1875,6 +2140,15 @@ mod tests {
         let r = drive(&s, &[from("t-web", "other")]);
         assert!(text(&r[0]).starts_with("sent to other"), "{r:?}");
         assert_eq!(mail::waiting(&f.home, "other")[0].from, "t-web");
+        // A to-do names its session by it too, listed yet or not.
+        for thread in ["t-app", "t-none"] {
+            let mut m = call(1, "todo_add", json!({ "text": thread, "from": "t-web" }));
+            m["params"]["_meta"] = json!({ "threadId": thread });
+            assert!(text(&drive(&s, &[m])[0]).contains("this session"));
+        }
+        for i in todo::load(&f.home).unwrap() {
+            assert_eq!(i.session.unwrap().key, i.text);
+        }
     }
 
     #[test]
@@ -2516,6 +2790,103 @@ mod tests {
         let s = server(&f, Caller::default());
         let r = drive(&s, &[call(1, "nope", json!({}))]);
         assert_eq!(r[0]["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn todo_keeps_an_item_for_the_person_formed_from_the_callers_session() {
+        let f = fixture();
+        state::write(&state::path(&f.home, "claude", "s1").unwrap(), &hooked(&f.home, "s1")).unwrap();
+        let s = server(&f, claude_caller("s1"));
+        let said = ok_text(
+            &s,
+            "todo_add",
+            json!({ "text": "merge\n the\u{1b} PR", "when": "in 2 days" }),
+        );
+        assert!(said.contains("merge the PR") && said.contains("this session"), "{said}");
+        let items = todo::load(&f.home).unwrap();
+        assert_eq!((items.len(), items[0].text.as_str()), (1, "merge the PR"));
+        assert!(items[0].due.is_some());
+        assert_eq!(items[0].by.as_deref(), Some("claude"));
+        assert_eq!(items[0].session.as_ref().unwrap().key, "s1");
+        // Neither a time that is none nor words after one is passed over.
+        for args in [
+            json!({ "text": "x", "when": "someday" }),
+            json!({ "text": "x", "when": "tomorrow or so" }),
+            json!({ "text": "  " }),
+        ] {
+            let r = drive(&s, &[call(1, "todo_add", args)]);
+            assert_eq!(r[0]["result"]["isError"], true, "{r:?}");
+        }
+        assert_eq!(todo::load(&f.home).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn todo_of_a_caller_not_known_is_its_projects_unless_it_names_itself() {
+        let f = fixture();
+        let mut h = hooked(&f.home, "t1");
+        std::fs::remove_file(state::path(&f.home, "claude", "t1").unwrap()).unwrap();
+        h.agent = "codex".into();
+        state::write(&state::path(&f.home, "codex", "t1").unwrap(), &h).unwrap();
+        state::write(&state::path(&f.home, "claude", "s1").unwrap(), &hooked(&f.home, "s1")).unwrap();
+        let s = unknown(&f, "codex");
+        assert!(ok_text(&s, "todo_add", json!({ "text": "one" })).contains("pass `from`"));
+        ok_text(&s, "todo_add", json!({ "text": "two", "from": "t1" }));
+        let r = drive(&s, &[call(1, "todo_add", json!({ "text": "three", "from": "s1" }))]);
+        assert_eq!(r[0]["result"]["isError"], true, "not another harness's: {r:?}");
+        let from: Vec<Option<String>> = todo::load(&f.home)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.session.map(|s| s.key))
+            .collect();
+        assert_eq!(from, [None, Some("t1".into())]);
+    }
+
+    #[test]
+    fn todo_tools_list_change_tick_off_and_delete_an_item_by_its_id() {
+        let f = fixture();
+        let s = server(&f, claude_caller("s1"));
+        assert_eq!(ok_text(&s, "todo_list", json!({})), "nothing on their to-do list");
+        // The person's own is there too.
+        let id = todo::add(&f.home, "merge it", None, "/w/moonbase".into(), None, None).unwrap();
+        ok_text(&s, "todo_add", json!({ "text": "review it" }));
+        let listed = ok_text(&s, "todo_list", json!({}));
+        assert!(listed.starts_with("2 to do\n"), "{listed}");
+        assert!(listed.contains(&format!("{id} ☐ merge it · ")), "{listed}");
+
+        let item = || {
+            let all = todo::load(&f.home).unwrap();
+            all.into_iter().find(|i| i.id == id)
+        };
+        ok_text(&s, "todo_edit", json!({ "id": id, "when": "tomorrow 9am" }));
+        assert!(item().is_some_and(|i| i.text == "merge it" && i.due.is_some()));
+        ok_text(&s, "todo_edit", json!({ "id": id, "text": "ship it" }));
+        assert!(item().is_some_and(|i| i.text == "ship it" && i.due.is_some()));
+        ok_text(&s, "todo_edit", json!({ "id": id, "when": "none" }));
+        assert!(item().is_some_and(|i| i.text == "ship it" && i.due.is_none()));
+
+        ok_text(&s, "todo_done", json!({ "id": id }));
+        let at = item().unwrap().done;
+        assert!(at.is_some());
+        ok_text(&s, "todo_done", json!({ "id": id }));
+        assert_eq!(item().unwrap().done, at, "done when it was first");
+        ok_text(&s, "todo_done", json!({ "id": id, "done": false }));
+        assert_eq!(item().unwrap().done, None);
+
+        for (tool, args) in [
+            ("todo_edit", json!({ "id": id })),
+            ("todo_edit", json!({ "id": id, "text": " " })),
+            ("todo_edit", json!({ "id": id, "when": "someday" })),
+            ("todo_done", json!({})),
+            ("todo_delete", json!({ "id": "nope" })),
+        ] {
+            let r = drive(&s, &[call(1, tool, args)]);
+            assert_eq!(r[0]["result"]["isError"], true, "{r:?}");
+        }
+        assert!(item().is_some_and(|i| i.text == "ship it"), "refused, nothing changed");
+
+        ok_text(&s, "todo_delete", json!({ "id": id }));
+        assert_eq!(item(), None);
+        assert_eq!(todo::load(&f.home).unwrap().len(), 1, "only the one asked for");
     }
 
     #[test]
