@@ -29,6 +29,7 @@ pub mod report;
 mod restart;
 mod select;
 mod slash;
+mod stack;
 pub(crate) mod theme;
 mod todo;
 mod update;

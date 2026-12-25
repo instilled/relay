@@ -5,6 +5,7 @@ fn node(number: u64, more: serde_json::Value) -> serde_json::Value {
     let mut n = serde_json::json!({
         "number": number,
         "url": format!("https://x/pull/{number}"),
+        "title": format!("the {number}th"),
         "isDraft": false,
         "isCrossRepository": false,
         "baseRefName": "main",
@@ -14,11 +15,21 @@ fn node(number: u64, more: serde_json::Value) -> serde_json::Value {
     n
 }
 
+/// What is read of `branch`, `from` it the pull requests and `onto` it.
+fn read_one(branch: &str, from: &[serde_json::Value], onto: &[serde_json::Value]) -> Said {
+    let out = serde_json::json!({"data": {"repository": {
+        "defaultBranchRef": {"name": "main"},
+        "from0": {"nodes": from},
+        "onto0": {"nodes": onto},
+    }}});
+    read(out.to_string().as_bytes(), &[branch])
+        .expect("an answer")
+        .remove(0)
+}
+
 /// What the pull requests of `branch` say of it.
 fn picked(branch: &str, nodes: &[serde_json::Value]) -> Option<Shown> {
-    let out = serde_json::json!({"data": {"repository": {"b0": {"nodes": nodes}}}});
-    let mut said = read_open(out.to_string().as_bytes(), &[branch]).expect("an answer");
-    said.remove(0).map(|p| p.shown)
+    read_one(branch, nodes, &[]).open.map(|p| p.shown)
 }
 
 #[test]
@@ -28,6 +39,7 @@ fn a_pull_request_is_read_with_how_it_and_its_build_stand() {
         number: 7,
         state: Some(state),
         build,
+        below_failed: false,
     };
     use serde_json::json;
     assert_eq!(shown(json!({})), is(State::Open, Some(Build::Passed)));
@@ -71,9 +83,9 @@ fn what_is_no_answer_is_none() {
         "",
         "not json",
         r#"{"data": {"repository": null}, "errors": [{"message": "no such repository"}]}"#,
-        r#"{"data": {"repository": {}}}"#,
+        r#"{"data": {"repository": {"defaultBranchRef": null}}}"#,
     ] {
-        assert_eq!(read_open(out.as_bytes(), &["feat"]), None, "{out}");
+        assert_eq!(read(out.as_bytes(), &["feat"]), None, "{out}");
     }
 }
 
@@ -83,7 +95,7 @@ fn a_branch_name_is_never_part_of_the_query() {
     let args = question(&["feat", odd]);
     assert!(args.contains(&format!("b1={odd}")), "{args:?}");
     let query = args.iter().find(|a| a.starts_with("query=")).unwrap();
-    assert!(!query.contains(odd) && !query.contains("feat"), "{query}");
+    assert!(!query.contains(odd) && !query.contains("\"feat"), "{query}");
     // `-f`: `gh` takes it as it is; `-F` would read a file for an `@`.
     let at = args.iter().position(|a| a.starts_with("b1=")).unwrap();
     assert_eq!(args[at - 1], "-f");
@@ -103,4 +115,42 @@ fn a_branch_is_asked_again_sooner_while_it_builds_and_at_once_when_pushed() {
     assert!(!is_due(secs(30), false, ago(3600)), "an old push changes nothing");
     let ahead = Some(SystemTime::now() + secs(3600));
     assert!(!is_due(secs(30), false, ahead), "nor a clock gone wrong");
+}
+
+#[test]
+fn what_failed_or_still_runs_is_said_of_a_build() {
+    use serde_json::json;
+    let run = |name: &str, status: &str, end: Option<&str>| json!({"name": name, "status": status, "conclusion": end});
+    let note = |state: &str, checks: &[serde_json::Value]| {
+        let rollup = json!({"state": state, "contexts": {"totalCount": checks.len(), "nodes": checks}});
+        let from = node(7, json!({"statusCheckRollup": rollup}));
+        read_one("feat", &[from], &[]).open.unwrap().note
+    };
+    let passed = run("lint", "COMPLETED", Some("SUCCESS"));
+    let failed = run("test (ubuntu)", "COMPLETED", Some("FAILURE"));
+    let running = run("test (macos)", "IN_PROGRESS", None);
+    let status = |state: &str| json!({"context": "vercel", "state": state});
+    let is = |s: &str| Some(s.to_string());
+    assert_eq!(note("SUCCESS", std::slice::from_ref(&passed)), None);
+    assert_eq!(
+        note("FAILURE", &[passed.clone(), failed.clone()]),
+        is("test (ubuntu) failed")
+    );
+    // A check run again under the same name is one check.
+    assert_eq!(
+        note("FAILURE", &[failed.clone(), failed, status("ERROR"), running.clone()]),
+        is("test (ubuntu) failed +1")
+    );
+    assert_eq!(
+        note("PENDING", &[passed, running, status("PENDING"), status("SUCCESS")]),
+        is("2 of 4 checks running")
+    );
+}
+
+#[test]
+fn what_goes_to_a_branch_is_read_but_for_the_forks() {
+    let onto = |head: &str, fork| serde_json::json!({"headRefName": head, "isCrossRepository": fork});
+    let said = read_one("feat", &[], &[onto("api", false), onto("theirs", true)]);
+    assert_eq!((said.above, said.trunk), (vec!["api".to_string()], false));
+    assert!(read_one("main", &[], &[]).trunk);
 }

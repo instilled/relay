@@ -187,7 +187,8 @@ its main checkout's: `#103` green when open, quiet when a draft, then its build,
 failed, `◐` running. Sessions that share the main checkout leave it to the header, but for one a
 Claude session says it opened (purple once merged, red once closed). While the list is open Relay
 asks GitHub every 5 minutes, every 30 seconds while a build runs, and right after you push; closed,
-it asks nothing. `"badges": []` in `config.json` turns it off.
+it asks nothing. `↓✗` beside it says the build of a pull request below it in its stack failed;
+the peek (`space`) shows the whole stack. `"badges": []` in `config.json` turns it off.
 
 `enter` attaches; `ctrl+\` detaches and leaves it running (from a Claude or Codex session of their
 own, their own detach or quit brings you back). A session Relay holds lives in a small process of
@@ -198,6 +199,12 @@ doing (Claude's `claude logs`, a Codex thread's last turns, a held session's scr
 cursor as you move. The pane sits in a box whose border takes the session's state colour, and its
 text is at full brightness. `pgup` and `pgdn` scroll it while it is open; another session starts at
 the bottom. `space` shuts it.
+
+Where the session's branch has an open pull request, the peek starts with it and the stack it is in:
+the pull requests its base leads down to and those on top of it, the lowest first, each with its
+build, its title, the agents on its branch, and which check failed or how many still run. `▸` is the
+session's own; only where two stand on the same one are they indented. A stack is read from the
+branches alone, so it doesn't matter what made it; pull requests from forks are in none.
 
 While it is open on an agent session the box runs down around the prompt line, and typing goes
 there. `enter` mails the line to the session, as `ctrl+g`'s notes go (nothing is typed into its

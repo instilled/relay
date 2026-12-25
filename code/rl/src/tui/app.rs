@@ -10,7 +10,7 @@ use crate::config::{Config, Grouping, ListPrefs};
 use crate::docs::Ignore;
 use crate::docs::sweep::Sweeps;
 use crate::git::{self, Checkouts};
-use crate::prs::{self, Prs, Shown};
+use crate::prs::{self, Look, Prs};
 use crate::rows::{self, Context, Head, Line};
 use crate::setup;
 use crate::sources::{self, Row};
@@ -194,8 +194,8 @@ pub struct App {
     pub sweep_now: bool,
     badges: Badges,
     pub(super) gh: Prs,
-    /// The pull request each row wears, by its key, as `gh` last said.
-    pub prs: HashMap<String, Shown>,
+    /// The pull requests of what is on the list, as `gh` last said.
+    pub prs: Look,
     /// A line the cursor goes to once it is on the list: a session just
     /// started in a harness's background, not listed yet.
     pub awaiting: Option<String>,
@@ -337,7 +337,7 @@ impl App {
             sweep_now: false,
             badges,
             gh: Prs::default(),
-            prs: HashMap::new(),
+            prs: Look::default(),
             awaiting: None,
             near: Vec::new(),
             ask_native: false,
@@ -496,7 +496,7 @@ impl App {
             self.config.badges.iter().cloned().partition(|b| b == prs::BADGE);
         self.checkouts = git::checkouts(&folders, &self.badges, &commands);
         self.prs = match gh.is_empty() {
-            true => HashMap::new(),
+            true => Look::default(),
             false => self.gh.look(&self.rows, &mut self.checkouts),
         };
         self.rebuild();

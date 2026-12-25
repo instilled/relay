@@ -4,6 +4,8 @@
 //! to answer never holds a key up; asked again as the cursor settles on
 //! another row, and every `AGAIN` while it stays. Nothing is sent to the
 //! session.
+//!
+//! Above it, the pull requests its branch stands among (`stack`).
 
 use super::app::App;
 use super::theme;
@@ -29,6 +31,8 @@ const HISTORY: usize = 200;
 /// The most rows the pane takes, and the fewest the list keeps beside it.
 const PANE_MOST: u16 = 16;
 const LIST_LEAST: u16 = 4;
+/// The fewest of the session's own lines beside its stack.
+const BODY_LEAST: u16 = 3;
 
 /// The pane, while it is open.
 #[derive(Debug, Default)]
@@ -61,13 +65,14 @@ pub enum ReplyLine {
 pub type Peeked = (String, Peek);
 
 /// How tall the pane is under a list area `h` tall, its title line too:
-/// none where the list would have too little left.
-pub fn pane_h(h: u16) -> u16 {
+/// none where the list would have too little left. It grows by `more`, what
+/// stands above the session's lines, while the list keeps a third.
+pub fn pane_h(h: u16, more: u16) -> u16 {
     let pane = (h * 2 / 5).min(PANE_MOST);
     if pane < 3 || h.saturating_sub(pane) < LIST_LEAST {
         return 0;
     }
-    pane
+    (pane + more).min(h - LIST_LEAST.max(h / 3)).max(pane)
 }
 
 /// What came of a mail `App::mail_row` sent: to whom, what it said, and
@@ -265,13 +270,14 @@ impl App {
     /// the cursor is on no session.
     pub fn peek_rows(&self, h: u16) -> u16 {
         match (&self.peek, self.peek_row()) {
-            (Some(_), Some(_)) => pane_h(h),
+            (Some(_), Some(r)) => pane_h(h, self.stack_h(r)),
             _ => 0,
         }
     }
 
     /// The pane in `area`: a box in the session's state colour. Its top edge
-    /// carries the session's name, harness and how it stands; inside are its
+    /// carries the session's name, harness and how it stands; inside are the
+    /// stack its pull request is in, where it has one, then its
     /// last lines as its harness gave them, or why there are none — or,
     /// while the first answer is on its way, an ellipsis. While it takes a
     /// reply (`open`) it has no bottom edge: the box runs on around the
@@ -282,7 +288,13 @@ impl App {
         };
         let w = area.width as usize;
         let inner = w.saturating_sub(4);
-        let body_h = area.height.saturating_sub(if open { 1 } else { 2 });
+        let inside = area.height.saturating_sub(if open { 1 } else { 2 });
+        // The stack, a rule under it, and at least `BODY_LEAST` of the session.
+        let stack = self.stack_lines(r, inner, inside.saturating_sub(1 + BODY_LEAST).into());
+        let body_h = match stack.len() as u16 {
+            0 => inside,
+            n => inside - n - 1,
+        };
         self.peek_h.set(body_h);
         let edge = edge(r);
         let names = Names::new(&self.config.list.names);
@@ -338,15 +350,21 @@ impl App {
             },
             _ => vec![quiet("…")],
         };
+        let side = |spans: Vec<Span<'static>>| {
+            let pad = inner.saturating_sub(spans.iter().map(Span::width).sum());
+            let mut l = vec![Span::styled("│ ", edge)];
+            l.extend(spans);
+            l.push(Span::styled(format!("{} │", " ".repeat(pad)), edge));
+            Line::from(l)
+        };
         let mut lines = vec![Line::from(head)];
+        if !stack.is_empty() {
+            lines.extend(stack.into_iter().map(side));
+            lines.push(joint(w, edge));
+        }
         for i in 0..body_h as usize {
             let (text, style) = body.get(i).cloned().unwrap_or_default();
-            let pad = inner.saturating_sub(Span::raw(text.as_str()).width());
-            lines.push(Line::from(vec![
-                Span::styled("│ ", edge),
-                Span::styled(text, style),
-                Span::styled(format!("{} │", " ".repeat(pad)), edge),
-            ]));
+            lines.push(side(vec![Span::styled(text, style)]));
         }
         if !open {
             lines.push(bottom_edge(w, edge));
@@ -376,8 +394,7 @@ impl App {
     /// one, `esc` closes the pane or clears the line.
     pub(super) fn draw_reply_box(&self, f: &mut Frame, r: &Row, over: Rect, line: Rect, under: Rect) {
         let edge = edge(r);
-        let joint = format!("├{}┤", "─".repeat((over.width as usize).saturating_sub(2)));
-        f.render_widget(Paragraph::new(Line::from(Span::styled(joint, edge))), over);
+        f.render_widget(Paragraph::new(joint(over.width as usize, edge)), over);
         let side = vec![Line::from(Span::styled("│", edge)); line.height as usize];
         for x in [line.x, (line.x + line.width).saturating_sub(1)] {
             let col = Rect { x, width: 1, ..line };
@@ -421,6 +438,12 @@ pub fn edge(r: &Row) -> Style {
     }
 }
 
+/// A rule across the box, `w` columns wide.
+fn joint(w: usize, edge: Style) -> Line<'static> {
+    let rule = format!("├{}┤", "─".repeat(w.saturating_sub(2)));
+    Line::from(Span::styled(rule, edge))
+}
+
 /// The box's bottom edge, `w` columns wide.
 fn bottom_edge(w: usize, edge: Style) -> Line<'static> {
     let rule = format!("╰{}╯", "─".repeat(w.saturating_sub(2)));
@@ -429,7 +452,7 @@ fn bottom_edge(w: usize, edge: Style) -> Line<'static> {
 
 /// A line as it may be drawn: a tab or any other control character a
 /// harness left in it as a space.
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
@@ -439,10 +462,13 @@ mod tests {
 
     #[test]
     fn the_pane_takes_two_fifths_and_leaves_the_list_its_rows() {
-        assert_eq!(pane_h(30), 12);
-        assert_eq!(pane_h(60), PANE_MOST, "no taller than this");
-        assert_eq!(pane_h(10), 4);
-        assert_eq!(pane_h(7), 0, "too little left for the list");
+        assert_eq!(pane_h(30, 0), 12);
+        assert_eq!(pane_h(60, 0), PANE_MOST, "no taller than this");
+        assert_eq!(pane_h(10, 0), 4);
+        assert_eq!(pane_h(7, 0), 0, "too little left for the list");
+        assert_eq!(pane_h(30, 6), 18, "room for the stack");
+        assert_eq!(pane_h(30, 40), 20, "but the list keeps a third");
+        assert_eq!(pane_h(7, 6), 0);
     }
 
     #[test]

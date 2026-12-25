@@ -109,7 +109,9 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
   something is on the list and due go to GitHub in one `gh api graphql` call, off the UI thread, and
   the list draws what was last said (`asked.rs`, the badge commands' too). A branch is due after 5
   minutes, 30s while its build runs or within 3 minutes of a push, and at once when git has written
-  its `origin` ref since. A failed call keeps the last answer, for 10 minutes at most.
+  its `origin` ref since. An answer names the branch's base and what goes to it, so a stack
+  (`prs/stack.rs`) is followed a step a tick, its branches asked about like the rest, down to the
+  default branch; the peek draws it (`tui/stack.rs`). A failed call keeps the last answer, for 10 minutes at most.
 - **Command line** (`tui/cmdline.rs`). A first word a profile claims starts that agent with the rest
   as its prompt; `!` runs the line in a held shell; `/` is a command.
   `rl new --bg` starts an agent the same way from a shell (`cmd::new`), and files it under `--topic` by
