@@ -1264,6 +1264,107 @@ async fn a_pull_request_reads_as_its_number() {
     assert!(app.prs.is_empty(), "the badges off: gh is not asked");
 }
 
+/// A `gh` that answers for the branches it knows and says in `asked` what it
+/// was asked: `feat` has #103, its build running; `trunk` #58, passed.
+fn stand_in_gh(root: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (gh, asked) = (root.join("gh"), root.join("asked"));
+    let script = r##"#!/bin/sh
+[ "$1 $2" = "api graphql" ] || { echo "$1 $2 $3" >> ASKED; echo MERGED; exit 0; }
+said=
+for a in "$@"; do
+  case $a in
+    b[0-9]*=feat) n=103 state=PENDING ;;
+    b[0-9]*=trunk) n=58 state=SUCCESS ;;
+    b[0-9]*=*) n= ;;
+    *) continue ;;
+  esac
+  echo "$a" >> ASKED
+  node=
+  [ -z "$n" ] || node='{"number":'$n',"url":"https://x/pull/'$n'","isDraft":false,"isCrossRepository":false,"baseRefName":"main","statusCheckRollup":{"state":"'$state'"}}'
+  said=$said${said:+,}'"'${a%%=*}'":{"nodes":['$node']}'
+done
+echo call >> ASKED
+echo '{"data":{"repository":{'"$said"'}}}'
+"##;
+    std::fs::write(&gh, script.replace("ASKED", &format!("'{}'", asked.display()))).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (gh, asked)
+}
+
+#[tokio::test]
+async fn a_worktrees_sessions_wear_its_branchs_pull_request_and_build() {
+    let f = fixture();
+    let root = f.repo.parent().unwrap();
+    std::fs::write(f.home.config_json(), r#"{"badges": ["gh-pr"]}"#).unwrap();
+    git(
+        &f.repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ],
+    );
+    let wt = root.join("feat-wt");
+    git(&f.repo, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+    let (gh, asked) = stand_in_gh(root);
+    let mut app = list(&f).await;
+    app.gh = crate::prs::Prs::by(gh);
+    let one = |id: &str, name: &str, cwd: &Path, pr: Option<u64>| {
+        let mut r = waiting(cwd);
+        r.id = id.into();
+        r.session_id = format!("s-{id}");
+        r.name = name.into();
+        r.pr = pr.map(|n| crate::sources::Pr {
+            number: n,
+            href: format!("https://x/pull/{n}"),
+        });
+        r
+    };
+    app.set_native(vec![
+        one("aaaa1111", "write feat", &wt, None),
+        one("bbbb2222", "review feat", &wt, Some(9)),
+        one("cccc3333", "shares trunk", &f.repo, None),
+        one("dddd4444", "opened nine", &f.repo, Some(9)),
+        one("eeee5555", "opened trunks", &f.repo, Some(58)),
+    ]);
+    app.regit();
+    let before = shown(&app);
+    assert!(!before.contains("#103"), "drawn before gh has said: {before}");
+    app.gh.idle().await;
+    app.regit();
+    app.gh.idle().await;
+    app.regit();
+    let s = shown(&app);
+    for name in ["write feat", "review feat"] {
+        assert!(row_of(&s, name).contains("#103 ◐"), "{name}: {s}");
+    }
+    assert!(
+        !row_of(&s, "shares trunk").contains('#'),
+        "the header's, not its own: {s}"
+    );
+    assert!(s.contains("⎇ trunk · #58 ✓ · 1 worktree"), "{s}");
+    assert!(row_of(&s, "opened nine").contains("#9 "), "{s}");
+    let merged = Some(crate::prs::State::Merged);
+    assert_eq!(app.prs["n:claude:dddd4444"].state, merged);
+    assert!(row_of(&s, "opened trunks").contains("#58 ✓"), "{s}");
+    // Both branches in one call, and none asked again before it is due.
+    let asked = std::fs::read_to_string(&asked).unwrap();
+    let mut graph: Vec<&str> = asked.lines().filter(|l| !l.starts_with("pr view")).collect();
+    graph.sort();
+    assert_eq!(graph, ["b0=feat", "b1=trunk", "call"], "{asked}");
+    // Off, nothing is worn but the number its harness names.
+    app.config.badges.clear();
+    app.regit();
+    assert!(!shown(&app).contains("#103"), "{}", shown(&app));
+}
+
 /// Three of Claude's sessions: `migrate invoices` in billing with PR #42,
 /// `sso spike` in auth with none, `flaky e2e` in no topic with PR #57.
 async fn filed(f: &Fixture) -> App {

@@ -5,6 +5,7 @@
 //! attention — it is not decoration — but there is more of it than the one
 //! yellow the panel used to allow.
 
+use crate::prs::{Build, Shown, State};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 use rl_core::state::RunState;
@@ -74,16 +75,26 @@ pub fn state(s: RunState) -> Style {
     }
 }
 
-/// A pull request's `#N`, by how it stands as `gh` says (`OPEN`, `MERGED`,
-/// `CLOSED`): green open, purple merged, red closed; quiet where nothing
-/// says.
-pub fn pr(state: Option<&str>) -> Style {
-    match state {
-        Some("OPEN") => Style::default().fg(ACCENT),
-        Some("MERGED") => Style::default().fg(STALE),
-        Some("CLOSED") => Style::default().fg(BAD),
-        _ => dim(),
+/// A pull request: `#N` by how it stands (green open, purple merged, red
+/// closed; quiet a draft, and where nothing says), then its build: `✓`
+/// passed, `✗` failed, `◐` running.
+pub fn pr(p: &Shown) -> Vec<Span<'static>> {
+    let number = match p.state {
+        Some(State::Open) => Style::default().fg(ACCENT),
+        Some(State::Merged) => Style::default().fg(STALE),
+        Some(State::Closed) => Style::default().fg(BAD),
+        Some(State::Draft) | None => dim(),
+    };
+    let mut out = vec![Span::styled(format!("#{}", p.number), number)];
+    if let Some(b) = p.build {
+        let (mark, colour) = match b {
+            Build::Passed => (" ✓", ACCENT),
+            Build::Failed => (" ✗", BAD),
+            Build::Running => (" ◐", LIVE),
+        };
+        out.push(Span::styled(mark, Style::default().fg(colour)));
     }
+    out
 }
 
 pub use crate::colour::{PALETTE, picked};

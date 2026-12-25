@@ -9,7 +9,8 @@ use super::peek::ReplyLine;
 use super::remove::{self, Removal};
 use super::{cmdline, help, mark, theme};
 use crate::config::Grouping;
-use crate::git::checkout_words;
+use crate::git::{Checkout, checkout_words};
+use crate::prs::Shown;
 use crate::query;
 use crate::rows::{self, COMMAND, Head, Line as ListLine, Names, SHELL, fit};
 use crate::sources::{Row, Source};
@@ -165,12 +166,12 @@ fn cap_spans(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
 pub const TOPIC_MOST: usize = 12;
 
 /// What a row says between its summary and its age: its topic and its pull
-/// request's `#N`, each in a column as wide as the widest of the rows drawn
+/// request (`theme::pr`), each in a column as wide as the widest of the rows drawn
 /// (`topic_w`, `pr_w`; 0, no column). A row with none leaves its column blank.
 #[derive(Default)]
 pub struct Badges {
-    pub topic: Option<Span<'static>>,
-    pub pr: Option<Span<'static>>,
+    pub topic: Vec<Span<'static>>,
+    pub pr: Vec<Span<'static>>,
     pub topic_w: usize,
     pub pr_w: usize,
 }
@@ -189,7 +190,7 @@ impl Badges {
             if w == 0 {
                 continue;
             }
-            let used = badge.as_ref().map_or(0, Span::width);
+            let used = badge.iter().map(Span::width).sum::<usize>();
             out.extend(badge);
             out.push(Span::raw(" ".repeat(w.saturating_sub(used) + 2)));
         }
@@ -216,7 +217,7 @@ pub fn list_line(
     let age = format!("{age:>4}");
     let left = state_col(tw) + WORD_W + 1;
     if left + badges.width() + age.chars().count() + 1 >= w {
-        badges.topic = None;
+        badges.topic.clear();
         badges.topic_w = 0;
     }
     let right_w = badges.width() + age.chars().count();
@@ -278,8 +279,7 @@ pub fn header_line(h: &Head, hidden: bool, w: usize, tw: usize) -> Line<'static>
         let at = col.max(width(&l) + 2);
         l.push(Span::raw(" ".repeat(at - width(&l))));
         let room = w.saturating_sub(at + width(&right) + usize::from(!right.is_empty()) * 2);
-        let git = fit(&checkout_words(c), room);
-        l.push(Span::styled(git.trim_end().to_string(), theme::dim()));
+        l.extend(cap_spans(checkout_spans(c), room));
     }
     if !right.is_empty() {
         let pad = w.saturating_sub(width(&l) + width(&right)).max(1);
@@ -287,6 +287,19 @@ pub fn header_line(h: &Head, hidden: bool, w: usize, tw: usize) -> Line<'static>
         l.extend(right);
     }
     Line::from(l)
+}
+
+/// A checkout on a header: `⎇ main · #95 ✓ · 3 worktrees`, its pull request
+/// after the branch, in its colours, the rest quiet.
+fn checkout_spans(c: &Checkout) -> Vec<Span<'static>> {
+    let mut parts: Vec<Vec<Span>> = checkout_words(c)
+        .into_iter()
+        .map(|w| vec![Span::styled(w, theme::dim())])
+        .collect();
+    if let Some(p) = &c.pr {
+        parts.insert(1, theme::pr(p));
+    }
+    parts.join(&Span::styled(" · ", theme::dim()))
 }
 
 /// The room a header's place has: up to the checkout's column, and a gap.
@@ -1085,13 +1098,7 @@ impl App {
         };
         let place = (rows::live_shell(r) && r.summary.is_none()).then(|| rows::shell_place(&r.cwd, &project));
         let summary = place.as_deref().or(r.summary.as_deref()).unwrap_or("");
-        // `#N`, coloured by how it stands where `gh` said.
-        let pr = r.pr.as_ref().map(|pr| {
-            Span::styled(
-                format!("#{}", pr.number),
-                theme::pr(self.prs.get(&pr.href).map(String::as_str)),
-            )
-        });
+        let pr = self.pr_of(r).map_or(vec![], |p| theme::pr(&p));
         let word = fit(&r.words, WORD_W).trim_end().to_string();
         // The harness at the end of the title's column, quiet: the state
         // column stays where a header's checkout starts.
@@ -1146,6 +1153,7 @@ impl App {
             let style = crate::colour::parse(&t.color).map_or(Style::default(), |c| Style::default().fg(c));
             Span::styled(fit(&t.name, cx.topic_w).trim_end().to_string(), style)
         });
+        let topic = Vec::from_iter(topic);
         list_line(
             w,
             tw,
@@ -1173,6 +1181,13 @@ impl App {
         (p.grouping != Grouping::Topic || p.pins.contains(&r.key))
             .then(|| p.topic(&r.key))
             .flatten()
+    }
+
+    /// The pull request a row wears: as `gh` said, else the one its harness
+    /// names, by its number.
+    fn pr_of(&self, r: &Row) -> Option<Shown> {
+        let named = || r.pr.as_ref().map(|p| Shown::number(p.number));
+        self.prs.get(&r.key).copied().or_else(named)
     }
 
     /// Lines in the list's place, a window of them following the selection;
@@ -1205,7 +1220,7 @@ impl App {
                 self.badge_topic(r)
                     .map(|t| Span::raw(t.name.as_str()).width().min(TOPIC_MOST))
             }),
-            pr_w: widest(&|r| r.pr.as_ref().map(|pr| format!("#{}", pr.number).len())),
+            pr_w: widest(&|r| self.pr_of(r).map(|p| theme::pr(&p).iter().map(Span::width).sum())),
             now: Timestamp::now(),
             // What the search's words hit is lit up where it shows.
             words: query::Query::parse(&self.filter).words,
@@ -1287,7 +1302,6 @@ struct RowCx<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::Checkout;
 
     #[test]
     fn the_command_lines_text_wraps_at_its_last_space_that_fits() {
@@ -1401,6 +1415,7 @@ mod tests {
             branch: Some(b.into()),
             detached: None,
             worktrees: n,
+            pr: None,
             badges: vec![],
         };
         let head = |place: &str, own: Option<&str>, checkout: Option<Checkout>| Head {

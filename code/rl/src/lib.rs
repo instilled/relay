@@ -1,6 +1,7 @@
 //! The `rl` binary's library: the plain-file session store and what is built on it.
 
 pub mod annotate;
+pub mod asked;
 pub mod attach;
 pub mod badges;
 pub mod cmd;
@@ -15,6 +16,7 @@ pub mod hook;
 pub mod keys;
 pub mod mcp;
 pub mod md;
+pub mod prs;
 pub mod query;
 pub mod rank;
 pub mod rebuilt;

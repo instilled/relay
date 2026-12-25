@@ -38,8 +38,9 @@ state.</sub>
   Codex to review its diff and get the answer back.
 - **Nothing leaves your machine.** No account, no server, no daemon, no telemetry, and Relay calls
   no model. It runs your harnesses on your machine and reads what they already keep there; they
-  talk to their models as they always do. `gh` is optional: signed in, a project shows its open
-  PR and `/report` can post an issue, only on your yes; without it, neither asks anything. The one
+  talk to their models as they always do. `gh` is optional: signed in, projects and
+  sessions show their open PR and its build, and `/report` can post an issue, only on your yes;
+  without it, neither asks anything. The one
   thing Relay asks of the network itself: once a day, while the list runs, GitHub's latest release
   of Relay ([Update](#update)); `"update": "off"` in `config.json`'s `setup` stops it.
 
@@ -179,6 +180,14 @@ Claude's background sessions and Codex's threads are on it as their own tools sh
 agents in other terminals are on it through their hooks (a Claude open in another terminal by the
 name Claude gives it). `/project <folder>` adds a project with nothing running in it yet; the
 cursor lands on it, so typing starts something there.
+
+With [`gh`](https://cli.github.com) signed in, a session in a git worktree of its own wears the open
+pull request of the branch checked out there, whichever harness it is, and a project's header wears
+its main checkout's: `#103` green when open, quiet when a draft, then its build, `✓` passed, `✗`
+failed, `◐` running. Sessions that share the main checkout leave it to the header, but for one a
+Claude session says it opened (purple once merged, red once closed). While the list is open Relay
+asks GitHub every 5 minutes, every 30 seconds while a build runs, and right after you push; closed,
+it asks nothing. `"badges": []` in `config.json` turns it off.
 
 `enter` attaches; `ctrl+\` detaches and leaves it running (from a Claude or Codex session of their
 own, their own detach or quit brings you back). A session Relay holds lives in a small process of

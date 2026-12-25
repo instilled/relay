@@ -2,8 +2,10 @@
 //! no `git` to start, so the list can ask on every refresh.
 
 use crate::badges::Badges;
+use crate::prs;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// A folder's git checkout as it stands now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,7 +17,9 @@ pub struct Checkout {
     pub detached: Option<String>,
     /// Linked worktrees, counted on the main checkout only.
     pub worktrees: usize,
-    /// What the configured badges said of it (`PR #95`), in their order.
+    /// Its branch's open pull request, once `gh` said (`Prs::look`).
+    pub pr: Option<prs::Shown>,
+    /// What the configured badge commands said of it, in their order.
     pub badges: Vec<String>,
 }
 
@@ -99,20 +103,38 @@ fn clean(p: &Path) -> PathBuf {
     out
 }
 
+/// The git folder of the checkout `dir` is in, and whether that is a main one:
+/// a linked worktree's `.git` is a file naming its entry.
+fn gitdir(dir: &Path) -> Option<(PathBuf, bool)> {
+    let dot = toplevel(dir)?.join(".git");
+    if dot.is_dir() {
+        return Some((dot, true));
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let to = text.trim().strip_prefix("gitdir:")?.trim();
+    Some((dot.parent()?.join(to), false))
+}
+
+/// When `branch` of the repository `dir` is in last went to, or came from,
+/// `origin`: when git last wrote its remote-tracking ref. None where it has
+/// none, or git has packed it, which it does to refs long unchanged.
+pub fn pushed(dir: &Path, branch: &str) -> Option<SystemTime> {
+    let (gitdir, _) = gitdir(dir)?;
+    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(to) => gitdir.join(to.trim()),
+        Err(_) => gitdir,
+    };
+    let file = common.join("refs/remotes/origin").join(branch);
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
 /// A folder's checkout as it stands, read from the files under `.git`.
 /// `None` outside a repo. The folder or any above it may hold the `.git`; a
 /// linked worktree's is a file naming its real one. Linked worktrees are
 /// counted on the main checkout only, and one whose folder is gone does not
 /// count.
 pub fn checkout(dir: &Path) -> Option<Checkout> {
-    let dot = toplevel(dir)?.join(".git");
-    let (gitdir, main) = if dot.is_dir() {
-        (dot, true)
-    } else {
-        let text = std::fs::read_to_string(&dot).ok()?;
-        let to = text.trim().strip_prefix("gitdir:")?.trim();
-        (dot.parent()?.join(to), false)
-    };
+    let (gitdir, main) = gitdir(dir)?;
     let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
     let head = head.trim();
     let (branch, detached) = match head.strip_prefix("ref:") {
@@ -128,6 +150,7 @@ pub fn checkout(dir: &Path) -> Option<Checkout> {
         branch,
         detached,
         worktrees,
+        pr: None,
         badges: Vec::new(),
     })
 }
@@ -160,9 +183,9 @@ pub fn checkouts(folders: &[PathBuf], badges: &Badges, commands: &[String]) -> C
         .collect()
 }
 
-/// A checkout on a header: `⎇ main · PR #95 · 3 worktrees` — the badges after
-/// the branch, the count on the main checkout only and only when there are any.
-pub fn checkout_words(c: &Checkout) -> String {
+/// A checkout in words, for a header: `⎇ main`, its badges, `3 worktrees` —
+/// the count on the main checkout only and only when there are any.
+pub fn checkout_words(c: &Checkout) -> Vec<String> {
     let mut words = vec![format!("⎇ {}", c.head())];
     words.extend(c.badges.iter().cloned());
     match c.worktrees {
@@ -170,7 +193,7 @@ pub fn checkout_words(c: &Checkout) -> String {
         1 => words.push("1 worktree".into()),
         n => words.push(format!("{n} worktrees")),
     }
-    words.join(" · ")
+    words
 }
 
 #[cfg(test)]
@@ -243,6 +266,28 @@ mod tests {
         assert_eq!(c.branch, None);
         assert_eq!(c.detached.as_deref().map(str::len), Some(7));
         assert_eq!(c.head(), c.detached.as_deref().unwrap());
+    }
+
+    #[test]
+    fn a_push_is_seen_from_the_main_checkout_and_a_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (repo, bare, wt) = (root.join("repo"), root.join("up.git"), root.join("wt"));
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(&repo, &["init", "-q", "-b", "trunk"]);
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        git(
+            &repo,
+            &[&who[..], &["commit", "-q", "--allow-empty", "-m", "one"]].concat(),
+        );
+        git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&repo, &["worktree", "add", "-q", "-b", "a/feat", wt.to_str().unwrap()]);
+        assert_eq!(pushed(&wt, "a/feat"), None, "not pushed yet");
+        git(&wt, &["push", "-q", "origin", "a/feat"]);
+        assert!(pushed(&wt, "a/feat").is_some());
+        assert_eq!(pushed(&wt, "a/feat"), pushed(&repo, "a/feat"));
+        assert_eq!(pushed(&repo, "trunk"), None);
     }
 
     #[test]
@@ -379,14 +424,15 @@ mod tests {
             branch: branch.map(Into::into),
             detached: branch.is_none().then(|| "abc1234".to_string()),
             worktrees,
+            pr: None,
             badges: badges.iter().map(|b| b.to_string()).collect(),
         };
-        assert_eq!(checkout_words(&co(Some("main"), 0, &[])), "⎇ main");
-        assert_eq!(checkout_words(&co(Some("main"), 1, &[])), "⎇ main · 1 worktree");
+        assert_eq!(checkout_words(&co(Some("main"), 0, &[])), ["⎇ main"]);
+        assert_eq!(checkout_words(&co(Some("main"), 1, &[])), ["⎇ main", "1 worktree"]);
         assert_eq!(
-            checkout_words(&co(Some("main"), 2, &["PR #95"])),
-            "⎇ main · PR #95 · 2 worktrees"
+            checkout_words(&co(Some("main"), 2, &["v1.2"])),
+            ["⎇ main", "v1.2", "2 worktrees"]
         );
-        assert_eq!(checkout_words(&co(None, 0, &[])), "⎇ abc1234");
+        assert_eq!(checkout_words(&co(None, 0, &[])), ["⎇ abc1234"]);
     }
 }

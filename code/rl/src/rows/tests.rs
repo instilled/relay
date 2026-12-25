@@ -1180,6 +1180,7 @@ fn co(path: &str, branch: &str, worktrees: usize, badges: &[&str]) -> Checkout {
         branch: Some(branch.into()),
         detached: None,
         worktrees,
+        pr: None,
         badges: badges.iter().map(|b| b.to_string()).collect(),
     }
 }
@@ -1193,7 +1194,7 @@ fn a_header_says_its_folders_branch_worktrees_and_badge() {
         row("x1", RunState::Working, "/home/f/plain", "2026-09-10T11:20:00Z"),
     ];
     let checkouts: Checkouts = [
-        ("/home/f/api".into(), co("/home/f/api", "main", 2, &["PR #95"])),
+        ("/home/f/api".into(), co("/home/f/api", "main", 2, &["v1.2"])),
         ("/home/f/web".into(), co("/home/f/web", "main", 0, &[])),
     ]
     .into();
@@ -1202,9 +1203,9 @@ fn a_header_says_its_folders_branch_worktrees_and_badge() {
         head_of(&lines, name)
             .checkout
             .as_ref()
-            .map(|c| crate::git::checkout_words(c))
+            .map(|c| crate::git::checkout_words(c).join(" · "))
     };
-    assert_eq!(words("api").as_deref(), Some("⎇ main · PR #95 · 2 worktrees"));
+    assert_eq!(words("api").as_deref(), Some("⎇ main · v1.2 · 2 worktrees"));
     assert_eq!(words("web").as_deref(), Some("⎇ main"));
     assert_eq!(words("plain"), None, "a folder outside a repo has no branch line");
 }
