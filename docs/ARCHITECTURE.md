@@ -90,7 +90,7 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
 | `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them), `reader.groups` (an ordered list of `{"name", "match": [regex], "quiet"}` over the same path: a file is the first group's whose regex matches, after `ignore`, else the implicit `rest`'s; names unique, not empty, not `all`; a `rest` entry takes `quiet` only, a `match` on it is an error; a bad regex is skipped and said as `ignore`'s are; none, or `rest` alone: one list, no tabs, no group named). Strict: an unknown field (`reader.plans`, or one in a group, too) is an error; `$schema` alone is allowed, kept, never added |
 | `config.schema.json` | the JSON Schema of `config.json` (`schema::json`, `additionalProperties: false`), written by `rl setup` and by the list's start where missing or stale |
 | `config.md` | the guide an agent reads to change `config.json` (`config_guide::text`: rules, recipes, the key reference from `schema::TOP`); `/config` points it here. Written with the schema, at the same moments (byte compare) |
-| `detect/*.yaml`, `plugins/` | your profile overrides; badge scripts (`gh-pr`) |
+| `detect/*.yaml`, `plugins/` | your profile overrides; your own badge scripts |
 | `drift/` | what Relay noticed a harness change in |
 | `trace.log` | phase timings, only under `RL_TRACE=1` |
 
@@ -105,6 +105,11 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
   and groups them under a project: a folder you named, else its git checkout (`git::project`;
   worktrees under their main one). State comes from the hooks, then the harness's listing, then
   regexes over a held session's screen.
+- **Pull requests** (`prs.rs`). On the 3s tick, each project's branches that are checked out where
+  something is on the list and due go to GitHub in one `gh api graphql` call, off the UI thread, and
+  the list draws what was last said (`asked.rs`, the badge commands' too). A branch is due after 5
+  minutes, 30s while its build runs or within 3 minutes of a push, and at once when git has written
+  its `origin` ref since. A failed call keeps the last answer, for 10 minutes at most.
 - **Command line** (`tui/cmdline.rs`). A first word a profile claims starts that agent with the rest
   as its prompt; `!` runs the line in a held shell; `/` is a command.
   `rl new --bg` starts an agent the same way from a shell (`cmd::new`), and files it under `--topic` by

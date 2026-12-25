@@ -19,7 +19,8 @@ pub struct Config {
     /// What `new` offers, by profile name. Default: every agent in the
     /// registry whose binary is on `PATH`.
     pub harnesses: Vec<String>,
-    /// The badge plugins a project header runs. Default: `["gh-pr"]`.
+    /// `gh-pr` (`prs`), and the badge commands a project header runs.
+    /// Default: `["gh-pr"]`.
     pub badges: Vec<String>,
     pub setup: SetupPrefs,
     pub list: ListPrefs,

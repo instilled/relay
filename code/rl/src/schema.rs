@@ -303,7 +303,7 @@ pub const TOP: &[Key] = &[
         "badges",
         Ty::Strs,
         r#"["gh-pr"]"#,
-        "Badge plugins a project header runs (`$RELAY_HOME/plugins/<name>`); `[]` for none.",
+        "What stands beside a branch. `gh-pr`: its open pull request and build, on project headers and on sessions in a worktree of their own, by `gh`. Any other is a command of yours a project header runs in its folder, `RELAY_BRANCH` set (`$RELAY_HOME/plugins/` is on its `PATH`), and shows the first line of. `[]` for none.",
         r#"["gh-pr"]"#,
     ),
     key("setup", Ty::Obj(SETUP), "{}", "What you told setup.", ""),

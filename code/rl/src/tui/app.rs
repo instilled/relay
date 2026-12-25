@@ -10,6 +10,7 @@ use crate::config::{Config, Grouping, ListPrefs};
 use crate::docs::Ignore;
 use crate::docs::sweep::Sweeps;
 use crate::git::{self, Checkouts};
+use crate::prs::{self, Prs, Shown};
 use crate::rows::{self, Context, Head, Line};
 use crate::setup;
 use crate::sources::{self, Row};
@@ -192,8 +193,9 @@ pub struct App {
     /// in a session's worktree.
     pub sweep_now: bool,
     badges: Badges,
-    /// How each row's pull request stands, by its URL, as `gh` last said.
-    pub prs: HashMap<String, String>,
+    pub(super) gh: Prs,
+    /// The pull request each row wears, by its key, as `gh` last said.
+    pub prs: HashMap<String, Shown>,
     /// A line the cursor goes to once it is on the list: a session just
     /// started in a harness's background, not listed yet.
     pub awaiting: Option<String>,
@@ -334,6 +336,7 @@ impl App {
             sweeps: Sweeps::default(),
             sweep_now: false,
             badges,
+            gh: Prs::default(),
             prs: HashMap::new(),
             awaiting: None,
             near: Vec::new(),
@@ -483,27 +486,20 @@ impl App {
         }
     }
 
-    /// The projects' checkouts again, and what their badges last said.
+    /// The projects' checkouts again, what their badges last said, and the
+    /// pull requests of what is on the list.
     pub fn regit(&mut self) {
         let _all = trace::span("regit");
         let folders = rows::project_folders(&self.rows, &self.config.list);
-        self.checkouts = git::checkouts(&folders, &self.badges, &self.config.badges);
+        // `gh-pr` is Relay's own; the others are commands.
+        let (gh, commands): (Vec<String>, Vec<String>) =
+            self.config.badges.iter().cloned().partition(|b| b == prs::BADGE);
+        self.checkouts = git::checkouts(&folders, &self.badges, &commands);
+        self.prs = match gh.is_empty() {
+            true => HashMap::new(),
+            false => self.gh.look(&self.rows, &mut self.checkouts),
+        };
         self.rebuild();
-        // The pull requests' states, the badges' way: none asked with the
-        // badges off.
-        if self.config.badges.is_empty() {
-            return;
-        }
-        let hrefs: Vec<String> = self
-            .rows
-            .iter()
-            .filter_map(|r| r.pr.as_ref())
-            .map(|p| p.href.clone())
-            .collect();
-        self.prs = hrefs
-            .into_iter()
-            .filter_map(|h| self.badges.pr_state(&h).map(|s| (h, s)))
-            .collect();
     }
 
     /// What the harnesses' listers now say. A name you gave one of their

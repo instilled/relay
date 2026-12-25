@@ -48,7 +48,7 @@ use app::{Hand, To};
 pub use cmdline::expand;
 
 use crate::store::sessions;
-use crate::{attach, badges, sources, trace};
+use crate::{attach, sources, trace};
 use anyhow::Result;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, Event, EventStream, KeyEventKind,
@@ -71,9 +71,6 @@ pub async fn run(home: &Home) -> Result<()> {
     let store = trace::span("start.store");
     home.ensure_store()?;
     sessions::sweep(home);
-    if let Err(e) = badges::seed(home) {
-        tracing::debug!("badges not seeded: {e:#}");
-    }
     // `config.schema.json` and `config.md`, where missing or another rl's.
     if let Err(e) = crate::schema::ensure(home) {
         tracing::debug!("config schema or guide not written: {e:#}");
