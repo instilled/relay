@@ -1261,28 +1261,35 @@ async fn a_pull_request_reads_as_its_number() {
     app.set_native(vec![pr]);
     let s = shown(&app);
     assert!(row_of(&s, "fix the login").contains("#1358"), "{s}");
-    assert!(app.prs.is_empty(), "the badges off: gh is not asked");
+    assert!(app.prs.worn.is_empty(), "the badges off: gh is not asked");
 }
 
 /// A `gh` that answers for the branches it knows and says in `asked` what it
-/// was asked: `feat` has #103, its build running; `trunk` #58, passed.
+/// was asked. `trunk` has #58, passed, and is no default branch; the default,
+/// `main`, has a stack on it: `base` #102, failed, and on that `feat` #103,
+/// its build running, and on that `top` #104, passed.
 fn stand_in_gh(root: &Path) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let (gh, asked) = (root.join("gh"), root.join("asked"));
     let script = r##"#!/bin/sh
 [ "$1 $2" = "api graphql" ] || { echo "$1 $2 $3" >> ASKED; echo MERGED; exit 0; }
-said=
+said='"defaultBranchRef":{"name":"main"}'
 for a in "$@"; do
+  onto=
   case $a in
-    b[0-9]*=feat) n=103 state=PENDING ;;
-    b[0-9]*=trunk) n=58 state=SUCCESS ;;
+    b[0-9]*=base) n=102 to=main state=FAILURE onto=feat check='"name":"test (ubuntu)","status":"COMPLETED","conclusion":"FAILURE"' ;;
+    b[0-9]*=feat) n=103 to=base state=PENDING onto=top check='"name":"lint","status":"QUEUED","conclusion":null' ;;
+    b[0-9]*=top) n=104 to=feat state=SUCCESS check= ;;
+    b[0-9]*=trunk) n=58 to=main state=SUCCESS check= ;;
     b[0-9]*=*) n= ;;
     *) continue ;;
   esac
   echo "$a" >> ASKED
   node=
-  [ -z "$n" ] || node='{"number":'$n',"url":"https://x/pull/'$n'","isDraft":false,"isCrossRepository":false,"baseRefName":"main","statusCheckRollup":{"state":"'$state'"}}'
-  said=$said${said:+,}'"'${a%%=*}'":{"nodes":['$node']}'
+  [ -z "$n" ] || node='{"number":'$n',"url":"https://x/pull/'$n'","title":"title of '$n'","isDraft":false,"isCrossRepository":false,"baseRefName":"'$to'","statusCheckRollup":{"state":"'$state'","contexts":{"totalCount":1,"nodes":[{'$check'}]}}}'
+  [ -z "$onto" ] || onto='{"headRefName":"'$onto'","isCrossRepository":false}'
+  i=${a%%=*} i=${i#b}
+  said=$said',"from'$i'":{"nodes":['$node']},"onto'$i'":{"nodes":['$onto']}'
 done
 echo call >> ASKED
 echo '{"data":{"repository":{'"$said"'}}}'
@@ -1292,29 +1299,21 @@ echo '{"data":{"repository":{'"$said"'}}}'
     (gh, asked)
 }
 
-#[tokio::test]
-async fn a_worktrees_sessions_wear_its_branchs_pull_request_and_build() {
-    let f = fixture();
+/// The list with `stand_in_gh`, all it knows heard: two sessions in a
+/// worktree on `feat`, and three in the main checkout, on `trunk`. And what
+/// was asked of `gh`.
+async fn with_prs(f: &Fixture) -> (App, PathBuf) {
     let root = f.repo.parent().unwrap();
     std::fs::write(f.home.config_json(), r#"{"badges": ["gh-pr"]}"#).unwrap();
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
     git(
         &f.repo,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "one",
-        ],
+        &[&who[..], &["commit", "-q", "--allow-empty", "-m", "one"]].concat(),
     );
     let wt = root.join("feat-wt");
     git(&f.repo, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
     let (gh, asked) = stand_in_gh(root);
-    let mut app = list(&f).await;
+    let mut app = list(f).await;
     app.gh = crate::prs::Prs::by(gh);
     let one = |id: &str, name: &str, cwd: &Path, pr: Option<u64>| {
         let mut r = waiting(cwd);
@@ -1337,13 +1336,21 @@ async fn a_worktrees_sessions_wear_its_branchs_pull_request_and_build() {
     app.regit();
     let before = shown(&app);
     assert!(!before.contains("#103"), "drawn before gh has said: {before}");
-    app.gh.idle().await;
-    app.regit();
-    app.gh.idle().await;
-    app.regit();
+    // A step of the stack a refresh.
+    for _ in 0..4 {
+        app.gh.idle().await;
+        app.regit();
+    }
+    (app, asked)
+}
+
+#[tokio::test]
+async fn a_worktrees_sessions_wear_its_branchs_pull_request_and_build() {
+    let f = fixture();
+    let (mut app, asked) = with_prs(&f).await;
     let s = shown(&app);
     for name in ["write feat", "review feat"] {
-        assert!(row_of(&s, name).contains("#103 ◐"), "{name}: {s}");
+        assert!(row_of(&s, name).contains("#103 ◐ ↓✗"), "{name}: {s}");
     }
     assert!(
         !row_of(&s, "shares trunk").contains('#'),
@@ -1352,17 +1359,64 @@ async fn a_worktrees_sessions_wear_its_branchs_pull_request_and_build() {
     assert!(s.contains("⎇ trunk · #58 ✓ · 1 worktree"), "{s}");
     assert!(row_of(&s, "opened nine").contains("#9 "), "{s}");
     let merged = Some(crate::prs::State::Merged);
-    assert_eq!(app.prs["n:claude:dddd4444"].state, merged);
+    assert_eq!(app.prs.worn["n:claude:dddd4444"].state, merged);
     assert!(row_of(&s, "opened trunks").contains("#58 ✓"), "{s}");
-    // Both branches in one call, and none asked again before it is due.
+    // Both branches in one call, then what they lead to, and none asked again
+    // before it is due.
     let asked = std::fs::read_to_string(&asked).unwrap();
-    let mut graph: Vec<&str> = asked.lines().filter(|l| !l.starts_with("pr view")).collect();
-    graph.sort();
-    assert_eq!(graph, ["b0=feat", "b1=trunk", "call"], "{asked}");
+    let graph: Vec<&str> = asked.lines().filter(|l| !l.starts_with("pr view")).collect();
+    let steps = ["b0=feat", "b1=trunk", "call", "b0=base", "b1=main", "b2=top", "call"];
+    assert_eq!(graph, steps, "{asked}");
     // Off, nothing is worn but the number its harness names.
     app.config.badges.clear();
     app.regit();
     assert!(!shown(&app).contains("#103"), "{}", shown(&app));
+}
+
+#[tokio::test]
+async fn a_peek_shows_the_stack_its_pull_request_is_in_and_who_is_on_it() {
+    let f = fixture();
+    let (mut app, _) = with_prs(&f).await;
+    on(&mut app, "n:claude:aaaa1111");
+    app.toggle_peek();
+    let s = screen(&app, 120, 50).join("\n");
+    let at = |what: &str| {
+        s.lines()
+            .position(|l| l.starts_with('│') && l.contains(what))
+            .unwrap_or_else(|| panic!("{what}: {s}"))
+    };
+    let line = |what: &str| s.lines().nth(at(what)).unwrap();
+    let top = at("stack of 3 on main");
+    assert_eq!([at("#102"), at("#103"), at("#104")], [top + 1, top + 2, top + 4], "{s}");
+    assert!(line("#102").contains("title of 102"), "{s}");
+    assert!(
+        line("#102").contains("no session") && line("#102").contains("test (ubuntu) failed"),
+        "{s}"
+    );
+    assert!(
+        line("#103").contains("▸ #103 ◐ ↓✗") && line("#103").contains("1 of 1 checks running"),
+        "{s}"
+    );
+    assert!(line("#103").contains("claude"), "{s}");
+    assert_eq!(at("review feat"), top + 3, "the other session on it: {s}");
+    assert!(line("#104").contains("#104 ✓ ↓✗"), "{s}");
+    assert!(
+        s.lines().nth(top + 5).unwrap().starts_with('├'),
+        "a rule, then the session: {s}"
+    );
+    // On a small terminal its own line stays, and the session's.
+    let small = screen(&app, 80, 24).join("\n");
+    assert!(
+        small.lines().any(|l| l.starts_with('│') && l.contains("▸ #103")),
+        "{small}"
+    );
+    assert!(small.lines().all(|l| l.chars().count() <= 80), "{small}");
+    // One alone has no heading; a session with none has no stack.
+    on(&mut app, "n:claude:eeee5555");
+    let s = screen(&app, 120, 50).join("\n");
+    assert!(s.contains("▸ #58 ✓") && !s.contains("stack of"), "{s}");
+    on(&mut app, "n:claude:cccc3333");
+    assert!(!screen(&app, 120, 50).join("\n").contains("▸ #"));
 }
 
 /// Three of Claude's sessions: `migrate invoices` in billing with PR #42,

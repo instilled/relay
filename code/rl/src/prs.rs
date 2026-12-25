@@ -2,21 +2,26 @@
 //! something is on the list, and how its build stands. A header wears its
 //! folder's; a session in a linked worktree of its own wears its branch's. One
 //! in the main checkout, which others may share, wears the one its harness
-//! says it opened.
+//! says it opened. With each comes the stack it is in (`stack`): the open ones
+//! its base leads down to, and those that go to its branch.
 //!
 //! Asked on a list refresh and answered from memory (`Asked`), so nothing runs
-//! while no list is open: one call a project, for the branches due.
+//! while no list is open: one call a project, for the branches due. A stack is
+//! found from there a step a refresh, its branches asked about like the rest.
 
 use crate::asked::Asked;
 use crate::git::{self, Checkouts};
 use crate::sources::Row;
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 use tokio::process::Command;
+
+mod stack;
+pub use stack::Entry;
 
 /// What turns this on in `config.json`'s `badges`.
 pub const BADGE: &str = "gh-pr";
@@ -28,6 +33,8 @@ const EVERY: Duration = Duration::from_secs(5 * 60);
 const SOON: Duration = Duration::from_secs(30);
 /// How long after a push its pull request and build may still be appearing.
 const FRESH: Duration = Duration::from_secs(3 * 60);
+/// The most branches asked about in one call.
+const MOST: usize = 25;
 /// An answer older than this is not shown: `gh` has stopped saying.
 const STALE: Duration = EVERY.saturating_mul(2);
 
@@ -55,6 +62,8 @@ pub struct Shown {
     pub state: Option<State>,
     /// None where it has no checks, or nothing says.
     pub build: Option<Build>,
+    /// Whether the build of one below it in its stack failed.
+    pub below_failed: bool,
 }
 
 impl Shown {
@@ -64,24 +73,79 @@ impl Shown {
             number,
             state: None,
             build: None,
+            below_failed: false,
         }
     }
 }
 
-/// An open pull request, and where it is.
+/// An open pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Open {
     url: String,
+    title: String,
+    /// The branch it goes to.
+    base: String,
+    /// Whether it comes from a fork, so is in no stack.
+    fork: bool,
     shown: Shown,
+    /// What failed, or how much still runs.
+    note: Option<String>,
+}
+
+/// What GitHub says of a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Said {
+    open: Option<Open>,
+    /// The branches whose open pull requests go to it.
+    above: Vec<String>,
+    /// Whether it is the repository's default one, which ends every stack.
+    trunk: bool,
 }
 
 /// A branch of a project's.
 type Branch = (PathBuf, String);
 
+/// What `Prs::look` found.
+#[derive(Default)]
+pub struct Look {
+    /// The pull request each row wears, by row key.
+    pub worn: HashMap<String, Shown>,
+    /// The branch each row works on, by row key.
+    on: HashMap<String, Branch>,
+    /// The branches main checkouts are on.
+    main: HashSet<Branch>,
+    stacks: HashMap<Branch, Vec<Entry>>,
+}
+
+impl Look {
+    /// The stack the row `key`'s pull request is in, the lowest first, and
+    /// its own place there. One alone is a stack of one.
+    pub fn stack(&self, key: &str) -> Option<(&[Entry], usize)> {
+        let on = self.on.get(key)?;
+        let stack = self.stacks.get(on)?;
+        Some((stack, stack.iter().position(|e| e.branch == on.1)?))
+    }
+
+    /// Whether the row `key` works on `branch`, in the project the row `of`
+    /// is in.
+    pub fn is_on(&self, key: &str, of: &str, branch: &str) -> bool {
+        let project = |k| self.on.get(k).map(|(p, _)| p);
+        self.on.get(key).is_some_and(|(_, b)| b == branch) && project(key) == project(of)
+    }
+
+    /// Whether `branch` is checked out in the main checkout of the project
+    /// the row `of` is in.
+    pub fn in_main(&self, of: &str, branch: &str) -> bool {
+        self.on
+            .get(of)
+            .is_some_and(|(p, _)| self.main.contains(&(p.clone(), branch.into())))
+    }
+}
+
 pub struct Prs {
     gh: PathBuf,
-    /// Each branch's open pull request; `None` where it has none.
-    open: Asked<Branch, Option<Open>>,
+    /// Each branch's open pull request, and those on top of it.
+    open: Asked<Branch, Said>,
     /// How each pull request a harness named stands, by its URL.
     named: Asked<String, State>,
 }
@@ -102,9 +166,9 @@ impl Prs {
         }
     }
 
-    /// The pull requests of `checkouts`, set on each, and of `rows`, by row
-    /// key, as `gh` last said; what is due is asked again.
-    pub fn look(&self, rows: &[Row], checkouts: &mut Checkouts) -> HashMap<String, Shown> {
+    /// The pull requests of `checkouts`, set on each, and of `rows`, as `gh`
+    /// last said; what is due is asked again.
+    pub fn look(&self, rows: &[Row], checkouts: &mut Checkouts) -> Look {
         // The branch each folder is on, a folder once: the project's own, and
         // the linked worktrees sessions are in.
         let heads: HashMap<PathBuf, Branch> = checkouts
@@ -120,70 +184,86 @@ impl Prs {
             });
         }
 
-        let mut projects: BTreeMap<&Path, BTreeMap<&str, &Path>> = BTreeMap::new();
+        // Each project's branches, with those in their stacks, asked about
+        // from one of its folders.
+        let mut projects: BTreeMap<&Path, (&Path, BTreeSet<String>)> = BTreeMap::new();
+        let mut stacks = HashMap::new();
         let linked = worktrees.values().flatten().map(|(top, b)| (top, b));
-        for (dir, (project, branch)) in heads.iter().chain(linked) {
-            projects.entry(project).or_default().insert(branch, dir);
+        for (dir, branch) in heads.iter().chain(linked) {
+            let (project, name) = branch;
+            let (_, names) = projects.entry(project).or_insert((dir, BTreeSet::new()));
+            if !stacks.contains_key(branch) {
+                let said = |b: &str| self.open.said(&(project.clone(), b.into()), STALE);
+                let (stack, met) = stack::around(name, &said);
+                names.extend(met);
+                stacks.insert(branch.clone(), stack);
+            }
         }
-        for (project, branches) in &projects {
-            self.ask_open(project, branches);
+        for (project, (dir, names)) in projects {
+            self.ask_open(project, dir, names);
         }
 
-        let open = |b: &Branch| self.open.said(b, STALE).flatten();
-        let mut by_url: HashMap<String, Shown> = HashMap::new();
+        let shown = |b: &Branch| stacks.get(b)?.iter().find(|e| e.branch == b.1).map(|e| e.shown);
+        let mut by_url: HashMap<String, &Branch> = HashMap::new();
         for (dir, c) in checkouts.iter_mut() {
-            let pr = heads.get(dir).and_then(open);
-            c.pr = pr.as_ref().map(|p| p.shown);
-            by_url.extend(pr.map(|p| (p.url, p.shown)));
+            let Some(b) = heads.get(dir) else { continue };
+            c.pr = shown(b);
+            let open = self.open.said(b, STALE).and_then(|s| s.open);
+            by_url.extend(open.map(|p| (p.url, b)));
         }
-        rows.iter()
-            .filter_map(|r| {
-                let own = worktrees.get(r.cwd.as_path()).and_then(Option::as_ref);
-                let shown = own.and_then(|(_, b)| open(b)).map(|p| p.shown).or_else(|| {
-                    let named = r.pr.as_ref()?;
-                    Some(by_url.get(&named.href).copied().unwrap_or_else(|| Shown {
-                        state: self.state(&named.href),
-                        ..Shown::number(named.number)
-                    }))
-                })?;
-                Some((r.key.clone(), shown))
-            })
-            .collect()
+        let mut look = Look {
+            main: heads.values().cloned().collect(),
+            ..Look::default()
+        };
+        for r in rows {
+            let own = worktrees.get(r.cwd.as_path()).and_then(Option::as_ref).map(|(_, b)| b);
+            let named = || by_url.get(&r.pr.as_ref()?.href).copied();
+            let open = own.filter(|b| shown(b).is_some()).or_else(named);
+            let worn = open.and_then(shown).or_else(|| {
+                let named = r.pr.as_ref()?;
+                Some(Shown {
+                    state: self.state(&named.href),
+                    ..Shown::number(named.number)
+                })
+            });
+            look.worn.extend(worn.map(|w| (r.key.clone(), w)));
+            look.on.extend(open.or(own).map(|b| (r.key.clone(), b.clone())));
+        }
+        look.stacks = stacks;
+        look
     }
 
-    /// Asks for the open pull requests of a project's `branches` that are due,
-    /// each with a folder it is checked out in, in one call.
-    fn ask_open(&self, project: &Path, branches: &BTreeMap<&str, &Path>) {
+    /// Asks about a project's `branches` that are due, in one call from `dir`,
+    /// a folder of its repository.
+    fn ask_open(&self, project: &Path, dir: &Path, branches: BTreeSet<String>) {
         let due: Vec<Branch> = branches
-            .iter()
-            .filter_map(|(branch, dir)| {
-                let key = (project.to_path_buf(), branch.to_string());
-                let pushed = || git::pushed(dir, branch);
-                self.open
-                    .claim(&key, |said, ago| {
-                        let running = said
-                            .and_then(Option::as_ref)
-                            .is_some_and(|p| p.shown.build == Some(Build::Running));
-                        is_due(ago, running, pushed())
-                    })
-                    .then_some(key)
+            .into_iter()
+            .map(|b| (project.to_path_buf(), b))
+            .filter(|key| {
+                self.open.claim(key, |said, ago| {
+                    let build = said.and_then(|s| s.open.as_ref()?.shown.build);
+                    is_due(ago, build == Some(Build::Running), git::pushed(dir, &key.1))
+                })
             })
             .collect();
-        let Some(dir) = due.first().and_then(|(_, b)| branches.get(b.as_str())) else {
+        if due.is_empty() {
             return;
-        };
+        }
         let (gh, dir, open) = (self.gh.clone(), dir.to_path_buf(), self.open.clone());
         tokio::spawn(async move {
-            let names: Vec<&str> = due.iter().map(|(_, b)| b.as_str()).collect();
-            let args = question(&names);
-            // What it printed counts even where it failed: a token that may
-            // not read the checks still gets the pull requests.
-            let mut said = match run(&gh, &args, Some(&dir)).await {
-                Some(out) => read_open(&out.stdout, &names),
-                None => None,
-            };
-            for (i, key) in due.iter().enumerate() {
-                open.answer(key, said.as_mut().map(|s| s[i].take()));
+            // GitHub is asked about so many at once.
+            for some in due.chunks(MOST) {
+                let names: Vec<&str> = some.iter().map(|(_, b)| b.as_str()).collect();
+                // What it printed counts even where it failed: a token that
+                // may not read the checks still gets the pull requests.
+                let mut said = match run(&gh, &question(&names), Some(&dir)).await {
+                    Some(out) => read(&out.stdout, &names),
+                    None => None,
+                }
+                .map(Vec::into_iter);
+                for key in some {
+                    open.answer(key, said.as_mut().and_then(Iterator::next));
+                }
             }
         });
     }
@@ -219,7 +299,7 @@ fn is_due(ago: Duration, running: bool, pushed: Option<SystemTime>) -> bool {
     ago >= if soon { SOON } else { EVERY } || pushed.is_some_and(|p| p < ago)
 }
 
-/// `gh`'s arguments for the open pull requests of `branches`, in the
+/// `gh`'s arguments for what is open from and onto `branches`, in the
 /// repository of the folder it runs in. The names go as variables, never in
 /// the query's text.
 fn question(branches: &[&str]) -> Vec<String> {
@@ -232,35 +312,54 @@ fn question(branches: &[&str]) -> Vec<String> {
         let _ = write!(vars, ", $b{i}: String!");
         let _ = write!(
             asks,
-            " b{i}: pullRequests(headRefName: $b{i}, states: OPEN, first: 10, \
-             orderBy: {{field: CREATED_AT, direction: DESC}}) {{ nodes {{ ...pr }} }}"
+            " from{i}: pullRequests(headRefName: $b{i}, states: OPEN, first: 5, \
+             orderBy: {{field: CREATED_AT, direction: DESC}}) {{ nodes {{ ...pr }} }} \
+             onto{i}: pullRequests(baseRefName: $b{i}, states: OPEN, first: 20) \
+             {{ nodes {{ headRefName isCrossRepository }} }}"
         );
         args.extend(["-f".into(), format!("b{i}={branch}")]);
     }
     args.extend([
         "-f".into(),
         format!(
-            "query=query({vars}) {{ repository(owner: $owner, name: $name) {{{asks} }} }} \
-             fragment pr on PullRequest {{ number url isDraft isCrossRepository baseRefName \
-             statusCheckRollup {{ state }} }}"
+            "query=query({vars}) {{ repository(owner: $owner, name: $name) \
+             {{ defaultBranchRef {{ name }}{asks} }} }} \
+             fragment pr on PullRequest {{ number url title isDraft isCrossRepository baseRefName \
+             statusCheckRollup {{ state contexts(first: 100) {{ totalCount nodes {{ \
+             ... on CheckRun {{ name status conclusion }} \
+             ... on StatusContext {{ context state }} }} }} }} }}"
         ),
     ]);
     args
 }
 
 #[derive(Deserialize)]
-struct Said {
+struct Printed {
     data: Data,
 }
 
 #[derive(Deserialize)]
 struct Data {
-    repository: HashMap<String, Nodes>,
+    repository: Repository,
 }
 
 #[derive(Deserialize)]
-struct Nodes {
-    nodes: Vec<Node>,
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    default_branch_ref: Option<Named>,
+    /// `from<i>` and `onto<i>`.
+    #[serde(flatten)]
+    asked: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
 }
 
 #[derive(Deserialize)]
@@ -268,6 +367,7 @@ struct Nodes {
 struct Node {
     number: u64,
     url: String,
+    title: String,
     is_draft: bool,
     is_cross_repository: bool,
     base_ref_name: String,
@@ -275,18 +375,99 @@ struct Node {
 }
 
 #[derive(Deserialize)]
-struct Rollup {
-    state: String,
+#[serde(rename_all = "camelCase")]
+struct Above {
+    head_ref_name: String,
+    is_cross_repository: bool,
 }
 
-/// The open pull request of each of `branches`, in their order, in what `gh`
-/// printed for their `question`; `None` where that is no answer.
-fn read_open(out: &[u8], branches: &[&str]) -> Option<Vec<Option<Open>>> {
-    let mut said: Said = serde_json::from_slice(out).ok()?;
+#[derive(Deserialize)]
+struct Rollup {
+    state: String,
+    contexts: Option<Checks>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Checks {
+    total_count: usize,
+    nodes: Vec<Option<Check>>,
+}
+
+/// A check run (`name`, `status`, `conclusion`) or a commit status
+/// (`context`, `state`).
+#[derive(Deserialize)]
+struct Check {
+    #[serde(alias = "context")]
+    name: Option<String>,
+    #[serde(alias = "state")]
+    status: Option<String>,
+    conclusion: Option<String>,
+}
+
+impl Checks {
+    /// What failed, by name, or how many of them still run.
+    fn note(&self, build: Build) -> Option<String> {
+        let checks = || self.nodes.iter().flatten();
+        let is = |word: &Option<String>, any: &[&str]| word.as_deref().is_some_and(|w| any.contains(&w));
+        match build {
+            Build::Passed => None,
+            Build::Failed => {
+                let failed: BTreeSet<&str> = checks()
+                    .filter(|c| is(&c.conclusion, FAILED) || is(&c.status, FAILED))
+                    .filter_map(|c| c.name.as_deref())
+                    .collect();
+                let more = match failed.len() {
+                    0 | 1 => String::new(),
+                    n => format!(" +{}", n - 1),
+                };
+                Some(format!("{} failed{more}", failed.first()?))
+            }
+            Build::Running => {
+                let done = checks().filter(|c| is(&c.status, &["COMPLETED", "SUCCESS"])).count();
+                Some(format!(
+                    "{} of {} checks running",
+                    self.total_count.checked_sub(done)?,
+                    self.total_count
+                ))
+            }
+        }
+    }
+}
+
+/// GitHub's words for a check that did not pass: `CheckConclusionState`'s
+/// and `StatusState`'s.
+const FAILED: &[&str] = &[
+    "FAILURE",
+    "ERROR",
+    "TIMED_OUT",
+    "CANCELLED",
+    "ACTION_REQUIRED",
+    "STARTUP_FAILURE",
+];
+
+/// What `gh` printed for the `question` of `branches`, in their order;
+/// `None` where that is no answer.
+fn read(out: &[u8], branches: &[&str]) -> Option<Vec<Said>> {
+    let mut repo = serde_json::from_slice::<Printed>(out).ok()?.data.repository;
+    let trunk = repo.default_branch_ref.map(|t| t.name);
     branches
         .iter()
         .enumerate()
-        .map(|(i, branch)| Some(pick(said.data.repository.remove(&format!("b{i}"))?.nodes, branch)))
+        .map(|(i, branch)| {
+            let from: Nodes<Node> = serde_json::from_value(repo.asked.remove(&format!("from{i}"))?).ok()?;
+            let onto: Nodes<Above> = serde_json::from_value(repo.asked.remove(&format!("onto{i}"))?).ok()?;
+            Some(Said {
+                open: pick(from.nodes, branch),
+                above: onto
+                    .nodes
+                    .into_iter()
+                    .filter(|n| !n.is_cross_repository)
+                    .map(|n| n.head_ref_name)
+                    .collect(),
+                trunk: trunk.as_deref() == Some(*branch),
+            })
+        })
         .collect()
 }
 
@@ -299,13 +480,19 @@ fn pick(nodes: Vec<Node>, branch: &str) -> Option<Open> {
         .into_iter()
         .next()
         .or_else(|| forks.into_iter().find(|n| n.base_ref_name != branch))?;
+    let checks = n.status_check_rollup;
+    let build = checks.as_ref().and_then(|r| build(&r.state));
     Some(Open {
         shown: Shown {
-            number: n.number,
             state: Some(if n.is_draft { State::Draft } else { State::Open }),
-            build: n.status_check_rollup.and_then(|r| build(&r.state)),
+            build,
+            ..Shown::number(n.number)
         },
+        note: build.and_then(|b| checks?.contexts?.note(b)),
         url: n.url,
+        title: n.title,
+        base: n.base_ref_name,
+        fork: n.is_cross_repository,
     })
 }
 

@@ -144,7 +144,7 @@ pub fn icon_span(icon: &str, cli: Option<&str>, ended: bool) -> Vec<Span<'static
 
 /// `spans` in at most `room` columns, the last cut with `…` where it does
 /// not fit whole, and what comes after it dropped.
-fn cap_spans(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
+pub(super) fn cap_spans(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
     let mut out = Vec::new();
     let mut left = room;
     for s in spans {
@@ -1187,7 +1187,7 @@ impl App {
     /// names, by its number.
     fn pr_of(&self, r: &Row) -> Option<Shown> {
         let named = || r.pr.as_ref().map(|p| Shown::number(p.number));
-        self.prs.get(&r.key).copied().or_else(named)
+        self.prs.worn.get(&r.key).copied().or_else(named)
     }
 
     /// Lines in the list's place, a window of them following the selection;
