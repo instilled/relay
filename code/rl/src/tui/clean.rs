@@ -2,7 +2,7 @@
 //! away, with the sessions and services in it. On a session, its own; on a
 //! project, the next of its merged ones. It is looked at first, off the UI
 //! thread, then asked about in the footer, everything that stops or goes
-//! said. Its sessions are stopped and hidden, not deleted.
+//! said. Its sessions are stopped, then hidden (`y`) or deleted (`r`).
 
 use super::app::{App, Done, Mode};
 use crate::clean::{self, MergedBy, Ready, Service};
@@ -11,7 +11,7 @@ use crate::rows::{Line, Names, fit};
 use crate::sources::{self, Owner, Row, Session};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rl_core::state::RunState;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The most ignored paths named; the rest are counted.
 const NAMED: usize = 4;
@@ -45,10 +45,20 @@ impl Clean {
             }
             s
         };
-        let mut out = vec![
-            "y clean up   esc cancel".to_string(),
-            format!("removes {}", self.top.display()),
-        ];
+        let removable: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(_, _, s)| removes(s))
+            .map(|(_, title, _)| title.clone())
+            .collect();
+        let mut out = match removable.is_empty() {
+            true => vec!["y clean up   esc cancel".to_string()],
+            false => vec![
+                "y clean up   r clean up and delete its sessions   esc cancel".to_string(),
+                format!("y hides, r deletes for good {}", list(removable, usize::MAX)),
+            ],
+        };
+        out.push(format!("removes {}", self.top.display()));
         let branches: Vec<String> = self.ready.merged.iter().map(|(b, n)| format!("{b} (#{n})")).collect();
         if !branches.is_empty() {
             out.push(format!("deletes merged {}", list(branches, NAMED)));
@@ -68,15 +78,53 @@ impl Clean {
         out.iter().map(|l| fit(l, w).trim_end().to_string()).collect()
     }
 
-    /// Stops what runs there, then removes it. Blocks.
-    fn run(self) -> Result<(), String> {
+    /// Whether it has a session its harness can delete: `r` is offered.
+    fn has_removable(&self) -> bool {
+        self.sessions.iter().any(|(_, _, s)| removes(s))
+    }
+
+    /// Stops what runs there, then removes it, and with `delete` its
+    /// sessions, once the worktree is gone: where it stays, so do they. One
+    /// that can't be deleted is hidden as without. Blocks.
+    fn run(self, delete: bool) -> Result<Done, String> {
         for (_, title, s) in self.sessions.iter().filter(|(_, _, s)| stops(s)) {
             sources::harness_of(&s.harness)
                 .stop(s)
                 .map_err(|e| format!("stop {title}: {e:#}"))?;
         }
         clean::stop(&self.top, &self.services)?;
-        clean::remove(&self.project, &self.top, &self.merged)
+        clean::remove(&self.project, &self.top, &self.merged)?;
+        let name = self.name();
+        let (mut hide, mut forget, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+        for (key, title, s) in self.sessions {
+            if !(delete && removes(&s)) {
+                hide.push(key);
+                continue;
+            }
+            // Its own folder went with the worktree.
+            let s = Session {
+                cwd: self.project.clone(),
+                ..s
+            };
+            match sources::harness_of(&s.harness).remove(&s) {
+                Ok(()) => forget.push(key),
+                Err(e) => {
+                    kept.push(format!("{title} is hidden, not deleted: {e:#}"));
+                    hide.push(key);
+                }
+            }
+        }
+        let mut said = format!("cleaned up {name}");
+        if !kept.is_empty() {
+            said.push_str(&format!(" · {}", kept.join(" · ")));
+        } else if !hide.is_empty() {
+            said.push_str(" · ctrl+o shows its sessions");
+        }
+        Ok(Done {
+            hide,
+            forget,
+            ..Done::said(said)
+        })
     }
 }
 
@@ -85,16 +133,24 @@ fn stops(s: &Session) -> bool {
     sources::harness_of(&s.harness).actions(s).stop
 }
 
+/// Whether its harness can delete it.
+fn removes(s: &Session) -> bool {
+    sources::harness_of(&s.harness).actions(s).remove
+}
+
+/// The worktree `cwd` is in, and its project.
+fn around(cwd: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let top = clean::worktree_of(cwd).ok_or("/clean removes a worktree · this session is in none")?;
+    let project = git::project(&top).ok_or("its repository is gone")?;
+    Ok((top, project))
+}
+
 impl App {
     /// The worktree `/clean` is for, and its project: the session's own, or
     /// the project's first that is done with.
     fn to_clean(&self) -> Result<(PathBuf, PathBuf), String> {
         match self.selected() {
-            Some(Line::Session(r)) => {
-                let top = clean::worktree_of(&r.cwd).ok_or("/clean removes a worktree · this session is in none")?;
-                let project = git::project(&top).ok_or("its repository is gone")?;
-                Ok((top, project))
-            }
+            Some(Line::Session(r)) => around(&r.cwd),
             Some(Line::Group(h)) if h.is_project() => {
                 let project = git::project(&h.workspace);
                 let mut done = self.prs.clean.iter();
@@ -106,11 +162,27 @@ impl App {
         }
     }
 
-    /// `/clean`: looks at the worktree, then asks.
+    /// Whether the worktree `cwd` is in is done with, as last looked at.
+    pub(super) fn is_merged(&self, cwd: &Path) -> bool {
+        clean::worktree_of(cwd).is_some_and(|top| self.prs.clean.contains_key(&top))
+    }
+
+    /// `/clean`: the worktree the cursor is for.
     pub(super) fn clean_here(&mut self) {
-        let (top, project) = match self.to_clean() {
+        self.look_to_clean(self.to_clean(), "");
+    }
+
+    /// `^x`'s `r`: the worktree `cwd` is in.
+    pub(super) fn clean_around(&mut self, cwd: &Path) {
+        self.look_to_clean(around(cwd), " · /rm removes only the session");
+    }
+
+    /// Looks at the worktree, then asks; where it can't be cleaned up, says
+    /// why, and what to do `instead`.
+    fn look_to_clean(&mut self, found: Result<(PathBuf, PathBuf), String>, instead: &'static str) {
+        let (top, project) = match found {
             Ok(t) => t,
-            Err(why) => return self.say(why),
+            Err(why) => return self.say(format!("{why}{instead}")),
         };
         let names = Names::new(&self.config.list.names);
         let rows: Vec<&Row> = self
@@ -124,7 +196,7 @@ impl App {
                 (_, RunState::Starting | RunState::Working) => "is still working",
                 _ => return None,
             };
-            Some(format!("not cleaned up: {} {why}", names.title(r)))
+            Some(format!("not cleaned up: {} {why}{instead}", names.title(r)))
         });
         if let Some(why) = refusal {
             return self.say(why);
@@ -151,7 +223,7 @@ impl App {
                     clean: Some(Box::new(c)),
                     ..Done::said("")
                 },
-                Err(why) => Done::said(format!("not cleaned up: {why}")),
+                Err(why) => Done::said(format!("not cleaned up: {why}{instead}")),
             }
         });
     }
@@ -166,29 +238,31 @@ impl App {
         self.mode = Mode::Clean(Box::new(c));
     }
 
-    /// A key while it is asked: `y` does it, `esc` does not, and no other is
-    /// an answer: `enter` may be meant for something else.
+    /// A key while it is asked: `y` does it, `r` with its sessions deleted,
+    /// `esc` does not, and no other is an answer: `enter` may be meant for
+    /// something else.
     pub(super) fn key_clean(&mut self, k: KeyEvent) {
-        let yes = k.code == KeyCode::Char('y') && k.modifiers == KeyModifiers::NONE;
-        if !yes && k.code != KeyCode::Esc {
-            return;
-        }
-        let Mode::Clean(c) = std::mem::replace(&mut self.mode, Mode::List) else {
+        let Mode::Clean(c) = &self.mode else {
             return;
         };
-        if !yes {
-            return;
-        }
-        let (name, hide) = (c.name(), c.sessions.iter().map(|(k, ..)| k.clone()).collect());
+        let delete = match k.code {
+            KeyCode::Esc => {
+                self.mode = Mode::List;
+                return;
+            }
+            KeyCode::Char('y') if k.modifiers == KeyModifiers::NONE => false,
+            KeyCode::Char('r') if k.modifiers == KeyModifiers::NONE && c.has_removable() => true,
+            _ => return,
+        };
+        let c = c.clone();
+        self.mode = Mode::List;
+        let name = c.name();
         self.near = self.near_keys();
         self.say(format!("cleaning up {name}…"));
         self.work.spawn(async move {
-            let run = tokio::task::spawn_blocking(move || c.run()).await;
+            let run = tokio::task::spawn_blocking(move || c.run(delete)).await;
             let done = match run.unwrap_or_else(|e| Err(e.to_string())) {
-                Ok(()) => Done {
-                    hide,
-                    ..Done::said(format!("cleaned up {name} · ctrl+o shows its sessions"))
-                },
+                Ok(done) => done,
                 Err(why) => Done::said(format!("{name} not cleaned up: {why}")),
             };
             // Sessions may have stopped either way.

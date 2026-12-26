@@ -116,9 +116,11 @@ reads the state file (by its mtime, as drift's) and says `updated to relay … �
   each branch worked on in a project's worktrees (their own `logs/HEAD` names them), with their commits. A
   worktree with any is looked at every 60 s, off the UI thread (`clean::check`: `git status`, then each
   branch's tip against those commits, else the default branch). `/clean` looks again, finds what listens
-  from there with `lsof` (by port, then by folder), and asks; on `y` it stops the sessions through their
-  harness, sends the services SIGTERM, looks once more, and runs `git worktree remove` without force. A
-  lock Claude left (`claude session … (pid N …)`) is let go of only once that process has ended.
+  from there with `lsof` (by port, then by folder), and asks, as `r` after `ctrl+x` twice does there; on
+  `y` or `r` it stops the sessions through their harness, sends the services SIGTERM, looks once more, and
+  runs `git worktree remove` without force. Only then are the sessions hidden (`y`) or deleted by their
+  harness (`r`). A lock Claude left (`claude session … (pid N …)`) is let go of only once that process has
+  ended.
 - **Command line** (`tui/cmdline.rs`). A first word a profile claims starts that agent with the rest
   as its prompt; `!` runs the line in a held shell; `/` is a command.
   `rl new --bg` starts an agent the same way from a shell (`cmd::new`), and files it under `--topic` by

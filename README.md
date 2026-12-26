@@ -274,7 +274,7 @@ own keys are ctrl keys, the arrows, `enter` and `space`.
 | `ctrl+r` | rename: the name stands selected, type over it or edit it; `enter` keeps, `esc` cancels |
 | `ctrl+t` | pin |
 | `ctrl+g` | answer the row's last reply: it opens in the reader, and `s` sends your notes on it to the session as a message (nothing is typed into its prompt). Needs annotate on (`rl setup`); otherwise, or before a turn has ended, it says why |
-| `ctrl+x ctrl+x` | on a session: `s` stop (while it runs) or `r` remove for good; on anything else, hide (or bring back) |
+| `ctrl+x ctrl+x` | on a session: `s` stop (while it runs) or `r` remove for good (in a [merged worktree](#clean-up-merged-worktrees), asks about that too); on anything else, hide (or bring back) |
 | `ctrl+a` `ctrl+l` `ctrl+o` | show agents, shells, hidden (`ctrl+a` goes to the start of a line with text instead, as in a shell). Hidden rows stay off the list until `ctrl+o`, even when one needs you: the header counts those (`◌ hidden 2`), and shown, a hidden row or project says `◌ hidden` |
 | `ctrl+s` | group by project, by state or by topic, in turn |
 | `ctrl+h` `f1` | the keys |
@@ -297,16 +297,19 @@ stays. Relay never passes `--discard-unpushed` or `--force-remove-worktree`.
 
 A worktree that is done with says `#103 /clean` on its sessions' rows, and its project's header counts
 them (`3 worktrees · 1 merged /clean`), those with no session left too. `/clean` on the session, or on
-the header, says what it will stop and delete, and does it on `y`:
+the header, says what it will stop and delete, then does it: `y` hides the sessions there, `r` deletes
+them for good. `ctrl+x` twice, then `r`, on a session in such a worktree asks the same.
 
 - **Done with** means nothing is uncommitted and *every* branch worked on there is merged: a merged pull
   request has the very commit the branch is on (squashed or rebased is fine), or the default branch has
   it. With one left, `/clean` says which (`feat2 is not merged`) and leaves it all alone.
-- **It stops** the sessions in the worktree and hides them (`ctrl+o` shows them; their conversations are
-  kept), then what listens on a port from a folder in it, as `lsof` says (`node :3000`). Watchers with no
-  port, your editors and shells, and containers are left alone.
+- **It stops** the sessions in the worktree, then what listens on a port from a folder in it, as
+  `lsof` says (`node :3000`). Watchers with no port, your editors and shells, and containers are left alone.
 - **It deletes** the worktree and the branches those pull requests merged. What git ignores there
   (`.env`) is in no commit and goes for good, so it is named first.
+- **The sessions** go last, once the worktree is gone. On `y` they are hidden (`ctrl+o` shows them; their
+  conversations are kept). On `r` each is [removed](#keys) by its harness; one it refuses to remove is
+  hidden, and what it said is shown. `/rm` removes only the session, and leaves the worktree to its harness.
 
 It refuses while a session there is working or open in another terminal, or another worktree is inside it, and never forces git: a
 worktree you locked stays. It needs [`gh`](https://cli.github.com) signed in to know of pull requests.

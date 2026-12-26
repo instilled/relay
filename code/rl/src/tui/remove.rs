@@ -3,7 +3,8 @@
 //! harness's own that its harness can remove — is asked about, the same
 //! question for every harness: the second press puts a choice in the
 //! footer, `s stop` where it is still going and `r remove`, which deletes it
-//! for good, and `enter` takes the first. What each does is its harness's:
+//! for good, and `enter` takes the first. In a worktree that is done with,
+//! `r` asks what `/clean` asks instead. What each does is its harness's:
 //! `stop` is `claude stop`, a Codex turn interrupted, a held session's
 //! holder closed; `remove` is `claude rm`, Codex's `thread/delete`, a held
 //! session stopped if need be and its folder removed (`Harness::stop`,
@@ -26,6 +27,8 @@ use std::path::PathBuf;
 pub const STOP: &str = "s stop · keeps the session";
 /// How the footer offers the remove, for every harness.
 pub const REMOVE: &str = "r remove · deletes the session for good";
+/// The same in a worktree that is done with, where it asks as `/clean`.
+pub const CLEAN: &str = "r remove · its merged worktree too";
 
 /// Why the list only hides a session open in a terminal of its own.
 pub const ELSEWHERE: &str = "it runs in another terminal";
@@ -52,6 +55,8 @@ pub enum Removal {
         key: String,
         title: String,
     },
+    /// The worktree `cwd` is in, and all in it: asked about, as `/clean` does.
+    Clean { cwd: PathBuf, title: String },
     /// Off the list, by key, until hidden is on.
     Hide { key: String, title: String },
     /// Back on the list.
@@ -73,6 +78,7 @@ impl Removal {
             Removal::Ask(a) if a.stop => format!("stop or remove {}", a.title),
             Removal::Ask(a) => format!("remove {}", a.title),
             Removal::Remove { title, .. } => format!("remove {title}"),
+            Removal::Clean { title, .. } => format!("clean up the worktree of {title}"),
             Removal::Hide { title, .. } => format!("hide {title}"),
             Removal::Unhide { title, .. } => format!("bring back {title}"),
             Removal::Forget { title, .. } => format!("take {title} off the list"),
@@ -92,6 +98,8 @@ pub struct Ask {
     pub key: String,
     /// Whether the stop is offered (first): it is still going.
     pub stop: bool,
+    /// Whether its worktree is done with: the remove asks as `/clean` does.
+    pub clean: bool,
 }
 
 impl Ask {
@@ -102,14 +110,18 @@ impl Ask {
             .stop
             .then_some(STOP)
             .into_iter()
-            .chain([REMOVE, "esc cancel"])
+            .chain([if self.clean { CLEAN } else { REMOVE }, "esc cancel"])
             .collect();
         format!("{}   — {} · {}", choices.join("   "), self.title, self.harness)
     }
 
-    /// The same, the stop left out: only the remove is offered (`/rm`).
+    /// The same with only the session's own remove offered (`/rm`).
     pub fn remove_only(self) -> Ask {
-        Ask { stop: false, ..self }
+        Ask {
+            stop: false,
+            clean: false,
+            ..self
+        }
     }
 
     /// What `key` takes: `s` the stop, where it is offered, `r` the remove.
@@ -118,6 +130,10 @@ impl Ask {
         let (session, title) = (self.session.clone(), self.title.clone());
         match key {
             's' if self.stop => Some(Removal::Stop { session, title }),
+            'r' if self.clean => Some(Removal::Clean {
+                cwd: session.cwd,
+                title,
+            }),
             'r' => Some(Removal::Remove {
                 session,
                 key: self.key.clone(),
@@ -161,6 +177,7 @@ pub fn plan(line: &Line, prefs: &ListPrefs, status: impl Fn(&str) -> Option<Stat
                     session,
                     key: r.key.clone(),
                     stop: live,
+                    clean: false,
                 }));
             }
             // One hidden and shown is brought back first.
@@ -171,6 +188,7 @@ pub fn plan(line: &Line, prefs: &ListPrefs, status: impl Fn(&str) -> Option<Stat
                     session: r.session.clone(),
                     key: r.key.clone(),
                     stop: r.stop.is_some(),
+                    clean: false,
                 }));
             }
             if r.source == Source::Native && !hidden(&r.key) && r.stop.is_some() {
@@ -416,6 +434,17 @@ mod tests {
             live.clone().remove_only(),
             Ask { stop: false, ..live },
             "/rm: the remove alone"
+        );
+        let merged = Ask { clean: true, ..over };
+        assert!(
+            merged.offer().starts_with("r remove · its merged worktree too"),
+            "{}",
+            merged.offer()
+        );
+        assert!(matches!(merged.first(), Removal::Clean { .. }), "asked first");
+        assert!(
+            matches!(merged.remove_only().first(), Removal::Remove { .. }),
+            "/rm: only the session"
         );
     }
 

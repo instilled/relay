@@ -93,8 +93,8 @@ pub struct Done {
     pub said: String,
     /// The line the cursor goes to, once it is there.
     pub select: Option<String>,
-    /// A row gone for good, whose name, pin, hide and place go with it.
-    pub forget: Option<String>,
+    /// Rows gone for good, whose names, pins, hides and places go with them.
+    pub forget: Vec<String>,
     /// What the terminal goes to now: a conversation carried on.
     pub hand: Option<Hand>,
     /// A start in a harness's background came to nothing: the cursor waits
@@ -134,7 +134,7 @@ impl Done {
         Done {
             said: s.into(),
             select: None,
-            forget: None,
+            forget: Vec::new(),
             hand: None,
             gave_up: false,
             ask_native: false,

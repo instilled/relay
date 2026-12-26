@@ -261,7 +261,7 @@ async fn a_session_carried_on_as_another_keeps_its_to_dos_and_one_removed_leaves
     rows(&mut app);
     assert_eq!(app.rows[0].todo.as_ref().map(|t| t.open), Some(1));
     app.done(super::app::Done {
-        forget: Some(next.into()),
+        forget: vec![next.into()],
         ..super::app::Done::said("")
     });
     rows(&mut app);

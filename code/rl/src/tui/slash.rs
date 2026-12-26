@@ -613,6 +613,7 @@ impl App {
                 Removal::Hide { title, .. }
                 | Removal::Unhide { title, .. }
                 | Removal::Remove { title, .. }
+                | Removal::Clean { title, .. }
                 | Removal::Forget { title, .. },
             ) => self.say(format!("{title} is not one the list can stop")),
             Err(why) => self.say(why),
@@ -641,6 +642,7 @@ impl App {
                 Removal::Hide { title, .. }
                 | Removal::Unhide { title, .. }
                 | Removal::Remove { title, .. }
+                | Removal::Clean { title, .. }
                 | Removal::Forget { title, .. },
             ) => self.say(format!(
                 "/rm removes a session Relay or its harness can remove · {title} is not one (/hide hides it)"

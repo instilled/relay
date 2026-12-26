@@ -1425,7 +1425,8 @@ async fn a_merged_worktree_says_so_and_clean_takes_it_once_you_say_y() {
     app.finish().await;
     let s = wide(&app);
     for says in [
-        "y clean up   esc cancel",
+        "y clean up   r clean up and delete its sessions   esc cancel",
+        "y hides, r deletes for good fix the login",
         &format!("removes {}", wt.display()),
         "deletes merged old (#90)",
         "stops fix the login",
@@ -1455,6 +1456,82 @@ async fn a_merged_worktree_says_so_and_clean_takes_it_once_you_say_y() {
         hidden.iter().map(|h| &h.key).collect::<Vec<_>>(),
         [NATIVE],
         "hidden, not deleted"
+    );
+}
+
+/// `^x` twice on the session in the merged worktree, then `r`: the question.
+async fn ctrl_x_then_r(app: &mut App) {
+    on(app, NATIVE);
+    ctrl(app, 'x');
+    ctrl(app, 'x');
+    let s = wide(app);
+    assert!(s.contains("r remove · its merged worktree too"), "{s}");
+    press(app, KeyCode::Char('r'));
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn r_in_a_merged_worktree_asks_as_clean_does_and_r_again_deletes_its_sessions_too() {
+    let f = fixture();
+    let (mut app, wt) = with_merged(&f).await;
+    app.change_prefs(|p| {
+        p.names.insert(NATIVE.into(), "mine".into());
+    });
+    // Elsewhere, `r` is the session's own remove.
+    on(&mut app, "n:claude:eeee5555");
+    ctrl(&mut app, 'x');
+    ctrl(&mut app, 'x');
+    assert!(!wide(&app).contains("merged worktree too"), "{}", wide(&app));
+    press(&mut app, KeyCode::Esc);
+
+    ctrl_x_then_r(&mut app).await;
+    assert!(matches!(app.mode, super::app::Mode::Clean(_)), "{}", wide(&app));
+    assert!(wt.exists(), "nothing before the answer");
+    press(&mut app, KeyCode::Char('r'));
+    app.finish().await;
+    assert_eq!(app.flashing(), Some("cleaned up old-wt"));
+    assert_eq!(
+        ran_in(&f.repo),
+        ["rm", "ab12cd34"],
+        "from the project: its folder is gone"
+    );
+    assert!(!wt.exists());
+    let list = Config::load(&f.home).unwrap().list;
+    assert!(list.hidden.is_empty() && list.names.is_empty(), "gone, not hidden");
+    assert!(!app.keys().iter().any(|k| k == NATIVE));
+}
+
+#[tokio::test]
+async fn a_session_its_harness_will_not_remove_is_hidden_and_why_is_said() {
+    let f = fixture();
+    let (mut app, wt) = with_merged(&f).await;
+    ctrl_x_then_r(&mut app).await;
+    std::fs::write(f.repo.join("refuse-rm"), "not now\n").unwrap();
+    press(&mut app, KeyCode::Char('r'));
+    app.finish().await;
+    let said = "cleaned up old-wt · fix the login is hidden, not deleted: not now";
+    assert_eq!(app.flashing(), Some(said));
+    assert!(!wt.exists());
+    assert_eq!(Config::load(&f.home).unwrap().list.hidden[0].key, NATIVE);
+}
+
+#[tokio::test]
+async fn a_worktree_that_cannot_go_keeps_its_sessions_whatever_r_said() {
+    let f = fixture();
+    let (mut app, wt) = with_merged(&f).await;
+    ctrl_x_then_r(&mut app).await;
+    std::fs::write(wt.join("new.rs"), "x").unwrap();
+    press(&mut app, KeyCode::Char('r'));
+    app.finish().await;
+    assert!(wide(&app).contains("old-wt not cleaned up: new.rs"), "{}", wide(&app));
+    assert_eq!(ran_in(&wt), ["stop", "ab12cd34"], "stopped, not removed");
+    assert!(app.keys().iter().any(|k| k == NATIVE), "the row stays");
+    // Not merged any more: `r` says what removes the session alone.
+    ctrl_x_then_r(&mut app).await;
+    let s = wide(&app);
+    assert!(
+        s.contains("new.rs is not committed · /rm removes only the session"),
+        "{s}"
     );
 }
 
