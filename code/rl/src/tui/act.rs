@@ -380,15 +380,16 @@ impl App {
                 p.set_topic(key, Some(topic));
             });
         }
-        if let Some(key) = &d.forget {
-            let key = key.clone();
-            self.change_prefs(|p| p.forget(&key));
-            if let Err(e) = crate::store::todo::forget(&self.home, &key) {
-                tracing::warn!("to-dos of {key} still name it: {e}");
+        if !d.forget.is_empty() {
+            self.change_prefs(|p| d.forget.iter().for_each(|k| p.forget(k)));
+            for key in &d.forget {
+                if let Err(e) = crate::store::todo::forget(&self.home, key) {
+                    tracing::warn!("to-dos of {key} still name it: {e}");
+                }
             }
-            // Gone from its harness too: off the list now, not at its next
+            // Gone from their harness too: off the list now, not at its next
             // listing.
-            self.native.rows.retain(|r| sources::key_of(r) != key);
+            self.native.rows.retain(|r| !d.forget.contains(&sources::key_of(r)));
         }
         if !d.hide.is_empty() {
             let at = Timestamp::now();
@@ -471,8 +472,15 @@ impl App {
         match self.selected() {
             Some(line) => {
                 let held = sessions::list(&self.home);
-                remove::plan(&line, &self.config.list, |name| {
+                let plan = remove::plan(&line, &self.config.list, |name| {
                     held.iter().find(|h| h.meta.name == name).map(|h| h.status.clone())
+                })?;
+                Ok(match plan {
+                    Removal::Ask(a) => Removal::Ask(remove::Ask {
+                        clean: self.is_merged(&a.session.cwd),
+                        ..a
+                    }),
+                    other => other,
                 })
             }
             None => Err("nothing here to remove".into()),
@@ -504,6 +512,7 @@ impl App {
                 });
             }
             Removal::Ask(ask) => self.ask(ask),
+            Removal::Clean { cwd, .. } => self.clean_around(&cwd),
             Removal::Remove { session, key, title } => {
                 // Whatever was kept for it goes with it: a session started
                 // later by the same name is a new one. One still going is
@@ -515,7 +524,7 @@ impl App {
                     let run = tokio::task::spawn_blocking(move || a.remove(&session)).await;
                     match run {
                         Ok(Ok(())) => Done {
-                            forget: Some(key),
+                            forget: vec![key],
                             ask_native: true,
                             ..Done::said(format!("removed {title}"))
                         },

@@ -177,8 +177,9 @@ pub(crate) fn ping_argv(p: &Profile, bin: &str, id: &str, text: &str) -> Option<
 
 /// Deletes its session `id` for good, in `cwd`: its profile's
 /// `sessions.remove` arguments run with `bin` (`claude rm <id>`), for no
-/// longer than a list may take. Where it refuses, the error is what it
-/// said, as it said it (Claude's unpushed commits).
+/// longer than a list may take. Where that folder is gone (`/clean`), here.
+/// Where it refuses, the error is what it said, as it said it (Claude's
+/// unpushed commits).
 pub(crate) fn remove_id(p: &Profile, bin: &str, id: &str, cwd: &Path) -> Result<()> {
     let Some(s) = p.sessions.as_ref().filter(|s| !s.remove.is_empty()) else {
         bail!("nothing removes a {} session from here", p.name);
@@ -186,7 +187,8 @@ pub(crate) fn remove_id(p: &Profile, bin: &str, id: &str, cwd: &Path) -> Result<
     let argv: Vec<String> = std::iter::once(bin.to_string())
         .chain(s.remove.iter().map(|a| a.replace(ID, id)))
         .collect();
-    run(&argv, Some(cwd), false, LIST_WAIT).map(drop).map_err(said)
+    let cwd = Some(cwd).filter(|d| d.is_dir());
+    run(&argv, cwd, false, LIST_WAIT).map(drop).map_err(said)
 }
 
 /// What its session `id` printed last, in `cwd`: its profile's
