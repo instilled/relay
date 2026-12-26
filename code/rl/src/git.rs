@@ -17,6 +17,8 @@ pub struct Checkout {
     pub detached: Option<String>,
     /// Linked worktrees, counted on the main checkout only.
     pub worktrees: usize,
+    /// How many of those are done with (`Look::clean`), for `/clean`.
+    pub done: usize,
     /// Its branch's open pull request, once `gh` said (`Prs::look`).
     pub pr: Option<prs::Shown>,
     /// What the configured badge commands said of it, in their order.
@@ -115,16 +117,65 @@ fn gitdir(dir: &Path) -> Option<(PathBuf, bool)> {
     Some((dot.parent()?.join(to), false))
 }
 
+/// The folder a checkout's git folder shares with the repository's others:
+/// itself, for a main one.
+fn common(gitdir: PathBuf) -> PathBuf {
+    match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(to) => gitdir.join(to.trim()),
+        Err(_) => gitdir,
+    }
+}
+
+/// What `git` prints for `args` in the checkout at `root`, taking no lock an
+/// agent's own git may want; none where it fails.
+pub fn ask(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("--no-optional-locks")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// The branches worked on in the checkout `dir` is in: the one there now
+/// first, then every other its own HEAD's log says was. Some may be gone.
+pub fn worked_on(dir: &Path) -> Vec<String> {
+    let mut all: Vec<String> = checkout(dir).and_then(|c| c.branch).into_iter().collect();
+    let log = gitdir(dir)
+        .and_then(|(g, _)| std::fs::read(g.join("logs/HEAD")).ok())
+        .unwrap_or_default();
+    for line in String::from_utf8_lossy(&log).lines() {
+        let Some((from, to)) = line
+            .split_once("\tcheckout: moving from ")
+            .and_then(|(_, m)| m.split_once(" to "))
+        else {
+            continue;
+        };
+        for b in [from, to] {
+            let commit = b.len() >= 40 && b.bytes().all(|c| c.is_ascii_hexdigit());
+            if !commit && !all.iter().any(|a| a == b) {
+                all.push(b.into());
+            }
+        }
+    }
+    all
+}
+
+/// Why the linked worktree at `top` is locked; none where it is not.
+pub fn lock(top: &Path) -> Option<String> {
+    std::fs::read_to_string(gitdir(top)?.0.join("locked")).ok()
+}
+
 /// When `branch` of the repository `dir` is in last went to, or came from,
 /// `origin`: when git last wrote its remote-tracking ref. None where it has
 /// none, or git has packed it, which it does to refs long unchanged.
 pub fn pushed(dir: &Path, branch: &str) -> Option<SystemTime> {
     let (gitdir, _) = gitdir(dir)?;
-    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
-        Ok(to) => gitdir.join(to.trim()),
-        Err(_) => gitdir,
-    };
-    let file = common.join("refs/remotes/origin").join(branch);
+    let file = common(gitdir).join("refs/remotes/origin").join(branch);
     std::fs::metadata(file).ok()?.modified().ok()
 }
 
@@ -144,29 +195,37 @@ pub fn checkout(dir: &Path) -> Option<Checkout> {
         }
         None => (None, Some(head.chars().take(7).collect())),
     };
-    let worktrees = if main { linked(&gitdir) } else { 0 };
+    let worktrees = if main { linked(&gitdir).len() } else { 0 };
     Some(Checkout {
         path: dir.to_path_buf(),
         branch,
         detached,
         worktrees,
+        done: 0,
         pr: None,
         badges: Vec::new(),
     })
 }
 
+/// The linked worktrees of the repository `dir` is in.
+pub fn worktrees(dir: &Path) -> Vec<PathBuf> {
+    gitdir(dir).map(|(g, _)| linked(&common(g))).unwrap_or_default()
+}
+
 /// The linked worktrees a repository knows of whose folders are still there.
-fn linked(gitdir: &Path) -> usize {
+fn linked(gitdir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(gitdir.join("worktrees")) else {
-        return 0;
+        return Vec::new();
     };
     entries
         .flatten()
-        .filter(|e| {
+        .filter_map(|e| {
             // `gitdir` in the entry names the worktree's own `.git` file.
-            std::fs::read_to_string(e.path().join("gitdir")).is_ok_and(|g| Path::new(g.trim()).exists())
+            let dot = std::fs::read_to_string(e.path().join("gitdir")).ok()?;
+            let dot = clean(&e.path().join(dot.trim()));
+            dot.exists().then(|| dot.parent().map(Path::to_path_buf))?
         })
-        .count()
+        .collect()
 }
 
 /// The checkouts of these folders, each with what the badge `commands` last
@@ -184,7 +243,8 @@ pub fn checkouts(folders: &[PathBuf], badges: &Badges, commands: &[String]) -> C
 }
 
 /// A checkout in words, for a header: `⎇ main`, its badges, `3 worktrees` —
-/// the count on the main checkout only and only when there are any.
+/// the count on the main checkout only and only when there are any, and how
+/// many of them `/clean` can take.
 pub fn checkout_words(c: &Checkout) -> Vec<String> {
     let mut words = vec![format!("⎇ {}", c.head())];
     words.extend(c.badges.iter().cloned());
@@ -192,6 +252,9 @@ pub fn checkout_words(c: &Checkout) -> Vec<String> {
         0 => {}
         1 => words.push("1 worktree".into()),
         n => words.push(format!("{n} worktrees")),
+    }
+    if c.done > 0 {
+        words.push(format!("{} merged /clean", c.done));
     }
     words
 }
@@ -424,6 +487,7 @@ mod tests {
             branch: branch.map(Into::into),
             detached: branch.is_none().then(|| "abc1234".to_string()),
             worktrees,
+            done: 0,
             pr: None,
             badges: badges.iter().map(|b| b.to_string()).collect(),
         };

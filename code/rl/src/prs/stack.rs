@@ -140,6 +140,7 @@ mod tests {
                     open: Some(open),
                     above: above(head),
                     trunk: head == "main",
+                    merged: vec![],
                 };
                 (head.to_string(), said)
             })
@@ -148,6 +149,7 @@ mod tests {
             open: None,
             above: above("main"),
             trunk: true,
+            merged: vec![],
         });
         all
     }

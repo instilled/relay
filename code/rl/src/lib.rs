@@ -4,6 +4,7 @@ pub mod annotate;
 pub mod asked;
 pub mod attach;
 pub mod badges;
+pub mod clean;
 pub mod cmd;
 pub mod colour;
 pub mod config;

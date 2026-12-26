@@ -60,6 +60,7 @@ pub enum Verb {
     Hide,
     Stop,
     Rm,
+    Clean,
     Project,
     Open,
     Config,
@@ -101,7 +102,7 @@ const fn cmd(name: &'static str, arg: Arg, verb: Verb, about: &'static str) -> C
 /// Every command, in the order `tab` offers them (and the menu lists
 /// them); what each does in the words the keys' grid has where a key does
 /// it too (`help::KEYS`).
-pub const CMDS: [Cmd; 23] = [
+pub const CMDS: [Cmd; 24] = [
     Cmd {
         name: "colour",
         alias: Some("color"),
@@ -116,6 +117,7 @@ pub const CMDS: [Cmd; 23] = [
     cmd("hide", Arg::Nothing, Verb::Hide, "to hide, or bring back"),
     cmd("stop", Arg::Nothing, Verb::Stop, "to stop it"),
     cmd("rm", Arg::Nothing, Verb::Rm, "to remove it for good"),
+    cmd("clean", Arg::Nothing, Verb::Clean, "to remove a merged worktree"),
     cmd("project", Arg::Folder, Verb::Project, "to add a project"),
     cmd("open", Arg::File, Verb::Open, "to read by path"),
     cmd("config", Arg::Text, Verb::Config, "to configure relay"),
@@ -440,6 +442,7 @@ impl App {
             Verb::Hide => self.hide_here(),
             Verb::Stop => self.stop_here(),
             Verb::Rm => self.rm_here(),
+            Verb::Clean => self.clean_here(),
             Verb::Project => self.add_project(folder.unwrap_or_default()),
             Verb::Open if arg.is_empty() => self.open_picker(),
             Verb::Open => self.open_reader(&arg),

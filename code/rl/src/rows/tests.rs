@@ -1180,6 +1180,7 @@ fn co(path: &str, branch: &str, worktrees: usize, badges: &[&str]) -> Checkout {
         branch: Some(branch.into()),
         detached: None,
         worktrees,
+        done: 0,
         pr: None,
         badges: badges.iter().map(|b| b.to_string()).collect(),
     }

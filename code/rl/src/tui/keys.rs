@@ -62,6 +62,7 @@ impl App {
         match self.mode {
             Mode::Rename(_) => return self.key_rename(k),
             Mode::Ask(_) => return self.key_ask(k),
+            Mode::Clean(_) => return self.key_clean(k),
             Mode::List => {}
         }
         // The filters are on ctrl keys, so every letter types: `^a` agents,
@@ -426,7 +427,7 @@ impl App {
         match &mut self.mode {
             Mode::Rename(r) => return r.line.insert(&s),
             // A choice is a key, never a paste.
-            Mode::Ask(_) => return,
+            Mode::Ask(_) | Mode::Clean(_) => return,
             Mode::List => {}
         }
         let Some(search) = self.search.as_mut() else {

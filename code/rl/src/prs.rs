@@ -3,13 +3,15 @@
 //! folder's; a session in a linked worktree of its own wears its branch's. One
 //! in the main checkout, which others may share, wears the one its harness
 //! says it opened. With each comes the stack it is in (`stack`): the open ones
-//! its base leads down to, and those that go to its branch.
+//! its base leads down to, and those that go to its branch. A worktree whose
+//! branches are all merged is looked at (`clean::check`), and says so.
 //!
 //! Asked on a list refresh and answered from memory (`Asked`), so nothing runs
 //! while no list is open: one call a project, for the branches due. A stack is
 //! found from there a step a refresh, its branches asked about like the rest.
 
 use crate::asked::Asked;
+use crate::clean::{self, MergedBy, Ready};
 use crate::git::{self, Checkouts};
 use crate::sources::Row;
 use serde::Deserialize;
@@ -37,6 +39,8 @@ const FRESH: Duration = Duration::from_secs(3 * 60);
 const MOST: usize = 25;
 /// An answer older than this is not shown: `gh` has stopped saying.
 const STALE: Duration = EVERY.saturating_mul(2);
+/// How often a merged worktree is looked at again.
+const LOOKED: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -64,6 +68,8 @@ pub struct Shown {
     pub build: Option<Build>,
     /// Whether the build of one below it in its stack failed.
     pub below_failed: bool,
+    /// Whether the worktree it was made in is done with: `/clean` takes it.
+    pub clean: bool,
 }
 
 impl Shown {
@@ -74,6 +80,7 @@ impl Shown {
             state: None,
             build: None,
             below_failed: false,
+            clean: false,
         }
     }
 }
@@ -92,6 +99,15 @@ struct Open {
     note: Option<String>,
 }
 
+/// A merged pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merged {
+    pub number: u64,
+    /// Its commits, the last hundred: what of a branch is merged, however
+    /// GitHub merged it.
+    pub commits: Vec<String>,
+}
+
 /// What GitHub says of a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Said {
@@ -100,6 +116,8 @@ struct Said {
     above: Vec<String>,
     /// Whether it is the repository's default one, which ends every stack.
     trunk: bool,
+    /// The last few merged from it.
+    merged: Vec<Merged>,
 }
 
 /// A branch of a project's.
@@ -115,6 +133,8 @@ pub struct Look {
     /// The branches main checkouts are on.
     main: HashSet<Branch>,
     stacks: HashMap<Branch, Vec<Entry>>,
+    /// The worktrees done with, each with its project.
+    pub clean: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl Look {
@@ -148,6 +168,9 @@ pub struct Prs {
     open: Asked<Branch, Said>,
     /// How each pull request a harness named stands, by its URL.
     named: Asked<String, State>,
+    /// Each worktree with something merged, looked at: none where it is not
+    /// done with.
+    looked: Asked<PathBuf, Option<Ready>>,
 }
 
 impl Default for Prs {
@@ -163,6 +186,7 @@ impl Prs {
             gh,
             open: Asked::default(),
             named: Asked::default(),
+            looked: Asked::default(),
         }
     }
 
@@ -199,8 +223,32 @@ impl Prs {
                 stacks.insert(branch.clone(), stack);
             }
         }
+        // Every worktree of the projects, a session in it or not: whether it
+        // is done with turns on all the branches worked on there.
+        let mut tops: BTreeMap<PathBuf, (&Path, Vec<String>)> = BTreeMap::new();
+        for (project, (dir, names)) in &mut projects {
+            for top in git::worktrees(dir) {
+                let on = git::worked_on(&top);
+                names.extend(on.iter().cloned());
+                tops.insert(std::fs::canonicalize(&top).unwrap_or(top), (*project, on));
+            }
+        }
         for (project, (dir, names)) in projects {
             self.ask_open(project, dir, names);
+        }
+        let mut ready = BTreeMap::new();
+        for (top, (project, on)) in tops {
+            let merged = self.merged(project, &on);
+            if merged.is_empty() {
+                continue;
+            }
+            self.ask_ready(&top, merged);
+            let looked = self.looked.said(&top, STALE).flatten();
+            ready.extend(
+                looked
+                    .filter(|r| !r.merged.is_empty())
+                    .map(|r| (top, (project.to_path_buf(), r))),
+            );
         }
 
         let shown = |b: &Branch| stacks.get(b)?.iter().find(|e| e.branch == b.1).map(|e| e.shown);
@@ -210,6 +258,10 @@ impl Prs {
             c.pr = shown(b);
             let open = self.open.said(b, STALE).and_then(|s| s.open);
             by_url.extend(open.map(|p| (p.url, b)));
+            c.done = match c.worktrees {
+                0 => 0,
+                _ => ready.values().filter(|(p, _)| *p == b.0).count(),
+            };
         }
         let mut look = Look {
             main: heads.values().cloned().collect(),
@@ -226,11 +278,49 @@ impl Prs {
                     ..Shown::number(named.number)
                 })
             });
+            // Nothing open, and its worktree done with: what it was for.
+            let done = || {
+                let (_, r) = ready.get(&clean::worktree_of(&r.cwd)?)?;
+                Some(Shown {
+                    state: Some(State::Merged),
+                    clean: true,
+                    ..Shown::number(r.merged.first()?.1)
+                })
+            };
+            let worn = match open {
+                Some(_) => worn,
+                None => done().or(worn),
+            };
             look.worn.extend(worn.map(|w| (r.key.clone(), w)));
             look.on.extend(open.or(own).map(|b| (r.key.clone(), b.clone())));
         }
+        look.clean = ready.into_iter().map(|(top, (project, _))| (top, project)).collect();
         look.stacks = stacks;
         look
+    }
+
+    /// The merged pull requests of a project's `branches`, as last said;
+    /// those with none left out.
+    pub fn merged(&self, project: &Path, branches: &[String]) -> MergedBy {
+        branches
+            .iter()
+            .filter_map(|b| {
+                let said = self.open.said(&(project.to_path_buf(), b.clone()), STALE)?;
+                (!said.merged.is_empty()).then(|| (b.clone(), said.merged))
+            })
+            .collect()
+    }
+
+    /// Looks at the worktree at `top`, when due, off the UI thread.
+    fn ask_ready(&self, top: &Path, merged: MergedBy) {
+        let key = top.to_path_buf();
+        if self.looked.claim(&key, |_, ago| ago >= LOOKED) {
+            let looked = self.looked.clone();
+            tokio::task::spawn_blocking(move || {
+                let ready = clean::check(&key, &merged).ok();
+                looked.answer(&key, Some(ready));
+            });
+        }
     }
 
     /// Asks about a project's `branches` that are due, in one call from `dir`,
@@ -287,6 +377,7 @@ impl Prs {
     pub async fn idle(&self) {
         self.open.idle().await;
         self.named.idle().await;
+        self.looked.idle().await;
     }
 }
 
@@ -315,7 +406,10 @@ fn question(branches: &[&str]) -> Vec<String> {
             " from{i}: pullRequests(headRefName: $b{i}, states: OPEN, first: 5, \
              orderBy: {{field: CREATED_AT, direction: DESC}}) {{ nodes {{ ...pr }} }} \
              onto{i}: pullRequests(baseRefName: $b{i}, states: OPEN, first: 20) \
-             {{ nodes {{ headRefName isCrossRepository }} }}"
+             {{ nodes {{ headRefName isCrossRepository }} }} \
+             was{i}: pullRequests(headRefName: $b{i}, states: MERGED, first: 3, \
+             orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ number \
+             commits(last: 100) {{ nodes {{ commit {{ oid }} }} }} }} }}"
         );
         args.extend(["-f".into(), format!("b{i}={branch}")]);
     }
@@ -347,7 +441,7 @@ struct Data {
 #[serde(rename_all = "camelCase")]
 struct Repository {
     default_branch_ref: Option<Named>,
-    /// `from<i>` and `onto<i>`.
+    /// `from<i>`, `onto<i>` and `was<i>`.
     #[serde(flatten)]
     asked: HashMap<String, serde_json::Value>,
 }
@@ -379,6 +473,22 @@ struct Node {
 struct Above {
     head_ref_name: String,
     is_cross_repository: bool,
+}
+
+#[derive(Deserialize)]
+struct Was {
+    number: u64,
+    commits: Nodes<OfPr>,
+}
+
+#[derive(Deserialize)]
+struct OfPr {
+    commit: Commit,
+}
+
+#[derive(Deserialize)]
+struct Commit {
+    oid: String,
 }
 
 #[derive(Deserialize)]
@@ -457,6 +567,7 @@ fn read(out: &[u8], branches: &[&str]) -> Option<Vec<Said>> {
         .map(|(i, branch)| {
             let from: Nodes<Node> = serde_json::from_value(repo.asked.remove(&format!("from{i}"))?).ok()?;
             let onto: Nodes<Above> = serde_json::from_value(repo.asked.remove(&format!("onto{i}"))?).ok()?;
+            let was: Nodes<Was> = serde_json::from_value(repo.asked.remove(&format!("was{i}"))?).ok()?;
             Some(Said {
                 open: pick(from.nodes, branch),
                 above: onto
@@ -466,6 +577,14 @@ fn read(out: &[u8], branches: &[&str]) -> Option<Vec<Said>> {
                     .map(|n| n.head_ref_name)
                     .collect(),
                 trunk: trunk.as_deref() == Some(*branch),
+                merged: was
+                    .nodes
+                    .into_iter()
+                    .map(|w| Merged {
+                        number: w.number,
+                        commits: w.commits.nodes.into_iter().map(|c| c.commit.oid).collect(),
+                    })
+                    .collect(),
             })
         })
         .collect()

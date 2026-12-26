@@ -121,6 +121,7 @@ mod tests {
             branch: branch.map(Into::into),
             detached: None,
             worktrees: 0,
+            done: 0,
             pr: None,
             badges: vec![],
         }

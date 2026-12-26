@@ -11,6 +11,7 @@
 
 mod act;
 mod app;
+mod clean;
 mod cmdline;
 mod draw;
 mod help;
