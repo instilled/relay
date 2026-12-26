@@ -151,6 +151,26 @@ fn only_a_lock_of_an_ended_claude_is_let_go_of() {
     assert_eq!(claudes("mine (pid 12)"), None);
 }
 
+#[test]
+fn a_worktree_inside_another_is_not_its() {
+    let (_tmp, main, wt) = repo();
+    let by = merged(&wt, &[("feat", 7)]);
+    // Ignored, so `git status` says nothing of it.
+    let inner = wt.join("out/inner");
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "inner", inner.to_str().unwrap()],
+    );
+    let mut c = listen(&inner, false);
+    let pids = |top: &Path| services(top).unwrap().iter().map(|s| s.pid).collect::<Vec<_>>();
+    let (outer, its) = (pids(&wt), pids(&inner));
+    c.kill().unwrap();
+    c.wait().unwrap();
+    assert_eq!((outer, its), (vec![], vec![c.id() as i32]));
+    assert!(why(&wt, &by).starts_with("another worktree is inside it"));
+    assert!(remove(&main, &wt, &by).is_err() && inner.exists());
+}
+
 /// Listens on a port in `dir` until it is told to stop, or, `deaf`, killed.
 fn listen(dir: &Path, deaf: bool) -> std::process::Child {
     use std::io::Read;

@@ -308,7 +308,7 @@ the header, says what it will stop and delete, and does it on `y`:
 - **It deletes** the worktree and the branches those pull requests merged. What git ignores there
   (`.env`) is in no commit and goes for good, so it is named first.
 
-It refuses while a session there is working or open in another terminal, and never forces git: a
+It refuses while a session there is working or open in another terminal, or another worktree is inside it, and never forces git: a
 worktree you locked stays. It needs [`gh`](https://cli.github.com) signed in to know of pull requests.
 
 ### Commands

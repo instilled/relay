@@ -50,6 +50,10 @@ pub struct Service {
 
 /// Whether the worktree at `top` is done with; else why not.
 pub fn check(top: &Path, merged: &MergedBy) -> Result<Ready, String> {
+    // One inside it would go with it, whatever is in there.
+    if let Some(inner) = worktrees(top).iter().find(|w| *w != top && w.starts_with(top)) {
+        return Err(format!("another worktree is inside it: {}", inner.display()));
+    }
     let ask = |args: &[&str]| git::ask(top, args).ok_or_else(|| format!("git can't say how {} stands", top.display()));
     let status = ask(&["status", "--porcelain", "-z", "--no-renames", "--ignored"])?;
     let status = String::from_utf8_lossy(&status);
@@ -110,7 +114,14 @@ pub fn check(top: &Path, merged: &MergedBy) -> Result<Ready, String> {
     Ok(Ready { merged: done, ignored })
 }
 
-/// What listens on a port with its folder in `top`.
+/// The worktrees of the repository `top` is one of, links resolved.
+fn worktrees(top: &Path) -> Vec<PathBuf> {
+    let all = git::worktrees(top).into_iter();
+    all.map(|w| std::fs::canonicalize(&w).unwrap_or(w)).collect()
+}
+
+/// What listens on a port with its folder in `top`: of the worktrees that
+/// folder is in, `top` is the innermost.
 pub fn services(top: &Path) -> Result<Vec<Service>, String> {
     let listening = lsof(&["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])?;
     let mut all: BTreeMap<i32, Service> = BTreeMap::new();
@@ -141,11 +152,16 @@ pub fn services(top: &Path) -> Result<Vec<Service>, String> {
     }
     let pids: Vec<String> = all.keys().map(i32::to_string).collect();
     let folders = lsof(&["-a", "-p", &pids.join(","), "-d", "cwd", "-Fpn"])?;
+    let worktrees = worktrees(top);
+    let innermost = |dir: &Path| {
+        let around = worktrees.iter().filter(|w| dir.starts_with(w));
+        around.max_by_key(|w| w.components().count())
+    };
     let mut inside = BTreeSet::new();
     for (what, said) in fields(&folders) {
         match what {
             'p' => at = said.parse().unwrap_or(0),
-            'n' if Path::new(said).starts_with(top) => {
+            'n' if innermost(Path::new(said)).is_some_and(|w| w == top) => {
                 inside.insert(at);
             }
             _ => {}
