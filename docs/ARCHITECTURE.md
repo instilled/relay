@@ -112,6 +112,13 @@ reads the state file (by its mtime, as drift's) and says `updated to relay … �
   its `origin` ref since. An answer names the branch's base and what goes to it, so a stack
   (`prs/stack.rs`) is followed a step a tick, its branches asked about like the rest, down to the
   default branch; the peek draws it (`tui/stack.rs`). A failed call keeps the last answer, for 10 minutes at most.
+- **Merged worktrees** (`clean.rs`, `tui/clean.rs`). The same call asks for the pull requests merged from
+  each branch worked on in a project's worktrees (their own `logs/HEAD` names them), with their commits. A
+  worktree with any is looked at every 60 s, off the UI thread (`clean::check`: `git status`, then each
+  branch's tip against those commits, else the default branch). `/clean` looks again, finds what listens
+  from there with `lsof` (by port, then by folder), and asks; on `y` it stops the sessions through their
+  harness, sends the services SIGTERM, looks once more, and runs `git worktree remove` without force. A
+  lock Claude left (`claude session … (pid N …)`) is let go of only once that process has ended.
 - **Command line** (`tui/cmdline.rs`). A first word a profile claims starts that agent with the rest
   as its prompt; `!` runs the line in a held shell; `/` is a command.
   `rl new --bg` starts an agent the same way from a shell (`cmd::new`), and files it under `--topic` by

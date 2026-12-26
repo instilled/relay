@@ -291,11 +291,13 @@ impl ListPrefs {
             self.topic_of.entry(to.to_string()).or_insert(t);
         }
         self.prune_topics();
-        self.hidden.retain(|h| h.key != from);
-        self.hidden.push(Hidden {
-            key: from.to_string(),
-            at,
-        });
+        self.hide(from, at);
+    }
+
+    /// Hides a row or a project, from `at` on.
+    pub fn hide(&mut self, key: &str, at: Timestamp) {
+        self.hidden.retain(|h| h.key != key);
+        self.hidden.push(Hidden { key: key.into(), at });
     }
 
     /// Files a row under a topic, or with `None` takes it out of its topic.

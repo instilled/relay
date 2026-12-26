@@ -46,6 +46,9 @@ pub enum Mode {
     /// `^x` twice (or `/rm`) on one of a harness's own: what to do with it,
     /// asked in the footer until a choice is taken or `esc`.
     Ask(super::remove::Ask),
+    /// `/clean`: a worktree to take away, asked in the footer until `y` or
+    /// `esc`.
+    Clean(Box<super::clean::Clean>),
 }
 
 /// `^r` under way: the line's key, what is typed, the name it had, and its
@@ -113,6 +116,10 @@ pub struct Done {
     /// The topic what was started is filed under, once it is there: under
     /// `select`'s key. A start that came to nothing has none to file.
     pub topic: Option<String>,
+    /// Rows to hide: their worktree is gone.
+    pub hide: Vec<String>,
+    /// A worktree `/clean` found it can take, to be asked about.
+    pub clean: Option<Box<super::clean::Clean>>,
 }
 
 /// How setup stands, as `setup::check` last said: what needs setting up, or
@@ -136,6 +143,8 @@ impl Done {
             carried: None,
             unsent: None,
             topic: None,
+            hide: Vec::new(),
+            clean: None,
         }
     }
 

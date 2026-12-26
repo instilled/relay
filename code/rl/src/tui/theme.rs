@@ -78,7 +78,7 @@ pub fn state(s: RunState) -> Style {
 /// A pull request: `#N` by how it stands (green open, purple merged, red
 /// closed; quiet a draft, and where nothing says), then its build: `✓`
 /// passed, `✗` failed, `◐` running; `↓✗` where one below it in its stack
-/// failed.
+/// failed; `/clean` where its worktree is done with.
 pub fn pr(p: &Shown) -> Vec<Span<'static>> {
     let number = match p.state {
         Some(State::Open) => Style::default().fg(ACCENT),
@@ -97,6 +97,9 @@ pub fn pr(p: &Shown) -> Vec<Span<'static>> {
     }
     if p.below_failed {
         out.push(Span::styled(" ↓✗", Style::default().fg(BAD)));
+    }
+    if p.clean {
+        out.push(Span::styled(" /clean", dim()));
     }
     out
 }

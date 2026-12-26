@@ -832,6 +832,9 @@ impl App {
     /// under a flash if there is one, else the one row of hints.
     pub fn foot_lines(&self, width: u16) -> Vec<Line<'static>> {
         let room = width.saturating_sub(TEXT_INDENT).max(1) as usize;
+        if let Mode::Clean(c) = &self.mode {
+            return c.offer(room).into_iter().map(Line::from).collect();
+        }
         // A word of several lines (what `/setup` did) stands on as many rows.
         let flash = || -> Vec<Line<'static>> {
             self.flashing()
@@ -1415,6 +1418,7 @@ mod tests {
             branch: Some(b.into()),
             detached: None,
             worktrees: n,
+            done: 0,
             pr: None,
             badges: vec![],
         };

@@ -293,6 +293,24 @@ The wheel and clicks move the cursor; hold shift (option on macOS) to select tex
 Where the harness refuses (`claude rm` with unpushed commits), what it said is shown and the row
 stays. Relay never passes `--discard-unpushed` or `--force-remove-worktree`.
 
+### Clean up merged worktrees
+
+A worktree that is done with says `#103 /clean` on its sessions' rows, and its project's header counts
+them (`3 worktrees · 1 merged /clean`), those with no session left too. `/clean` on the session, or on
+the header, says what it will stop and delete, and does it on `y`:
+
+- **Done with** means nothing is uncommitted and *every* branch worked on there is merged: a merged pull
+  request has the very commit the branch is on (squashed or rebased is fine), or the default branch has
+  it. With one left, `/clean` says which (`feat2 is not merged`) and leaves it all alone.
+- **It stops** the sessions in the worktree and hides them (`ctrl+o` shows them; their conversations are
+  kept), then what listens on a port from a folder in it, as `lsof` says (`node :3000`). Watchers with no
+  port, your editors and shells, and containers are left alone.
+- **It deletes** the worktree and the branches those pull requests merged. What git ignores there
+  (`.env`) is in no commit and goes for good, so it is named first.
+
+It refuses while a session there is working or open in another terminal, or another worktree is inside it, and never forces git: a
+worktree you locked stays. It needs [`gh`](https://cli.github.com) signed in to know of pull requests.
+
 ### Commands
 
 Typed on the line, run on the row under the cursor. One that doesn't apply says why and changes
@@ -310,6 +328,7 @@ complete to is lit, `↑↓` still pick the row, and the list goes once an argum
 | `/project <folder>` | add a project (`tab` completes the folder; kept in `list.projects`) |
 | `/stop` | stop a live session at once, no question |
 | `/rm` | remove the session for good, asked first |
+| `/clean` | remove the session's worktree once it is [merged](#clean-up-merged-worktrees), and stop what runs there, asked first; on a project, the next of its merged ones |
 | `/agents` `/shells` `/hidden` | show agents, shells, hidden |
 | `/group [project\|state\|topic]` | the next view, as `ctrl+s`; with a view, that one |
 | `/default <harness\|shell>` | what a line naming no harness starts (`list.default` in `config.json`) |

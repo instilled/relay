@@ -1267,7 +1267,8 @@ async fn a_pull_request_reads_as_its_number() {
 /// A `gh` that answers for the branches it knows and says in `asked` what it
 /// was asked. `trunk` has #58, passed, and is no default branch; the default,
 /// `main`, has a stack on it: `base` #102, failed, and on that `feat` #103,
-/// its build running, and on that `top` #104, passed.
+/// its build running, and on that `top` #104, passed. `old` has #90, merged
+/// with the commit in the file `merged`.
 fn stand_in_gh(root: &Path) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let (gh, asked) = (root.join("gh"), root.join("asked"));
@@ -1275,8 +1276,9 @@ fn stand_in_gh(root: &Path) -> (PathBuf, PathBuf) {
 [ "$1 $2" = "api graphql" ] || { echo "$1 $2 $3" >> ASKED; echo MERGED; exit 0; }
 said='"defaultBranchRef":{"name":"main"}'
 for a in "$@"; do
-  onto=
+  onto= was=
   case $a in
+    b[0-9]*=old) n= was='{"number":90,"commits":{"nodes":[{"commit":{"oid":"'$(cat "$(dirname "$0")/merged")'"}}]}}' ;;
     b[0-9]*=base) n=102 to=main state=FAILURE onto=feat check='"name":"test (ubuntu)","status":"COMPLETED","conclusion":"FAILURE"' ;;
     b[0-9]*=feat) n=103 to=base state=PENDING onto=top check='"name":"lint","status":"QUEUED","conclusion":null' ;;
     b[0-9]*=top) n=104 to=feat state=SUCCESS check= ;;
@@ -1289,7 +1291,7 @@ for a in "$@"; do
   [ -z "$n" ] || node='{"number":'$n',"url":"https://x/pull/'$n'","title":"title of '$n'","isDraft":false,"isCrossRepository":false,"baseRefName":"'$to'","statusCheckRollup":{"state":"'$state'","contexts":{"totalCount":1,"nodes":[{'$check'}]}}}'
   [ -z "$onto" ] || onto='{"headRefName":"'$onto'","isCrossRepository":false}'
   i=${a%%=*} i=${i#b}
-  said=$said',"from'$i'":{"nodes":['$node']},"onto'$i'":{"nodes":['$onto']}'
+  said=$said',"from'$i'":{"nodes":['$node']},"onto'$i'":{"nodes":['$onto']},"was'$i'":{"nodes":['$was']}'
 done
 echo call >> ASKED
 echo '{"data":{"repository":{'"$said"'}}}'
@@ -1371,6 +1373,124 @@ async fn a_worktrees_sessions_wear_its_branchs_pull_request_and_build() {
     app.config.badges.clear();
     app.regit();
     assert!(!shown(&app).contains("#103"), "{}", shown(&app));
+}
+
+/// The list with a worktree on `old`, all of it merged by #90, a session
+/// waiting on you in it, and an ignored `.env`; one more session in the main
+/// checkout. And the worktree.
+async fn with_merged(f: &Fixture) -> (App, PathBuf) {
+    let root = f.repo.parent().unwrap();
+    std::fs::write(f.home.config_json(), r#"{"badges": ["gh-pr"]}"#).unwrap();
+    // `argv` is where the stand-in claude says what it was run with.
+    std::fs::write(f.repo.join(".gitignore"), ".env\nargv\n").unwrap();
+    git(&f.repo, &["add", "."]);
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    git(&f.repo, &[&who[..], &["commit", "-qm", "one"]].concat());
+    let wt = root.join("old-wt");
+    git(&f.repo, &["worktree", "add", "-q", "-b", "old", wt.to_str().unwrap()]);
+    git(
+        &wt,
+        &[&who[..], &["commit", "-q", "--allow-empty", "-m", "two"]].concat(),
+    );
+    let tip = crate::git::ask(&wt, &["rev-parse", "HEAD"]).unwrap();
+    std::fs::write(root.join("merged"), tip.trim_ascii()).unwrap();
+    std::fs::write(wt.join(".env"), "KEY=1").unwrap();
+    let (gh, _) = stand_in_gh(root);
+    let mut app = list(f).await;
+    app.gh = crate::prs::Prs::by(gh);
+    let mut other = waiting(&f.repo);
+    other.id = "eeee5555".into();
+    other.session_id = "s-e".into();
+    other.name = "elsewhere".into();
+    app.set_native(vec![waiting(&wt), other]);
+    // Heard of from gh, then looked at.
+    for _ in 0..3 {
+        app.regit();
+        app.gh.idle().await;
+    }
+    app.regit();
+    (app, wt)
+}
+
+#[tokio::test]
+async fn a_merged_worktree_says_so_and_clean_takes_it_once_you_say_y() {
+    let f = fixture();
+    let (mut app, wt) = with_merged(&f).await;
+    let s = wide(&app);
+    assert!(row_of(&s, "fix the login").contains("#90 /clean"), "{s}");
+    assert!(s.contains("1 worktree · 1 merged /clean"), "{s}");
+    on(&mut app, NATIVE);
+    typed(&mut app, "/clean");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    let s = wide(&app);
+    for says in [
+        "y clean up   esc cancel",
+        &format!("removes {}", wt.display()),
+        "deletes merged old (#90)",
+        "stops fix the login",
+        "deletes for good, ignored by git: .env",
+    ] {
+        assert!(s.contains(says), "{says}: {s}");
+    }
+    // Enter is no answer, and esc is no.
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.mode, super::app::Mode::Clean(_)));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.work.is_empty() && wt.exists());
+
+    // From the project's header too.
+    let head = app.keys()[0].clone();
+    on(&mut app, &head);
+    typed(&mut app, "/clean");
+    press(&mut app, KeyCode::Enter);
+    app.finish().await;
+    press(&mut app, KeyCode::Char('y'));
+    app.finish().await;
+    assert!(wide(&app).contains("cleaned up old-wt"), "{}", wide(&app));
+    assert!(!wt.exists());
+    assert!(!app.keys().iter().any(|k| k == NATIVE), "off the list");
+    let hidden = Config::load(&f.home).unwrap().list.hidden;
+    assert_eq!(
+        hidden.iter().map(|h| &h.key).collect::<Vec<_>>(),
+        [NATIVE],
+        "hidden, not deleted"
+    );
+}
+
+#[tokio::test]
+async fn clean_refuses_where_there_is_work_and_asks_nothing_while_you_type() {
+    let f = fixture();
+    let (mut app, wt) = with_merged(&f).await;
+    let clean = |app: &mut App| {
+        typed(app, "/clean");
+        press(app, KeyCode::Enter);
+    };
+    on(&mut app, "n:claude:eeee5555");
+    clean(&mut app);
+    assert!(wide(&app).contains("this session is in none"), "{}", wide(&app));
+    on(&mut app, NATIVE);
+    clean(&mut app);
+    typed(&mut app, "y");
+    app.finish().await;
+    assert!(matches!(app.mode, super::app::Mode::List), "typing goes on");
+    assert!(wide(&app).contains("old-wt can be cleaned up"), "{}", wide(&app));
+    press(&mut app, KeyCode::Esc);
+    std::fs::write(wt.join("new.rs"), "x").unwrap();
+    clean(&mut app);
+    app.finish().await;
+    assert!(
+        wide(&app).contains("not cleaned up: new.rs is not committed"),
+        "{}",
+        wide(&app)
+    );
+    let mut busy = waiting(&wt);
+    busy.state.state = RunState::Working;
+    app.set_native(vec![busy]);
+    on(&mut app, NATIVE);
+    clean(&mut app);
+    assert!(wide(&app).contains("fix the login is still working"), "{}", wide(&app));
+    assert!(wt.exists());
 }
 
 #[tokio::test]
@@ -3996,7 +4116,7 @@ async fn slash_lists_every_command_and_typing_narrows_them() {
     assert_eq!(lit, Some("colour"), "what tab takes first");
     let s = screen(&app, 100, 40).join("\n");
     assert!(s.contains("/colour <colour>") && s.contains("to colour"), "{s}");
-    assert!(s.contains("… 12 more"), "{s}");
+    assert!(s.contains("… 13 more"), "{s}");
     typed(&mut app, "co");
     assert_eq!(menu_names(&app), (vec!["colour", "config"], Some("colour")));
     let s = shown(&app);

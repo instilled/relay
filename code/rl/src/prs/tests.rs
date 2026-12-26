@@ -21,6 +21,7 @@ fn read_one(branch: &str, from: &[serde_json::Value], onto: &[serde_json::Value]
         "defaultBranchRef": {"name": "main"},
         "from0": {"nodes": from},
         "onto0": {"nodes": onto},
+        "was0": {"nodes": []},
     }}});
     read(out.to_string().as_bytes(), &[branch])
         .expect("an answer")
@@ -40,6 +41,7 @@ fn a_pull_request_is_read_with_how_it_and_its_build_stand() {
         state: Some(state),
         build,
         below_failed: false,
+        clean: false,
     };
     use serde_json::json;
     assert_eq!(shown(json!({})), is(State::Open, Some(Build::Passed)));
@@ -153,4 +155,17 @@ fn what_goes_to_a_branch_is_read_but_for_the_forks() {
     let said = read_one("feat", &[], &[onto("api", false), onto("theirs", true)]);
     assert_eq!((said.above, said.trunk), (vec!["api".to_string()], false));
     assert!(read_one("main", &[], &[]).trunk);
+}
+
+#[test]
+fn what_is_merged_from_a_branch_is_read_with_its_commits() {
+    let out = serde_json::json!({"data": {"repository": {
+        "defaultBranchRef": {"name": "main"},
+        "from0": {"nodes": []},
+        "onto0": {"nodes": []},
+        "was0": {"nodes": [{"number": 7, "commits": {"nodes": [{"commit": {"oid": "a1"}}, {"commit": {"oid": "b2"}}]}}]},
+    }}});
+    let said = read(out.to_string().as_bytes(), &["feat"]).unwrap().remove(0);
+    let commits = vec!["a1".to_string(), "b2".into()];
+    assert_eq!(said.merged, [Merged { number: 7, commits }]);
 }

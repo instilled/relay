@@ -12,7 +12,7 @@ use super::peek::ReplyLine;
 use super::remove::{self, Removal};
 use super::slash;
 use super::theme;
-use crate::config::{Hidden, ListPrefs};
+use crate::config::ListPrefs;
 use crate::rows::{self, Context, Line, Names};
 use crate::sources::{self, Attach, Harness, Owner, Session, Source};
 use crate::spawn::{self, Start};
@@ -390,6 +390,10 @@ impl App {
             // listing.
             self.native.rows.retain(|r| sources::key_of(r) != key);
         }
+        if !d.hide.is_empty() {
+            let at = Timestamp::now();
+            self.change_prefs(|p| d.hide.iter().for_each(|k| p.hide(k, at)));
+        }
         self.reload();
         // Notes sent meanwhile are marked so in their file: the reader shows
         // them so at once.
@@ -403,6 +407,9 @@ impl App {
         // Work with nothing to say (the start's check) leaves the footer be.
         if !d.said.is_empty() {
             self.say(d.said);
+        }
+        if let Some(c) = d.clean {
+            self.ask_clean(*c);
         }
         if d.gave_up {
             self.awaiting = None;
@@ -521,10 +528,7 @@ impl App {
             Removal::Hide { key, title } => {
                 let near = self.near_keys();
                 let at = Timestamp::now();
-                self.change_prefs(|p| {
-                    p.hidden.retain(|h| h.key != key);
-                    p.hidden.push(Hidden { key: key.clone(), at });
-                });
+                self.change_prefs(|p| p.hide(&key, at));
                 self.say(format!("hid {title} · ctrl+o shows the hidden"));
                 if !self.keys().contains(&key) {
                     self.select_near(&near);

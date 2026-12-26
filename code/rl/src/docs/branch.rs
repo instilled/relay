@@ -14,9 +14,9 @@
 //! Listing only: a file on the branch is never one to read (`docs::read`),
 //! counts for no row's tag and wants no one.
 
+use crate::git::ask as git;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
@@ -46,19 +46,6 @@ pub struct Branches {
     diffs: AtomicUsize,
 }
 
-fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .arg("--no-optional-locks")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    out.status.success().then_some(out.stdout)
-}
-
 /// The branch's short name from its ref.
 fn short(r: &str) -> &str {
     r.strip_prefix("refs/remotes/origin/")
@@ -66,13 +53,9 @@ fn short(r: &str) -> &str {
         .unwrap_or(r)
 }
 
-/// HEAD's commit and the default branch's, for the checkout at `root`;
-/// none where there is no default branch or HEAD is on it.
-pub fn tips(root: &Path) -> Option<(String, String)> {
-    let head = git(root, &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])?;
-    let head = String::from_utf8_lossy(&head);
-    let mut lines = head.lines();
-    let (sha, name) = (lines.next()?.trim().to_string(), lines.next().unwrap_or("").trim());
+/// The default branch of the repository `root` is a checkout of, and its
+/// commit; none where there is none.
+pub fn default_branch(root: &Path) -> Option<(String, String)> {
     let mut args = vec!["for-each-ref", "--format=%(refname) %(symref) %(objectname)"];
     args.extend(BASES);
     let refs = git(root, &args)?;
@@ -87,9 +70,20 @@ pub fn tips(root: &Path) -> Option<(String, String)> {
     let (refname, symref, base) = BASES
         .iter()
         .find_map(|b| found.iter().find(|(r, _, o)| r == b && !o.is_empty()))?;
-    let default = short(if symref.is_empty() { refname } else { symref });
-    let on_it = name.strip_prefix("refs/heads/") == Some(default);
-    (!on_it && sha != *base).then(|| (sha, base.to_string()))
+    let name = short(if symref.is_empty() { refname } else { symref });
+    Some((name.to_string(), base.to_string()))
+}
+
+/// HEAD's commit and the default branch's, for the checkout at `root`;
+/// none where there is no default branch or HEAD is on it.
+pub fn tips(root: &Path) -> Option<(String, String)> {
+    let head = git(root, &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])?;
+    let head = String::from_utf8_lossy(&head);
+    let mut lines = head.lines();
+    let (sha, name) = (lines.next()?.trim().to_string(), lines.next().unwrap_or("").trim());
+    let (default, base) = default_branch(root)?;
+    let on_it = name.strip_prefix("refs/heads/") == Some(default.as_str());
+    (!on_it && sha != base).then_some((sha, base))
 }
 
 /// What the branch between `base` and `head` added or changed, markdown
@@ -154,6 +148,7 @@ impl Branches {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn git_in(dir: &Path, args: &[&str]) {
         let st = Command::new("git")
