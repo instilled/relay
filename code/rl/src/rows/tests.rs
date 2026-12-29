@@ -28,7 +28,6 @@ fn row(id: &str, state: RunState, cwd: &str, at: &str) -> Row {
         repo: crate::git::toplevel(Path::new(cwd)),
         docs: None,
         todo: None,
-        pid: None,
         session: crate::sources::Session {
             harness: "antigravity".into(),
             owner: crate::sources::Owner::Relay {

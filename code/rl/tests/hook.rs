@@ -561,8 +561,63 @@ fn a_turn_ends(e: &Env, config: Option<&str>) -> PathBuf {
 fn stop_hook_keeps_the_last_reply() {
     let e = Env::new();
     let replies = a_turn_ends(&e, Some(r#"{"setup": {"annotate": true}}"#));
-    let kept = replies.join(format!("claude/{}.md", std::process::id()));
-    assert_eq!(std::fs::read_to_string(kept).unwrap(), "the last reply");
+    assert_eq!(kept(&replies.join("claude")), ["the last reply"]);
+}
+
+/// What is kept under `dir`, sorted.
+fn kept(dir: &Path) -> Vec<String> {
+    let mut texts: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect();
+    texts.sort();
+    texts
+}
+
+/// A harness may end an idle session's process (Claude's background does
+/// after an hour) and carry it on in a new one when you attach: its last
+/// reply is still there to annotate, for every harness that has one.
+#[test]
+fn a_reply_outlives_its_process() {
+    for agent in ["claude", "codex", "antigravity"] {
+        for ended in [true, false] {
+            let e = Env::new();
+            std::fs::create_dir_all(e.state(agent, "s1").parent().unwrap()).unwrap();
+            std::fs::write(e.home().join("config.json"), r#"{"setup":{"annotate":true}}"#).unwrap();
+            let now = jiff::Timestamp::now();
+            // Its process, gone since.
+            let state = json!({
+                "agent": agent, "session_id": "s1", "cwd": e.work(), "state": "busy",
+                "pid": u32::MAX / 4, "started": now, "at": now,
+            });
+            std::fs::write(e.state(agent, "s1"), state.to_string()).unwrap();
+            let payload = |sid: &str, said: &str| {
+                json!({
+                    "session_id": sid, "conversationId": sid, "cwd": e.work(),
+                    "last_assistant_message": said, "transcriptPath": said,
+                })
+            };
+            let says = |event: &str, sid: &str, said: &str| {
+                let mut args = vec![agent, event];
+                if agent == "claude" {
+                    args.push("--user");
+                }
+                e.run(&args, payload(sid, said), &[]);
+            };
+            says("Stop", "s1", "the reply");
+            if ended {
+                says("SessionEnd", "s1", "");
+            }
+            // Another session's turn ends: what is swept is not this one's.
+            says("Stop", "s2", "another");
+            says("SessionStart", "s1", "");
+            assert_eq!(
+                kept(&e.home().join("replies").join(agent)),
+                ["another", "the reply"],
+                "{agent}, ended {ended}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -597,16 +652,6 @@ fn codex_threads_sharing_a_daemon_keep_separate_replies() {
         payload["last_assistant_message"] = json!(id);
         e.hook(&["codex", "Stop"], payload, &[]);
     }
-    let replies = || {
-        let mut texts: Vec<_> = std::fs::read_dir(e.home().join("replies/codex"))
-            .unwrap()
-            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
-            .collect();
-        texts.sort();
-        texts
-    };
-    assert_eq!(replies(), ["one", "two"]);
+    assert_eq!(kept(&e.home().join("replies/codex")), ["one", "two"]);
     assert!(e.state("codex", "one").exists());
-    e.hook(&["codex", "SessionEnd"], e.payload("two"), &[]);
-    assert_eq!(replies(), ["one"]);
 }

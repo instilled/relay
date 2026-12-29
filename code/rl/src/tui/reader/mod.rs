@@ -913,7 +913,7 @@ pub const NONE_KEPT: &str = "no reply kept for it yet: one shows once a turn end
 impl App {
     /// `ctrl+g` on a row: its agent's last reply in the reader, found as
     /// `rl edit` finds it (`store::replies`, by its profile's `annotate`
-    /// and its agent's pid, one older than that process none), shown as
+    /// and its session, whether its process runs or not), shown as
     /// `rl edit` shows it; the notes on it go to the row's session as mail
     /// (`send_notes`), nothing typed into its prompt.
     pub(in crate::tui) fn open_last_reply(&mut self) {
@@ -924,7 +924,6 @@ impl App {
         let profile = crate::rows::registry()
             .profile(&row.harness)
             .filter(|_| row.kind == rl_core::state::RunKind::Agent);
-        let shared = profile.is_some_and(|p| p.shared_process());
         let Some(a) = profile.and_then(|p| p.annotate.clone()) else {
             return self.say(NO_REPLIES);
         };
@@ -933,11 +932,11 @@ impl App {
         } else {
             ANNOTATE_OFF
         };
-        let Some(pid) = row.pid else {
+        let id = row.session.session_id.as_str();
+        if id.is_empty() {
             return self.say(none);
-        };
-        let thread = shared.then_some(row.session.session_id.as_str());
-        let text = match replies::reply(&self.home, &row.harness, pid, thread, &a, crate::annotate::started(pid)) {
+        }
+        let text = match replies::reply(&self.home, &row.harness, id, &a) {
             Ok(t) => t,
             Err(Unread::None) => return self.say(none),
             Err(Unread::Drift(why)) => {
@@ -951,7 +950,7 @@ impl App {
                 return self.say(said);
             }
         };
-        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, pid, thread, &text) {
+        let copy = match crate::annotate::reply_copy(&self.home, &row.harness, id, &text) {
             Ok(c) => c,
             Err(e) => return self.say(format!("its last reply could not be kept to read: {e:#}")),
         };
