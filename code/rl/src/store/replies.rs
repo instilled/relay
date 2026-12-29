@@ -1,22 +1,27 @@
 //! The last reply of each agent session that ctrl+g can open, kept by
-//! `rl hook` at the end of every turn: `replies/<agent>/<pid>.md` where the
-//! hook's payload carries the reply, `<pid>.path` (the transcript's path)
-//! where it is read from the agent's transcript. Keyed by the agent's pid,
-//! and where one process runs several sessions (`UserHooks::shared_process`,
-//! codex's daemon) by the session too: `<pid>-<sha256 of its id>.md`. The
-//! copies `rl edit` reads
-//! (`read/<agent>-<pid>-<sum>.md`) go with their session, or a week after
-//! they and their notes were last touched (`sweep_read`). All of it is
-//! yours alone: folders 0700, files 0600.
+//! `rl hook` at the end of every turn: `replies/<agent>/<session>.md` where
+//! the hook's payload carries the reply, `<session>.path` (the transcript's
+//! path) where it is read from the agent's transcript; `<session>` is the
+//! sha256 of the session's id. By the session, never its process: a harness
+//! may end an idle session's process and carry the session on in another
+//! (Claude's background does after an hour idle), and its reply is still its
+//! last. Kept `KEPT` past the turn that wrote it (`sweep`). The copies `rl
+//! edit` reads (`read/<agent>-<sum>.md`) go a week after they and their
+//! notes were last touched (`sweep_read`). All of it is yours alone: folders
+//! 0700, files 0600.
 
 use rl_core::Home;
 use rl_detect::registry::{Annotate, Reply};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+/// How long a session's last reply is kept: as long as Claude keeps a
+/// conversation to carry on, by default.
+pub const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long a read copy, and the notes on it, are kept untouched.
 pub const READ_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -45,19 +50,11 @@ pub fn read_dir(home: &Home) -> PathBuf {
     root(home).join("read")
 }
 
-/// Where the reply of agent process `pid` is kept; `thread`, the session
-/// among the several that process runs (`UserHooks::shared_process`), none
-/// where the process is the session.
-fn file(home: &Home, agent: &str, pid: u32, thread: Option<&str>, ext: &str) -> PathBuf {
-    match thread {
-        // Hashed: the hook-supplied id is always one path component.
-        Some(id) => {
-            use sha2::{Digest, Sha256};
-            let id = Sha256::digest(id.as_bytes());
-            dir(home, agent).join(format!("{pid}-{id:x}.{ext}"))
-        }
-        None => dir(home, agent).join(format!("{pid}.{ext}")),
-    }
+/// Where the last reply of `agent`'s session `id` is kept.
+fn file(home: &Home, agent: &str, id: &str, ext: &str) -> PathBuf {
+    // Hashed: the hook-supplied id is always one path component.
+    let id = Sha256::digest(id.as_bytes());
+    dir(home, agent).join(format!("{id:x}.{ext}"))
 }
 
 /// `dir` and the folders up to `replies/`, made where they are not, 0700.
@@ -74,17 +71,10 @@ pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Keeps what a turn's end says of the reply for agent process `pid` (and
-/// its session `thread`, where it runs several: `file`). False
-/// where the payload has none (an empty or missing field): nothing is written.
-pub fn record(
-    home: &Home,
-    agent: &str,
-    pid: u32,
-    thread: Option<&str>,
-    a: &Annotate,
-    payload: &Value,
-) -> io::Result<bool> {
+/// Keeps what a turn's end says of the reply for `agent`'s session `id`.
+/// False where the payload has none (an empty or missing field): nothing is
+/// written.
+pub fn record(home: &Home, agent: &str, id: &str, a: &Annotate, payload: &Value) -> io::Result<bool> {
     let (field, ext) = match &a.reply {
         Reply::Field(f) => (f, "md"),
         Reply::Transcript { path_field, .. } => (path_field, "path"),
@@ -93,63 +83,46 @@ pub fn record(
         return Ok(false);
     };
     private_dir(&dir(home, agent))?;
-    rl_core::atomic::write_private(&file(home, agent, pid, thread, ext), text.as_bytes())?;
+    rl_core::atomic::write_private(&file(home, agent, id, ext), text.as_bytes())?;
     Ok(true)
 }
 
-/// Lets go of what is kept for `pid`.
-pub fn forget(home: &Home, agent: &str, pid: u32, thread: Option<&str>) {
-    for ext in ["md", "path"] {
-        let _ = std::fs::remove_file(file(home, agent, pid, thread, ext));
-    }
+/// Whether `path` was last written over `kept` before `now`.
+fn older(path: &Path, kept: Duration, now: SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| now.duration_since(at).is_ok_and(|d| d > kept))
 }
 
-/// Removes what is kept for pids that are gone.
-pub fn sweep(home: &Home, agent: &str, alive: impl Fn(u32) -> bool) {
+/// Removes `agent`'s replies kept over `KEPT` before `now`.
+pub fn sweep(home: &Home, agent: &str, now: SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir(home, agent)) else {
         return;
     };
-    for e in entries.flatten() {
-        let path = e.path();
-        let pid = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.split('-').next()?.parse::<u32>().ok());
-        if let Some(pid) = pid
-            && !alive(pid)
-        {
+    for path in entries.flatten().map(|e| e.path()) {
+        if older(&path, KEPT, now) {
             let _ = std::fs::remove_file(path);
         }
     }
 }
 
-/// Removes the read copies (`read/<agent>-<pid>-<sum>.md`) whose session
-/// is gone (`alive` says no of its pid), or that, with the notes on them,
-/// were last touched over `READ_KEPT` before `now`; their notes go with
-/// them.
-pub fn sweep_read(home: &Home, alive: impl Fn(u32) -> bool, now: SystemTime) {
+/// Removes the read copies (`read/<agent>-<sum>.md`) that, with the notes on
+/// them, were last touched over `READ_KEPT` before `now`; their notes go
+/// with them.
+pub fn sweep_read(home: &Home, now: SystemTime) {
+    drop_read(home, |path, notes| {
+        older(path, READ_KEPT, now) && (!notes.exists() || older(notes, READ_KEPT, now))
+    });
+}
+
+/// Removes the read copies `gone` says so of (the copy, its notes' file),
+/// and their notes.
+fn drop_read(home: &Home, gone: impl Fn(&Path, &Path) -> bool) {
     let Ok(entries) = std::fs::read_dir(read_dir(home)) else {
         return;
     };
-    let stale = |p: &Path| {
-        std::fs::metadata(p)
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| now.duration_since(at).is_ok_and(|d| d > READ_KEPT))
-    };
-    for e in entries.flatten() {
-        let path = e.path();
-        if path.extension().is_none_or(|x| x != "md") {
-            continue;
-        }
-        let pid = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.rsplit('-').nth(1))
-            .and_then(|p| p.parse::<u32>().ok());
-        let notes = crate::store::notes::file_of(home, &path);
-        let gone = pid.is_some_and(|p| !alive(p));
-        let old = stale(&path) && (!notes.exists() || stale(&notes));
-        if gone || old {
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().is_some_and(|x| x == "md") && gone(&path, &crate::store::notes::file_of(home, &path)) {
             let _ = crate::store::notes::save(home, &path, &[]);
             let _ = std::fs::remove_file(&path);
         }
@@ -159,41 +132,21 @@ pub fn sweep_read(home: &Home, alive: impl Fn(u32) -> bool, now: SystemTime) {
 /// Everything under `replies/` gone, and the notes on the read copies with
 /// it (`rl setup --remove`).
 pub fn remove_all(home: &Home) -> io::Result<()> {
-    sweep_read(home, |_| false, SystemTime::now());
+    drop_read(home, |_, _| true);
     match std::fs::remove_dir_all(root(home)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
 
-/// The last reply of agent process `pid`, kept no earlier than `since`
-/// (when that process started, where it is known): one kept before is a
-/// process's that had the same pid, and is none.
-pub fn reply(
-    home: &Home,
-    agent: &str,
-    pid: u32,
-    thread: Option<&str>,
-    a: &Annotate,
-    since: Option<SystemTime>,
-) -> Result<String, Unread> {
+/// The last reply of `agent`'s session `id`.
+pub fn reply(home: &Home, agent: &str, id: &str, a: &Annotate) -> Result<String, Unread> {
     let drift = |s: &str| Unread::Drift(s.to_string());
-    let kept = file(
-        home,
-        agent,
-        pid,
-        thread,
-        match a.reply {
-            Reply::Field(_) => "md",
-            Reply::Transcript { .. } => "path",
-        },
-    );
-    let at = std::fs::metadata(&kept).and_then(|m| m.modified());
-    if let (Some(since), Ok(at)) = (since, at)
-        && at < since
-    {
-        return Err(Unread::None);
-    }
+    let ext = match a.reply {
+        Reply::Field(_) => "md",
+        Reply::Transcript { .. } => "path",
+    };
+    let kept = file(home, agent, id, ext);
     let held = match std::fs::read_to_string(&kept) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Unread::None),
@@ -254,32 +207,32 @@ mod tests {
         (t, h)
     }
 
-    /// Records a transcript with these lines for pid 7 and reads it.
+    /// Records a transcript with these lines for session 7 and reads it.
     fn read(lines: &[&str]) -> Result<String, Unread> {
         let (t, h) = home();
         let p = t.path().join("t.jsonl");
         std::fs::write(&p, lines.join("\n")).unwrap();
         let a = transcript();
-        assert!(record(&h, "agy", 7, None, &a, &json!({"transcriptPath": p})).unwrap());
-        reply(&h, "agy", 7, None, &a, None)
+        assert!(record(&h, "agy", "7", &a, &json!({"transcriptPath": p})).unwrap());
+        reply(&h, "agy", "7", &a)
     }
 
     #[test]
     fn record_field_writes_md() {
         let (_t, h) = home();
         let a = field();
-        assert!(record(&h, "claude", 3, None, &a, &json!({"last_assistant_message": "hi"})).unwrap());
-        assert_eq!(reply(&h, "claude", 3, None, &a, None), Ok("hi".into()));
-        assert!(dir(&h, "claude").join("3.md").is_file());
+        assert!(record(&h, "claude", "3", &a, &json!({"last_assistant_message": "hi"})).unwrap());
+        assert_eq!(reply(&h, "claude", "3", &a), Ok("hi".into()));
+        assert!(dir(&h, "claude").is_dir());
     }
 
     #[test]
     fn record_empty_writes_nothing() {
         let (_t, h) = home();
         let a = field();
-        assert!(!record(&h, "claude", 3, None, &a, &json!({"last_assistant_message": ""})).unwrap());
-        assert!(!record(&h, "claude", 3, None, &a, &json!({})).unwrap());
-        assert_eq!(reply(&h, "claude", 3, None, &a, None), Err(Unread::None));
+        assert!(!record(&h, "claude", "3", &a, &json!({"last_assistant_message": ""})).unwrap());
+        assert!(!record(&h, "claude", "3", &a, &json!({})).unwrap());
+        assert_eq!(reply(&h, "claude", "3", &a), Err(Unread::None));
         assert!(!dir(&h, "claude").exists());
     }
 
@@ -298,8 +251,8 @@ mod tests {
         let (_t, h) = home();
         let a = transcript();
         // The transcript is not there.
-        record(&h, "agy", 7, None, &a, &json!({"transcriptPath": "/nope/t.jsonl"})).unwrap();
-        assert!(matches!(reply(&h, "agy", 7, None, &a, None), Err(Unread::Drift(_))));
+        record(&h, "agy", "7", &a, &json!({"transcriptPath": "/nope/t.jsonl"})).unwrap();
+        assert!(matches!(reply(&h, "agy", "7", &a), Err(Unread::Drift(_))));
         // A garbage line at the end is skipped.
         let good = r#"{"source":"MODEL","type":"PLANNER_RESPONSE","content":"ok"}"#;
         assert_eq!(read(&[good, "not json"]), Ok("ok".into()));
@@ -318,8 +271,8 @@ mod tests {
         let (t, h) = home();
         let a = transcript();
         let at = t.path().join("secret-project").join("t.jsonl");
-        record(&h, "agy", 7, None, &a, &json!({"transcriptPath": at})).unwrap();
-        let Err(Unread::Drift(why)) = reply(&h, "agy", 7, None, &a, None) else {
+        record(&h, "agy", "7", &a, &json!({"transcriptPath": at})).unwrap();
+        let Err(Unread::Drift(why)) = reply(&h, "agy", "7", &a) else {
             panic!("drift");
         };
         assert_eq!(why, "its transcript does not read");
@@ -335,32 +288,14 @@ mod tests {
             ),
         ] {
             std::fs::write(&at, lines).unwrap();
-            assert_eq!(reply(&h, "agy", 7, None, &a, None), Err(Unread::Drift(want.into())));
+            assert_eq!(reply(&h, "agy", "7", &a), Err(Unread::Drift(want.into())));
         }
         let f = field();
         std::fs::create_dir_all(dir(&h, "claude")).unwrap();
-        std::fs::write(file(&h, "claude", 3, None, "md"), "").unwrap();
+        std::fs::write(file(&h, "claude", "3", "md"), "").unwrap();
         assert_eq!(
-            reply(&h, "claude", 3, None, &f, None),
+            reply(&h, "claude", "3", &f),
             Err(Unread::Drift("the kept reply is empty".into()))
-        );
-    }
-
-    /// A reply kept before the agent process started is another
-    /// process's, one that had its pid: none.
-    #[test]
-    fn reply_older_than_the_process_is_none() {
-        let (_t, h) = home();
-        let a = field();
-        record(&h, "claude", 3, None, &a, &json!({"last_assistant_message": "old"})).unwrap();
-        let later = SystemTime::now() + Duration::from_secs(60);
-        assert_eq!(reply(&h, "claude", 3, None, &a, Some(later)), Err(Unread::None));
-        let earlier = SystemTime::now() - Duration::from_secs(60);
-        assert_eq!(reply(&h, "claude", 3, None, &a, Some(earlier)), Ok("old".into()));
-        assert_eq!(
-            reply(&h, "claude", 3, None, &a, None),
-            Ok("old".into()),
-            "start unknown: kept"
         );
     }
 
@@ -368,11 +303,11 @@ mod tests {
     fn replies_are_yours_alone() {
         let (_t, h) = home();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        record(&h, "claude", 3, None, &field(), &json!({"last_assistant_message": "x"})).unwrap();
+        record(&h, "claude", "3", &field(), &json!({"last_assistant_message": "x"})).unwrap();
         assert_eq!(mode(&root(&h)), 0o700);
         assert_eq!(mode(&dir(&h, "claude")), 0o700);
-        assert_eq!(mode(&file(&h, "claude", 3, None, "md")), 0o600);
-        let copy = crate::annotate::reply_copy(&h, "claude", 3, None, "x").unwrap();
+        assert_eq!(mode(&file(&h, "claude", "3", "md")), 0o600);
+        let copy = crate::annotate::reply_copy(&h, "claude", "3", "x").unwrap();
         assert_eq!(mode(&read_dir(&h)), 0o700);
         assert_eq!(mode(&copy), 0o600);
     }
@@ -383,10 +318,10 @@ mod tests {
     }
 
     #[test]
-    fn read_copies_go_with_their_session_or_after_a_week() {
+    fn read_copies_go_after_a_week() {
         let (_t, h) = home();
         let week = READ_KEPT + Duration::from_secs(60);
-        let copy = |pid, text| crate::annotate::reply_copy(&h, "claude", pid, None, text).unwrap();
+        let copy = |text| crate::annotate::reply_copy(&h, "claude", "s", text).unwrap();
         let note = |p: &Path| {
             let q = crate::md::anchor::Quote {
                 quote: "x".into(),
@@ -398,33 +333,30 @@ mod tests {
             crate::store::notes::save(&h, p, &[crate::store::notes::Note::draft("n".into(), q, "y".into())]).unwrap();
             crate::store::notes::file_of(&h, p)
         };
-        // Alive and fresh: kept.
-        let fresh = copy(10, "fresh");
-        // Alive, a week old, no notes: gone.
-        let old = copy(10, "old");
+        // Fresh: kept.
+        let fresh = copy("fresh");
+        // A week old, no notes: gone.
+        let old = copy("old");
         age(&old, week);
-        // Alive, a week old, notes touched now: kept, with them.
-        let noted = copy(10, "noted");
+        // A week old, notes touched now: kept, with them.
+        let noted = copy("noted");
         let noted_notes = note(&noted);
         age(&noted, week);
-        // Alive, it and its notes a week old: both gone.
-        let stale = copy(10, "stale");
+        // It and its notes a week old: both gone.
+        let stale = copy("stale");
         let stale_notes = note(&stale);
         age(&stale, week);
         age(&stale_notes, week);
-        // Its session gone, fresh, with notes: both gone.
-        let dead = copy(20, "dead");
-        let dead_notes = note(&dead);
-        sweep_read(&h, |p| p == 10, SystemTime::now());
+        sweep_read(&h, SystemTime::now());
         assert!(fresh.is_file() && noted.is_file() && noted_notes.is_file());
-        for gone in [&old, &stale, &stale_notes, &dead, &dead_notes] {
+        for gone in [&old, &stale, &stale_notes] {
             assert!(!gone.exists(), "{}", gone.display());
         }
         // Read again, it is touched: kept another week.
         age(&noted, week);
         age(&noted_notes, week);
-        assert_eq!(copy(10, "noted"), noted);
-        sweep_read(&h, |_| true, SystemTime::now());
+        assert_eq!(copy("noted"), noted);
+        sweep_read(&h, SystemTime::now());
         assert!(noted.is_file());
         // `rl setup --remove`: all of it, notes too.
         remove_all(&h).unwrap();
@@ -432,40 +364,28 @@ mod tests {
     }
 
     #[test]
-    fn sweep_removes_dead_pids() {
+    fn sweep_removes_only_old_replies() {
         let (_t, h) = home();
         let a = field();
-        for pid in [1, 2] {
-            record(&h, "claude", pid, None, &a, &json!({"last_assistant_message": "x"})).unwrap();
+        for id in ["old", "new"] {
+            record(&h, "claude", id, &a, &json!({"last_assistant_message": "x"})).unwrap();
         }
-        sweep(&h, "claude", |p| p == 2);
-        assert_eq!(reply(&h, "claude", 1, None, &a, None), Err(Unread::None));
-        assert_eq!(reply(&h, "claude", 2, None, &a, None), Ok("x".into()));
+        age(&file(&h, "claude", "old", "md"), KEPT + Duration::from_secs(60));
+        age(&file(&h, "claude", "new", "md"), KEPT - Duration::from_secs(60));
+        sweep(&h, "claude", SystemTime::now());
+        assert_eq!(reply(&h, "claude", "old", &a), Err(Unread::None));
+        assert_eq!(reply(&h, "claude", "new", &a), Ok("x".into()));
     }
 
     #[test]
-    fn forget_removes_both_files() {
-        let (_t, h) = home();
-        std::fs::create_dir_all(dir(&h, "agy")).unwrap();
-        for ext in ["md", "path"] {
-            std::fs::write(file(&h, "agy", 5, None, ext), "x").unwrap();
-        }
-        forget(&h, "agy", 5, None);
-        assert_eq!(std::fs::read_dir(dir(&h, "agy")).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn one_process_keeps_a_reply_per_session_it_runs() {
+    fn each_session_keeps_its_own_reply() {
         let (_t, h) = home();
         let a = field();
         let said = |t: &str| json!({ "last_assistant_message": t });
-        record(&h, "codex", 9, Some("one"), &a, &said("first")).unwrap();
-        record(&h, "codex", 9, Some("two/.."), &a, &said("second")).unwrap();
-        assert_eq!(reply(&h, "codex", 9, Some("one"), &a, None), Ok("first".into()));
-        assert_eq!(reply(&h, "codex", 9, Some("two/.."), &a, None), Ok("second".into()));
-        assert_eq!(reply(&h, "codex", 9, None, &a, None), Err(Unread::None));
-        forget(&h, "codex", 9, Some("one"));
-        assert_eq!(reply(&h, "codex", 9, Some("one"), &a, None), Err(Unread::None));
-        assert_eq!(std::fs::read_dir(dir(&h, "codex")).unwrap().count(), 1);
+        record(&h, "codex", "one", &a, &said("first")).unwrap();
+        record(&h, "codex", "two/..", &a, &said("second")).unwrap();
+        assert_eq!(reply(&h, "codex", "one", &a), Ok("first".into()));
+        assert_eq!(reply(&h, "codex", "two/..", &a), Ok("second".into()));
+        assert_eq!(reply(&h, "codex", "three", &a), Err(Unread::None));
     }
 }

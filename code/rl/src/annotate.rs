@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// The drift check a reply that is kept but cannot be read is noticed as.
 pub const CHECK: &str = "annotate.reply";
@@ -28,16 +28,31 @@ pub const CHECK: &str = "annotate.reply";
 /// attach gives it (`annotate_env`): empty for a fresh one.
 pub(crate) const EDIT_SESSION: &str = "RL_EDIT_SESSION";
 
-/// The process that runs `agent`'s session `id`, where one process runs
-/// several (`Profile::shared_process`: codex runs the editor under its
-/// terminal, but its hooks come from its daemon): the live pid its hooks
-/// last told of for that session.
-fn shared_pid(home: &Home, agent: &str, id: &str) -> Option<u32> {
-    use crate::store::state;
-    let path = state::path(home, agent, id)?;
-    let hook = state::read(&path).ok()??;
-    hook.pid
-        .filter(|&pid| hook.agent == agent && hook.session_id == id && rl_core::pid_alive(pid))
+/// The session of `profile`'s agent process `pid`, whose prompt this runs
+/// on. Where one process runs several (`Profile::shared_process`: codex runs
+/// the editor under its terminal, its hooks under its daemon), the one its
+/// terminal was opened on (`EDIT_SESSION`). Else the one whose hooks last
+/// said `pid` is its process, Relay's own or held; else the held one this
+/// runs under (`RL_SESSION`), where that is this agent's.
+fn session_of(home: &Home, profile: &Profile, pid: u32, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    use crate::store::{sessions, state};
+    if profile.shared_process() {
+        return env(EDIT_SESSION).filter(|s| !s.is_empty());
+    }
+    let within = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let said = |path: PathBuf| state::read(&path).ok().flatten().filter(|s| s.agent == profile.name);
+    let held = within(home.sessions_dir()).map(|d| d.join(sessions::HOOK));
+    within(home.state_dir().join(&profile.name))
+        .chain(held)
+        .filter_map(said)
+        .filter(|s| s.pid == Some(pid))
+        .max_by_key(|s| s.at)
+        .or_else(|| {
+            let name = env(rl_core::SESSION_ENV).filter(|n| rl_core::is_component(n))?;
+            env(rl_core::AGENT_ENV).filter(|a| *a == profile.name)?;
+            said(home.session_dir(&name).join(sessions::HOOK))
+        })
+        .map(|s| s.session_id)
 }
 
 /// `rl edit <args>`: one argument that is a harness's prompt, the reader on
@@ -50,7 +65,7 @@ pub async fn edit(home: &Home, args: &[OsString]) -> Result<()> {
         return own();
     };
     let file = Path::new(file);
-    replies::sweep_read(home, rl_core::pid_alive, SystemTime::now());
+    replies::sweep_read(home, SystemTime::now());
     let reg = Registry::load(home).unwrap_or_else(|_| Registry::builtin());
     let table = processes();
     let found = agent_for(&reg, &table, std::process::id(), file);
@@ -60,19 +75,11 @@ pub async fn edit(home: &Home, args: &[OsString]) -> Result<()> {
     let Some(a) = profile.annotate.as_ref() else {
         return own();
     };
-    let session = std::env::var(EDIT_SESSION).unwrap_or_default();
-    let thread = profile.shared_process().then_some(session.as_str());
-    let pid = match thread {
-        Some(id) => {
-            let Some(shared) = shared_pid(home, &profile.name, id) else {
-                return own();
-            };
-            shared
-        }
-        None => pid,
+    let Some(id) = session_of(home, profile, pid, &|k| std::env::var(k).ok()) else {
+        return own();
     };
-    match replies::reply(home, &profile.name, pid, thread, a, started(pid)) {
-        Ok(text) => read_or_own(home, &profile.name, pid, thread, &text, file, |_| own()).await,
+    match replies::reply(home, &profile.name, &id, a) {
+        Ok(text) => read_or_own(home, &profile.name, &id, &text, file, |_| own()).await,
         Err(Unread::Drift(why)) => {
             notice(Noticed::new(&profile.name, None, CHECK, why));
             own()
@@ -81,49 +88,18 @@ pub async fn edit(home: &Home, args: &[OsString]) -> Result<()> {
     }
 }
 
-/// When process `pid` started, as `ps -o etime=` tells (a second early, as
-/// it counts whole seconds); none where that cannot be read.
-pub(crate) fn started(pid: u32) -> Option<SystemTime> {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "etime=", "-p", &pid.to_string()])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let secs = etime_secs(&String::from_utf8_lossy(&out.stdout))?;
-    SystemTime::now().checked_sub(Duration::from_secs(secs + 1))
-}
-
-/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`, in seconds.
-fn etime_secs(s: &str) -> Option<u64> {
-    let s = s.trim();
-    let (days, rest) = match s.split_once('-') {
-        Some((d, r)) => (d.parse::<u64>().ok()?, r),
-        None => (0, s),
-    };
-    let parts: Vec<u64> = rest.split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-    let (h, m, sec) = match parts[..] {
-        [m, s] => (0, m, s),
-        [h, m, s] => (h, m, s),
-        _ => return None,
-    };
-    Some(((days * 24 + h) * 60 + m) * 60 + sec)
-}
-
 /// The reader on `harness`'s last reply, `text`, its notes going into
 /// `file`; where it cannot be opened (the reply's copy, the store, the
 /// reader), your own editor (`own`) on `file`, as if there were no reply.
 async fn read_or_own(
     home: &Home,
     harness: &str,
-    pid: u32,
-    thread: Option<&str>,
+    id: &str,
     text: &str,
     file: &Path,
     own: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
-    let opened =
-        reply_copy(home, harness, pid, thread, text).and_then(|copy| crate::tui::editing(home, &copy, file, harness));
+    let opened = reply_copy(home, harness, id, text).and_then(|copy| crate::tui::editing(home, &copy, file, harness));
     match opened {
         Ok(app) => crate::tui::edit(app).await,
         Err(e) => {
@@ -168,21 +144,16 @@ pub(crate) fn agent_for<'a>(
     Some((named(&table.get(&pid)?.1)?, pid))
 }
 
-/// The reply of agent process `pid` kept as a file to read:
-/// `replies/read/<agent>-<pid>-<sha256[..12]>.md` (`replies::read_dir`),
-/// the sum of `thread` (its session, where `pid` runs several) and `text`.
-/// One already there is left as it is (only touched, as read now), so the
-/// notes on a reply (kept by the file's path) are found again however often
-/// ctrl+g opens it; `replies::sweep_read` lets it go with its session.
-pub(crate) fn reply_copy(home: &Home, agent: &str, pid: u32, thread: Option<&str>, text: &str) -> Result<PathBuf> {
-    // Notes are keyed by this path. Identical replies of two sessions of
-    // one process (`thread`) must not share notes, even when both say just
-    // "Done".
-    let mut digest = Sha256::new();
-    if let Some(id) = thread {
-        digest.update(id.as_bytes());
-        digest.update([0]);
-    }
+/// The last reply `text` of `agent`'s session `id` kept as a file to read:
+/// `replies/read/<agent>-<sha256[..12]>.md` (`replies::read_dir`), the sum
+/// of both. One already there is left as it is (only touched, as read now),
+/// so the notes on a reply (kept by the file's path) are found again however
+/// often ctrl+g opens it, in whatever process the session is by then;
+/// `replies::sweep_read` lets it go.
+pub(crate) fn reply_copy(home: &Home, agent: &str, id: &str, text: &str) -> Result<PathBuf> {
+    // Notes are keyed by this path. Identical replies of two sessions must
+    // not share notes, even when both say just "Done".
+    let digest = Sha256::new().chain_update(id.as_bytes()).chain_update([0]);
     let sum: String = digest
         .chain_update(text.as_bytes())
         .finalize()
@@ -190,7 +161,7 @@ pub(crate) fn reply_copy(home: &Home, agent: &str, pid: u32, thread: Option<&str
         .map(|b| format!("{b:02x}"))
         .collect();
     let dir = replies::read_dir(home);
-    let path = dir.join(format!("{agent}-{pid}-{}.md", &sum[..12]));
+    let path = dir.join(format!("{agent}-{}.md", &sum[..12]));
     if path.is_file() {
         let _ = std::fs::File::options()
             .append(true)
@@ -469,7 +440,7 @@ mod tests {
         let home = Home::at(&at);
         let prompt = tmp.path().join("claude-prompt-1.md");
         let mut ran = None;
-        read_or_own(&home, "claude", 1, None, "the reply", &prompt, |f| {
+        read_or_own(&home, "claude", "s", "the reply", &prompt, |f| {
             ran = Some(f.to_path_buf());
             Ok(())
         })
@@ -479,28 +450,58 @@ mod tests {
     }
 
     #[test]
-    fn identical_replies_of_sessions_of_one_process_keep_separate_notes() {
+    fn identical_replies_of_two_sessions_keep_separate_notes() {
         let (_tmp, home) = env_home(true);
-        let copy = |id: &str| reply_copy(&home, "codex", 42, Some(id), "Done").unwrap();
+        let copy = |id: &str| reply_copy(&home, "codex", id, "Done").unwrap();
         assert_ne!(copy("one"), copy("two"));
         assert_eq!(copy("one"), copy("one"));
     }
 
-    #[test]
-    fn a_shared_process_editor_uses_the_sessions_hook_pid() {
-        let (_tmp, home) = env_home(true);
-        let path = crate::store::state::path(&home, "codex", "first").unwrap();
+    /// What a hook said: `agent`'s session `id` in process `pid`, `ago`
+    /// seconds ago.
+    fn told(path: &Path, agent: &str, id: &str, pid: u32, ago: i64) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let now = jiff::Timestamp::now();
+        let at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(ago);
         let state = serde_json::json!({
-            "agent":"codex", "session_id":"first", "cwd":home.path(), "state":"idle",
-            "pid":std::process::id(), "started":now, "at":now
+            "agent": agent, "session_id": id, "cwd": "/w", "state": "idle", "pid": pid, "started": at, "at": at
         });
         std::fs::write(path, state.to_string()).unwrap();
-        assert_eq!(shared_pid(&home, "codex", "first"), Some(std::process::id()));
-        assert_eq!(shared_pid(&home, "codex", "other"), None);
-        assert_eq!(shared_pid(&home, "codex", ""), None);
-        assert_eq!(shared_pid(&home, "claude", "first"), None, "another agent's");
+    }
+
+    #[test]
+    fn an_editor_is_of_the_session_its_agents_process_runs() {
+        let (_tmp, home) = env_home(true);
+        let reg = Registry::builtin();
+        let none = env_of(&[]);
+        for agent in ["claude", "antigravity"] {
+            let p = reg.profile(agent).unwrap();
+            let own = |id: &str| crate::store::state::path(&home, agent, id).unwrap();
+            told(&own("other"), agent, "other", 8, 0);
+            told(&own("before"), agent, "before", 7, 60);
+            told(&own("now"), agent, "now", 7, 5);
+            assert_eq!(session_of(&home, p, 7, &none).as_deref(), Some("now"), "{agent}");
+            assert_eq!(session_of(&home, p, 9, &none), None, "{agent}");
+        }
+        // One Relay holds: by its pid, or by the environment it runs in.
+        let hook = home.session_dir("x").join(crate::store::sessions::HOOK);
+        told(&hook, "claude", "held", 20, 0);
+        let claude = reg.profile("claude").unwrap();
+        assert_eq!(session_of(&home, claude, 20, &none).as_deref(), Some("held"));
+        let env = env_of(&[("RL_SESSION", "x"), ("RL_SESSION_AGENT", "claude")]);
+        assert_eq!(session_of(&home, claude, 21, &env).as_deref(), Some("held"));
+        let agy = reg.profile("antigravity").unwrap();
+        assert_eq!(session_of(&home, agy, 21, &env), None, "another agent's");
+    }
+
+    #[test]
+    fn a_shared_process_editor_is_of_the_session_its_terminal_is_on() {
+        let (_tmp, home) = env_home(true);
+        let reg = Registry::builtin();
+        let codex = reg.profile("codex").unwrap();
+        let on = env_of(&[(EDIT_SESSION, "first")]);
+        assert_eq!(session_of(&home, codex, 7, &on).as_deref(), Some("first"));
+        assert_eq!(session_of(&home, codex, 7, &env_of(&[(EDIT_SESSION, "")])), None);
+        assert_eq!(session_of(&home, codex, 7, &env_of(&[])), None);
     }
 
     fn env_home(on: bool) -> (tempfile::TempDir, Home) {
@@ -616,19 +617,6 @@ mod tests {
         let bare = env_of(&[("VISUAL", "'/x/rl' edit")]);
         assert_eq!(editor_found(None, Some("code -w"), &bare).as_deref(), Some("code -w"));
         assert_eq!(editor_found(Some("'/x/rl' edit"), None, &bare), None);
-    }
-
-    #[test]
-    fn etime_is_read_in_seconds() {
-        assert_eq!(etime_secs("   00:05\n"), Some(5));
-        assert_eq!(etime_secs("01:02:03"), Some(3723));
-        assert_eq!(etime_secs("2-01:02:03"), Some(2 * 86400 + 3723));
-        assert_eq!(etime_secs(""), None);
-        assert_eq!(etime_secs("x:1"), None);
-        // This process started a moment ago, not in the future.
-        let s = started(std::process::id()).expect("ps reads it");
-        assert!(s <= SystemTime::now());
-        assert_eq!(started(u32::MAX), None, "no such process");
     }
 
     /// claude under codex, `rl edit` under claude through a shell.

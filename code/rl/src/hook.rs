@@ -209,9 +209,8 @@ async fn hook_event(home: &Home, words: &Words) {
             .flatten()
             .filter(|k| !matches!(target, Target::Held(_)) || k.session_id == word.session_id);
         // The turn's end of an agent whose last reply ctrl+g opens (its
-        // profile's `annotate`) keeps that reply for the agent's pid, where
-        // ctrl+g annotate is on; what is kept of gone sessions is swept
-        // either way.
+        // profile's `annotate`) keeps that reply for the session, where
+        // ctrl+g annotate is on; old ones are swept either way.
         let turn_end = registry
             .profile(&words.agent)
             .and_then(|p| p.annotate.as_ref())
@@ -225,26 +224,22 @@ async fn hook_event(home: &Home, words: &Words) {
                 )
             });
         let keep = recording(home, turn_end);
-        let pid = if known.as_ref().is_none_or(|k| k.pid.is_none()) && (hooks.asks_pid(&words.event) || keep.is_some())
-        {
+        if turn_end.is_some() {
+            if let Some(a) = keep {
+                let _ = replies::record(home, &words.agent, &word.session_id, a, &payload);
+            }
+            let now = std::time::SystemTime::now();
+            replies::sweep(home, &words.agent, now);
+            replies::sweep_read(home, now);
+        }
+        // A session carried on in a new process has the pid of its old one
+        // until it is asked again.
+        let pid_known = known.as_ref().and_then(|k| k.pid).is_some_and(rl_core::pid_alive);
+        let pid = if !pid_known && (hooks.asks_pid(&words.event) || keep.is_some()) {
             agent_pid(&registry, &words.agent).await
         } else {
             None
         };
-        // Ended forgets only with a known pid; sweep covers the rest.
-        let kept_pid = known.as_ref().and_then(|k| k.pid).or(pid);
-        let thread = hooks.shared_process.then_some(word.session_id.as_str());
-        if turn_end.is_some() {
-            if let (Some(a), Some(kept_pid)) = (keep, kept_pid) {
-                let _ = replies::record(home, &words.agent, kept_pid, thread, a, &payload);
-            }
-            replies::sweep(home, &words.agent, rl_core::pid_alive);
-            replies::sweep_read(home, rl_core::pid_alive, std::time::SystemTime::now());
-        } else if let Some(kept_pid) = kept_pid
-            && told == Told::Ended
-        {
-            replies::forget(home, &words.agent, kept_pid, thread);
-        }
         let heard = hear(hooks, &words.event, word, known, pid, Timestamp::now());
         match heard {
             Heard::Ended => match std::fs::remove_file(&path) {

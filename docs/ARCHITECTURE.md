@@ -83,8 +83,8 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
 | `sessions/<name>/nudged` | when Relay last typed a mail nudge into a held session |
 | `notes/<project>-<hash>/<path>.json` | your notes on a file in the reader, by its path inside its checkout (every worktree of a repo shares them; outside git, `notes/<sha256 of path>.json`): draft, sent or resolved, each with the text it is on |
 | `wrote/<agent>/<id>.json`, `sessions/<name>/wrote.json` | the markdown a session wrote (its hooks) or asked you to read (`show`), newest first |
-| `replies/<agent>/<pid>.md` | the agent's last reply, written by its end-of-turn hook for `rl edit` only while `setup.annotate` is on (agy: `<pid>.path`, where its transcript is, the one place Relay reads a harness's own file); removed when the session ends or its pid is gone. 0700/0600; `rl setup --remove` deletes `replies/` |
-| `replies/read/<agent>-<pid>-<sha256[..12]>.md` | the copy of a reply the reader opens (its notes kept by this path); removed, with its notes, once the agent's pid is gone, or when it and its notes were last touched over 7 days ago (`replies::sweep_read`, at each turn's end and each `rl edit`) |
+| `replies/<agent>/<sha256 of session id>.md` | the session's last reply, written by its end-of-turn hook for `rl edit` only while `setup.annotate` is on (agy: `â€¦.path`, where its transcript is, the one place Relay reads a harness's own file). By the session, not its process: a harness may end an idle session's process and carry it on in another (Claude's background does after an hour). Removed 30 days after it was written (`replies::sweep`, at each turn's end). 0700/0600; `rl setup --remove` deletes `replies/` |
+| `replies/read/<agent>-<sha256[..12]>.md` | the copy of a reply the reader opens, by its session and text (its notes kept by this path); removed, with its notes, when both were last touched over 7 days ago (`replies::sweep_read`, at each turn's end and each `rl edit`) |
 | `read.json` | each file you have read in the reader, as it stood (its last change) then |
 | `todo.json` | your to-dos (`store/todo.rs`): what, when it is due, the project and the session it was formed from, and which harness's agent added it; done ones go after 7 days. A file that does not read is said, never written over |
 | `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them), `reader.groups` (an ordered list of `{"name", "match": [regex], "quiet"}` over the same path: a file is the first group's whose regex matches, after `ignore`, else the implicit `rest`'s; names unique, not empty, not `all`; a `rest` entry takes `quiet` only, a `match` on it is an error; a bad regex is skipped and said as `ignore`'s are; none, or `rest` alone: one list, no tabs, no group named). Strict: an unknown field (`reader.plans`, or one in a group, too) is an error; `$schema` alone is allowed, kept, never added |
@@ -149,12 +149,12 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
 - **Annotate** (`annotate.rs`, `rl edit <args>`). `ctrl+g` in Claude, Codex or agy runs the harness's
   editor, set to `rl edit`: Claude's `env.VISUAL` (user settings and Relay's held `--settings`), the
   others' variable in the terminals Relay starts or attaches (`annotate_env`). A file that matches a
-  profile's `annotate.prompt`, given alone, and whose agent has a recorded reply no older than the agent
-  process (`ps -o etime=`, against pid reuse) opens that reply in the reader alone (`tui::edit`); `s`
+  profile's `annotate.prompt`, given alone, and whose session has a recorded reply opens that reply in the reader alone (`tui::edit`); `s`
   writes `> quote` and the notes into the file, `q` leaves it. On the list, `ctrl+g` on a row opens
-  the same reply (`App::open_last_reply`): its agent's pid is what its hooks last said
-  (`HookState::pid`, `Row::pid`), its reply found by its profile's `annotate` as `rl edit` finds it,
-  the pid-reuse guard included; the header is `rl edit`'s, `t`/`w` are refused, and `s` mails the
+  the same reply (`App::open_last_reply`): its reply is found by its session and its
+  profile's `annotate`, whether a process of it runs or not. `rl edit` knows its session by the agent
+  process it runs under (`session_of`: the hooks' word with that pid, else `RL_SESSION`'s; for Codex
+  `RL_EDIT_SESSION`). The header is `rl edit`'s, `t`/`w` are refused, and `s` mails the
   notes to the row's session (`notes::reply_mail_text`), nothing typed into its prompt. Anything else (`+12 file`, two files,
   `-x`) goes to your own editor with every argument, its exit status `rl edit`'s: `$RL_EDITOR`, the
   `VISUAL` setup replaced (`setup.editor_was`), the shell editor setup found where there was none

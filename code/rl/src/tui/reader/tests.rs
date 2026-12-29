@@ -752,7 +752,7 @@ fn editing(f: &Fixture) -> (App, PathBuf) {
 
 /// `rl edit` as `harness`'s ctrl+g starts it.
 fn editing_as(f: &Fixture, harness: &str) -> (App, PathBuf) {
-    let reply = crate::annotate::reply_copy(&f.home, harness, std::process::id(), None, &doc()).unwrap();
+    let reply = crate::annotate::reply_copy(&f.home, harness, "s-1", &doc()).unwrap();
     let into = f.repo.parent().unwrap().join(format!("{harness}-prompt-1.md"));
     if !into.exists() {
         std::fs::write(&into, "typed").unwrap();
@@ -1009,35 +1009,22 @@ async fn edit_drafts_kept_for_same_reply_path() {
     assert_eq!(n.len(), 1);
     assert_eq!((n[0].text.as_str(), n[0].state), ("keep me", notes::State::Draft));
     // Another reply is another file.
-    let other = crate::annotate::reply_copy(&f.home, "claude", std::process::id(), None, "a new reply").unwrap();
+    let other = crate::annotate::reply_copy(&f.home, "claude", "s-1", "a new reply").unwrap();
     assert_ne!(std::fs::canonicalize(other).unwrap(), path);
 }
 
 /// The row's key in `list`.
 const ROW: &str = "n:claude:ab12cd34";
 
-/// `setup.annotate` on or off; the row's session's hooks said its agent is
-/// this process, and kept `reply` as its last where there is one.
+/// `setup.annotate` on or off; the row's session kept `reply` as its last
+/// where there is one. No process of it runs, as of one its harness put to
+/// sleep.
 fn kept_reply(f: &Fixture, annotate: bool, reply: Option<&str>) {
     std::fs::write(
         f.home.config_json(),
         format!(r#"{{"badges": [], "setup": {{"annotate": {annotate}}}}}"#),
     )
     .unwrap();
-    let pid = std::process::id();
-    let now = Timestamp::now();
-    let state = crate::store::state::HookState {
-        agent: "claude".into(),
-        session_id: "s-1".into(),
-        cwd: f.repo.clone(),
-        state: crate::store::state::Said::Idle,
-        detail: None,
-        pid: Some(pid),
-        transcript_path: None,
-        started: now,
-        at: now,
-    };
-    crate::store::state::write(&crate::store::state::path(&f.home, "claude", "s-1").unwrap(), &state).unwrap();
     if let Some(text) = reply {
         let a = crate::rows::registry()
             .profile("claude")
@@ -1046,7 +1033,7 @@ fn kept_reply(f: &Fixture, annotate: bool, reply: Option<&str>) {
             .clone()
             .unwrap();
         let payload = serde_json::json!({ "last_assistant_message": text });
-        assert!(crate::store::replies::record(&f.home, "claude", pid, None, &a, &payload).unwrap());
+        assert!(crate::store::replies::record(&f.home, "claude", "s-1", &a, &payload).unwrap());
     }
 }
 
@@ -1061,7 +1048,6 @@ async fn ctrl_g_on_a_row_reads_its_last_reply_and_s_mails_the_notes_to_it() {
     kept_reply(&f, true, Some("# Done\n\nThe login is fixed.\n"));
     let mut app = list(&f);
     app.select(Some(ROW.into()));
-    assert_eq!(app.rows[0].pid, Some(std::process::id()), "its hooks' pid");
     ctrl(&mut app, 'g');
     let r = app.reader.as_ref().expect("the reader");
     assert!(
