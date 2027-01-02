@@ -404,6 +404,11 @@ when nobody is attached and nothing was typed lately); the others read it when t
 `send` says which. The [messaging guide](docs/messaging.md) has how it works and more
 use cases.
 
+For work that takes many sessions, one of them can run it: `rl topic coordinate <topic> <session>` makes
+a session the topic's coordinator, which starts the others, hears when each finishes or needs you, and
+closes them, 6 open at a time. See
+[A coordinator and its workers](docs/messaging.md#a-coordinator-and-its-workers).
+
 Agents can also use `send_same_project`, which reaches only sessions in their own project. Allow that
 one tool and they message each other there without asking you, while `send` still asks: see
 [Allow messages within a project](docs/messaging.md#allow-messages-within-a-project).
@@ -417,6 +422,9 @@ rl attach <name>                     # ctrl+\ detaches
 rl stop <name>                       # close a running session
 rl rm <name>                         # remove one that is not running
 rl color <session> <name|#rrggbb|none>   # a held name, or a row key (n:claude:<id>, o:claude:<id>)
+rl topic coordinate <topic> <session>   # the session runs the topic: starts the others and hears of them
+rl topic status|pause|resume|end <topic> # how it stands; start and tell nothing for now; no coordinator any more
+rl topic limit <topic> <n>           # how many workers may be open at once (6)
 rl setup [--yes | --check | --remove] [--harness H]
 rl report [WORDS] [--no-doctor] [--dry-run | --dismiss]   # report a bug or a harness change, only on your yes
 rl update [--check]                  # install the latest release now (or only say if one is out)

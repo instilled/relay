@@ -39,6 +39,8 @@ own, so you can allow `todo_add` and `todo_list` [without a prompt](#allow-messa
 and still be asked about `todo_delete`. Where Relay cannot tell an agent's session (Antigravity in
 your own terminal), it passes its own address (`from`), else the to-do names only its project.
 
+Seven are for a [topic with a coordinator](#a-coordinator-and-its-workers).
+
 A message is a file under `~/.relay/mail/` and waits there until the recipient calls `inbox`. How
 the recipient learns of it depends on its harness, and `send` says honestly which: `· it will see
 it now` only where something wakes it now.
@@ -151,6 +153,54 @@ and a Codex thread by the id Codex puts on the call. Any other sender (Antigravi
 terminal) passes `from`, and is refused unless its `rl mcp` runs in that session's project. Where
 Relay cannot tell, it refuses and says to use `send`. A message to another project is refused, not
 turned into a `send`.
+
+## A coordinator and its workers
+
+A piece of work that takes many sessions can have one of them run it. Give a
+[topic](../README.md#from-the-shell) a coordinator:
+
+```sh
+rl topic coordinate moonbase <session>   # its address, as rl ls shows it
+```
+
+Relay mails that session its job. Tell it what the topic is for, and write that in
+`~/.relay/topics/moonbase/brief.md`, which every worker gets. From then on it starts the other sessions, its
+workers, of any harness; those already filed under the topic are its workers too. You talk to it, or to
+any worker, as to any session.
+
+| tool | who | does |
+| --- | --- | --- |
+| `topic_start(task, harness?, name?, cwd?, branch?)` | coordinator | starts a worker on a task, with the brief and the memory; `branch` gives it a new branch in a new worktree (`<repository>/.claude/worktrees/<branch>`). It cannot pass the harness any flags. |
+| `topic_status` | all | the topic's sessions: harness, mark, state, open pull request, folder; and what is queued |
+| `topic_read(session)` | coordinator | a worker's last reply where Relay keeps it (ctrl+g annotate on), else what it shows now |
+| `topic_mark(session, mark, note?)` | coordinator | `done`, `review` (you have to decide something) or `open`. `done` is refused while the worker's branch has an open pull request, as far as `gh` says. |
+| `topic_stop(session)` | coordinator | stops a worker, or drops a queued one; never removes it |
+| `topic_memory(text?)` | all read, the coordinator writes | what must outlive its conversation |
+| `send_same_topic(to, text)` | all | `send`, but refused outside the topic; `to` may be `coordinator` |
+
+- **Reports.** When a worker finishes a turn, needs you, or ends, Relay mails the coordinator, from
+  `relay`, and wakes it as any mail does. What happens within 5 seconds is one mail. A turn in which the
+  worker wrote to the coordinator itself is not reported, nor is a worker marked `done` or `review`.
+  Antigravity has no hook for a question it asks you, so that is not reported. A session that is killed,
+  or crashes, fires no hook: it is noticed at the topic's next report.
+- **The limit.** At most 6 workers are open at once, idle ones too (`rl topic limit <topic> <n>`). More
+  are queued, and start as the coordinator marks others `done` or `review`, or they end. Mail to a closed
+  worker opens it again where there is a place. You can file more under the topic yourself.
+- **Workers among themselves** may exchange 20 messages; then the coordinator is told, and a message from
+  it or you lets them go on.
+- **Who is the coordinator** is never taken on a session's word. Relay tells a Claude by its environment,
+  a Codex thread by its calls, and any session it holds. An Antigravity in your own terminal cannot be
+  told from another, so it can be a worker but not the coordinator: start it with Relay. This is about
+  the tools: an agent you let run any shell command can run `rl` as you can.
+
+`rl topic status <topic>` shows how it stands. `pause` starts nothing more and leaves the coordinator
+alone until `resume`; `end` takes the coordinator, the brief, the memory and the log away. Neither stops
+a session.
+
+To have it work without asking you, allow these as [above](#allow-messages-within-a-project):
+`send_same_topic` and `topic_status` for the workers, and for the coordinator the other `topic_*` tools
+as well. `topic_start` starts agents, with the permissions your own settings give any session, so allow
+it knowingly.
 
 ## Use cases
 

@@ -759,6 +759,35 @@ async fn done_waits_for_no_open_pull_request() {
 }
 
 #[test]
+fn a_claude_carried_on_from_the_list_is_the_same_coordinator_and_the_same_worker() {
+    let w = World::new();
+    w.worker("claude", "w1");
+    w.boss("topic_mark", json!({ "session": "w1", "mark": "review" }))
+        .unwrap();
+    for was in ["boss", "w1"] {
+        let claude = w.all[0];
+        let start = h::Start {
+            cwd: w.work.clone(),
+            resume: Some(was.into()),
+            ..Default::default()
+        };
+        let h::Started::Background(id) = claude.start(&start).unwrap() else {
+            unreachable!()
+        };
+        topic::carried(w.home(), claude, was, &id);
+    }
+    let t = w.topic();
+    assert_eq!(t.coordinator.as_deref(), Some("s-claude-1"));
+    assert_eq!(t.workers["s-claude-2"].mark, Mark::Review);
+    let s = w.by(By::Id("claude", "s-claude-1"), "topic_status", json!({})).unwrap();
+    assert!(s.starts_with("you coordinate it"), "{s}");
+    let e = w
+        .by(By::Id("claude", "s-claude-2"), "topic_start", json!({ "task": "x" }))
+        .unwrap_err();
+    assert!(e.contains("the coordinator's"), "{e}");
+}
+
+#[test]
 fn relay_is_nobodys_name() {
     let w = World::new();
     let e = w

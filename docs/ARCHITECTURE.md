@@ -87,6 +87,7 @@ reads the state file (by its mtime, as drift's) and says `updated to relay â€¦ Â
 | `replies/read/<agent>-<sha256[..12]>.md` | the copy of a reply the reader opens, by its session and text (its notes kept by this path); removed, with its notes, when both were last touched over 7 days ago (`replies::sweep_read`, at each turn's end and each `rl edit`) |
 | `read.json` | each file you have read in the reader, as it stood (its last change) then |
 | `todo.json` | your to-dos (`store/todo.rs`): what, when it is due, the project and the session it was formed from, and which harness's agent added it; done ones go after 7 days. A file that does not read is said, never written over |
+| `topics/<slug>/` | a topic with a coordinator (`store/topic.rs`), and only such a one: `topic.json` (the coordinator, the workers by mail key with their marks, the queue, the starts under way, the limit), `brief.md` (yours), `memory.md` (the coordinator's), `log.jsonl`, `events/` (what hooks told, not dealt with yet), `settling` and `again` (see "Coordinated topics"). `<slug>.lock` beside it. 0700. What the list groups by stays `topic_of` in `config.json`; `topic::file` changes both |
 | `config.json` | harnesses, badges, declined setup, list prefs (grouping, toggles, order, hidden, pins, names, colours), `keys` (`detach`, `read`, `back`), `reader.ignore` (regexes over a path from its checkout's root that a session's markdown is never to read by; default `^\.[^/]+/` and `(^|/)CHANGELOG\.md$`; yours replace them), `reader.groups` (an ordered list of `{"name", "match": [regex], "quiet"}` over the same path: a file is the first group's whose regex matches, after `ignore`, else the implicit `rest`'s; names unique, not empty, not `all`; a `rest` entry takes `quiet` only, a `match` on it is an error; a bad regex is skipped and said as `ignore`'s are; none, or `rest` alone: one list, no tabs, no group named). Strict: an unknown field (`reader.plans`, or one in a group, too) is an error; `$schema` alone is allowed, kept, never added |
 | `config.schema.json` | the JSON Schema of `config.json` (`schema::json`, `additionalProperties: false`), written by `rl setup` and by the list's start where missing or stale |
 | `config.md` | the guide an agent reads to change `config.json` (`config_guide::text`: rules, recipes, the key reference from `schema::TOP`); `/config` points it here. Written with the schema, at the same moments (byte compare) |
@@ -312,7 +313,9 @@ for your to-do list `todo_add(text, when?)` (from the caller's session and proje
 `todo_edit(id, text?, when?)`, `todo_done(id, done?)` and `todo_delete(id)` (a tool each, as a
 harness allows one by its name),
 and for the reader `notes(path)` (a file's sent, unresolved ones), `show(path, note?)` (a file to
-read, on the caller's row) and `resolve(id, reply?)`.
+read, on the caller's row) and `resolve(id, reply?)`;
+and for a topic with a coordinator `topic_start`, `topic_status`, `topic_read`, `topic_mark`,
+`topic_stop`, `topic_memory` and `send_same_topic` (see "Coordinated topics").
 The caller is `RL_SESSION` under a held session, else the harness's answer (`Harness::caller`), else
 the `from` / `as` it passes. `send` writes a file under `mail/<key>/`, then asks the recipient's
 harness to `notify` and says what came of it (`mcp::deliver`, which the reader's `s` uses too). `inbox` claims files by rename and moves them to
@@ -328,6 +331,34 @@ the caller is never taken on its word (`Server::proven`): its environment, else 
 on the call (`Harness::call_from`: Codex's `_meta.threadId`), else `from` only where the server runs in
 that session's project. `rl setup` keeps the approvals you set on Codex's entry. A new `rl` build is taken between requests without
 a new `initialize` (see "A new build" under Processes).
+
+## Coordinated topics
+
+One session of a topic can coordinate it (`rl topic coordinate`, `coordinate.rs`); the others are its
+workers. There is no daemon: what has to happen is done by `rl topic settle <slug>` (`settle.rs`), which
+a hook starts.
+
+- **A hook tells.** After writing its state, a hook whose session is in such a topic (`mcp::own_keys`,
+  `topic::of`) leaves an event, `turn-ended`, `needs` or `ended`, and starts `settle` in a session of its
+  own with no stdio (`topic::settle_soon`), so it outlives the hook, its timeout and its terminal, and
+  holds no pipe the harness waits on. An end of turn kept going by mail (`news`) is none. With no
+  `topics/` all this is one look.
+- **`settle` acts.** One at a time (`settling`, an `flock`); others leave `again` and go. It waits 5 s for
+  more, files the sessions the list has in the topic and its files do not (`topic::reconcile`), mails the
+  coordinator one report from `relay`, and only then deletes the events: killed midway it may tell
+  something twice, never lose it. What the coordinator does is reported to nobody, so no report causes
+  one. Then it starts what is queued. Paused, or with the coordinator gone, events stay.
+- **A place before a start.** `worker::take` adds to `starting` under the topic's lock, so starts at once
+  never pass the limit; it becomes the worker once the session is there, and is given back where the
+  start fails or its process is gone (`topic::interrupted`).
+- **Carried on.** Every read of `topic.json` resolves its keys by `mail::now`, so a Claude woken as a new
+  session keeps its role and mark. While it is being woken (`.telling` in its mail folder) what its hooks
+  say of its end waits.
+- **Roles** (`mcp/topic_tools.rs`). The coordinator's tools need the caller proven: its environment or
+  the id on its call, never `from`. A harness whose own sessions neither tells (`Harness::tells_caller`)
+  cannot coordinate unless Relay holds the session.
+- **Locks.** Where both are needed, `config.json`'s is taken before a topic's, and neither is held while
+  a harness is asked.
 
 ## Setup and drift
 
