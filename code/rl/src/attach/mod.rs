@@ -10,6 +10,7 @@
 //! goes in the window title, which it cannot paint over.
 
 pub mod held;
+mod keyboard;
 pub mod native;
 
 use crate::keys::CtrlKey;
@@ -279,13 +280,7 @@ pub(crate) fn dim(s: &str) -> String {
     format!("\r\n\x1b[2m{s}\x1b[0m\r\n")
 }
 
-/// Aborts a spawned task when dropped, so it never outlives its owner. The
-/// stdin-forwarding task is parked in a blocking read that `abort()` can't
-/// preempt mid-syscall, so this is best-effort: it stops the task from being
-/// polled (and thus from ever sending again) as soon as the attach returns,
-/// closing the window where a stale reader could steal a byte meant for the
-/// next `EventStream` — but on some platforms the underlying blocking thread
-/// may still be parked in the OS read a moment longer.
+/// Aborts a spawned task when dropped, so it never outlives its owner.
 pub(crate) struct AbortOnDrop<T>(pub(crate) tokio::task::JoinHandle<T>);
 
 impl<T> Drop for AbortOnDrop<T> {

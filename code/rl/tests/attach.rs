@@ -1,4 +1,4 @@
-//! The attach loop against a real `rl-session` holder, with in-memory stdin/stdout.
+//! The attach loop against a real `rl-session` holder, with keys and stdout in memory.
 
 use rl::attach::held::{View, drive};
 use rl::attach::{Ended, Watch};
@@ -9,7 +9,6 @@ use rl_core::Home;
 use rl_session::client::Session;
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
 
 fn session_bin() -> Option<PathBuf> {
@@ -75,7 +74,7 @@ fn watch() -> Watch {
 
 async fn run(meta: &Meta, typed: &[&[u8]], sizes: &[(u16, u16)], size: Option<(u16, u16)>) -> Run {
     let (hello, session) = Session::attach_screen(&meta.socket).await.unwrap();
-    let (mut stdin_w, stdin_r): (DuplexStream, DuplexStream) = tokio::io::duplex(4096);
+    let (typed_tx, typed_rx) = mpsc::channel(8);
     let (sizes_tx, sizes_rx) = mpsc::channel(8);
     let typed: Vec<Vec<u8>> = typed.iter().map(|t| t.to_vec()).collect();
     let sizes = sizes.to_vec();
@@ -86,11 +85,11 @@ async fn run(meta: &Meta, typed: &[&[u8]], sizes: &[(u16, u16)], size: Option<(u
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         for t in typed {
-            stdin_w.write_all(&t).await.unwrap();
+            typed_tx.send(t).await.unwrap();
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
-        drop((stdin_w, sizes_tx));
+        drop((typed_tx, sizes_tx));
     });
     let mut out = Vec::new();
     let view = View {
@@ -102,7 +101,7 @@ async fn run(meta: &Meta, typed: &[&[u8]], sizes: &[(u16, u16)], size: Option<(u
     };
     let ended = tokio::time::timeout(
         Duration::from_secs(15),
-        drive(session, &hello, stdin_r, &mut out, sizes_rx, view),
+        drive(session, &hello, typed_rx, &mut out, sizes_rx, view),
     )
     .await
     .expect("came back")
@@ -216,10 +215,10 @@ async fn an_ended_session_whose_holder_lingers_is_attached_to_and_the_exit_file_
     // Its last screen stays up until the detach key, typed a while in.
     const HOLD: Duration = Duration::from_millis(800);
     let r = {
-        let (mut keys, stdin) = tokio::io::duplex(64);
+        let (keys, stdin) = mpsc::channel(1);
         tokio::spawn(async move {
             tokio::time::sleep(HOLD).await;
-            keys.write_all(b"\x1c").await.unwrap();
+            keys.send(b"\x1c".to_vec()).await.unwrap();
             tokio::time::sleep(Duration::from_secs(30)).await;
             drop(keys);
         });

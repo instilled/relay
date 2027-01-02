@@ -25,7 +25,7 @@ use rl_session::backend::{self, Spawned, Spec};
 use rl_session::exit::Exit;
 use std::path::Path;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
 /// How long a hung-up command has to end before it is killed.
@@ -201,17 +201,7 @@ async fn run(what: Run<'_>, name: &str, watch: Watch) -> Result<Back> {
 
     let (keys_tx, keys) = mpsc::channel::<Vec<u8>>(64);
     let stop_keys = keys_tx.clone();
-    // As in `attach()`: aborted on the way out, so it never races the
-    // panel's own reader for stdin.
-    let _keys = AbortOnDrop(tokio::spawn(async move {
-        let mut stdin = tokio::io::stdin();
-        let mut buf = [0u8; 4096];
-        while let Ok(n @ 1..) = stdin.read(&mut buf).await {
-            if keys_tx.send(buf[..n].to_vec()).await.is_err() {
-                break;
-            }
-        }
-    }));
+    let _keyboard = super::keyboard::Keyboard::stdin(keys_tx).context("reading the keyboard")?;
     let (sizes_tx, sizes) = mpsc::channel::<(u16, u16)>(4);
     let _sizes = AbortOnDrop(tokio::spawn(async move {
         while winch.recv().await.is_some() {
