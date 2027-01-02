@@ -641,6 +641,11 @@ pub trait Harness: Send + Sync {
     fn call_from(&self, _meta: &serde_json::Value) -> Option<String> {
         None
     }
+    /// Whether `caller` or `call_from` tells which session of its own a call
+    /// is from. One Relay holds is always told, by what Relay gave it.
+    fn tells_caller(&self) -> bool {
+        false
+    }
     /// How it stands against what Relay uses of it; what is off is drift,
     /// noticed as it is found.
     fn check(&self) -> Compat;

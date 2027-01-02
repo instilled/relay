@@ -201,6 +201,14 @@ impl Harness for StandIn {
         self.inner.caller(env)
     }
 
+    fn call_from(&self, meta: &serde_json::Value) -> Option<String> {
+        self.inner.call_from(meta)
+    }
+
+    fn tells_caller(&self) -> bool {
+        self.inner.tells_caller()
+    }
+
     fn annotate(&self) -> Option<&rl_detect::registry::Annotate> {
         self.inner.annotate()
     }

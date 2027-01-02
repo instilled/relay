@@ -183,7 +183,7 @@ impl Topic {
 
     /// The session `key` in the topic: a worker, unless it coordinates it.
     /// One already in it stays as it is.
-    fn add(&mut self, key: &str, harness: &str) {
+    pub fn add(&mut self, key: &str, harness: &str) {
         if !self.has(key) {
             self.workers.insert(key.into(), Worker::new(harness));
         }
@@ -345,7 +345,11 @@ pub fn end(home: &Home, slug: &str) -> io::Result<bool> {
         let gone = home.topics_dir().join(format!(".{slug}.{}", std::process::id()));
         std::fs::rename(&dir, &gone)?;
         std::fs::remove_dir_all(&gone).map(|()| true)
-    })?
+    })??;
+    // With none left `topics/` goes too, so a hook has nothing to look into.
+    let _ = std::fs::remove_file(dir.with_file_name(format!("{slug}.lock")));
+    let _ = std::fs::remove_dir(home.topics_dir());
+    Ok(true)
 }
 
 /// Appends a line to the topic's log: when, what was done, and `more`. One
@@ -575,16 +579,16 @@ pub fn forget(home: &Home, key: &str) {
     }
 }
 
-/// The starts under way that will come to nothing, taken out of the topic:
-/// their places are free. The process of one is gone, or its session (`row`)
-/// was never listed.
-pub fn interrupted(t: &mut Topic, now: Timestamp) -> Vec<Starting> {
-    let (over, going) = std::mem::take(&mut t.starting).into_iter().partition(|s| match s.row {
-        Some(_) => now.duration_since(s.since) > UNLISTED,
-        None => !rl_core::pid_alive(s.pid),
-    });
-    t.starting = going;
-    over
+/// The starts under way that will come to nothing: the process of one is
+/// gone, or its session (`row`) was never listed.
+pub fn interrupted(t: &Topic, now: Timestamp) -> Vec<&Starting> {
+    t.starting
+        .iter()
+        .filter(|s| match s.row {
+            Some(_) => now.duration_since(s.since) > UNLISTED,
+            None => !rl_core::pid_alive(s.pid),
+        })
+        .collect()
 }
 
 /// Left in the topic's folder by `settle_soon`: who is settling it already

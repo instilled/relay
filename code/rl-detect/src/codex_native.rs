@@ -351,6 +351,10 @@ impl Harness for Codex {
         (!id.is_empty()).then(|| id.to_string())
     }
 
+    fn tells_caller(&self) -> bool {
+        true
+    }
+
     fn annotate(&self) -> Option<&crate::registry::Annotate> {
         self.profile.annotate.as_ref()
     }

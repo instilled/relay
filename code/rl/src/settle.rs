@@ -15,6 +15,7 @@ use crate::rows::registry;
 use crate::sources::{self, Source};
 use crate::store::topic::{self, Event, Kind, Mark, Topic};
 use crate::store::{mail, replies, sessions};
+use crate::worker;
 use anyhow::Result;
 use jiff::Timestamp;
 use rl_core::Home;
@@ -82,7 +83,7 @@ impl Settle<'_> {
                 if !self.more(&seen) {
                     self.remind(&seen);
                 }
-                if !self.more(&seen) {
+                if !self.more(&seen) && !self.waits_for_listing(&seen) {
                     break;
                 }
             }
@@ -124,10 +125,16 @@ impl Settle<'_> {
         topic::take_asked_again(home, slug);
         let events = topic::events(home, slug);
         seen.extend(events.iter().map(|(p, _)| p.clone()));
-        if topic::read(home, slug)?.is_none_or(|t| t.paused) {
+        let Some(t) = topic::read(home, slug)?.filter(|t| !t.paused) else {
             return Ok(());
-        }
-        self.told(events.iter().map(|(_, e)| e.key.as_str()));
+        };
+        self.told(
+            events
+                .iter()
+                .map(|(_, e)| &e.key)
+                .chain(&t.coordinator)
+                .map(String::as_str),
+        );
         let (entries, left_out) = self.server.entries(sessions::list(home));
         self.reconcile(&entries);
         let Some(t) = topic::read(home, slug)? else {
@@ -137,15 +144,68 @@ impl Settle<'_> {
             return Ok(());
         };
         let heard = Heard::of(home, &t, events.iter().map(|(_, e)| e), &entries);
-        let report = heard.report(home, &t, &entries);
+        let over = topic::interrupted(&t, Timestamp::now());
+        let mut report = heard.report(home, &t, &entries);
+        report.extend(over.iter().map(|s| {
+            format!(
+                "{} did not start, or Relay lost it: start it again if it is still wanted",
+                s.what.title()
+            )
+        }));
         if !report.is_empty() {
-            self.mail(boss, &report)?;
+            self.mail(boss, &report.join("\n"))?;
         }
-        topic::change(home, slug, |t| heard.keep(t))?;
+        topic::change(home, slug, |t| {
+            heard.keep(t);
+            t.starting.retain(|s| !over.iter().any(|o| o.what.id == s.what.id));
+        })?;
         for (path, _) in &events {
             let _ = std::fs::remove_file(path);
         }
+        self.start_queued(boss)
+    }
+
+    /// Starts what is queued, the oldest first, while there is a place. One
+    /// that fails is told of before its place is given back: killed between
+    /// the two, it is told of again (`topic::interrupted`).
+    fn start_queued(&self, boss: &Entry) -> Result<()> {
+        let (home, slug) = (self.home, self.slug);
+        let next = || {
+            topic::change(home, slug, |t| {
+                let what = t.queue.first()?.clone();
+                worker::take(t, &what).then(|| t.queue.remove(0))
+            })
+        };
+        while let Some(what) = next()?.flatten() {
+            if let Err(e) = worker::start(home, self.server.harnesses(), slug, &what) {
+                self.mail(boss, &format!("{} did not start: {e:#}", what.title()))?;
+                worker::give_back(home, slug, &what.id);
+            }
+        }
         Ok(())
+    }
+
+    /// Whether a session that was started is not listed by its harness yet,
+    /// so what its hooks tell goes by: looked for again in a while, which
+    /// this waits for.
+    fn waits_for_listing(&self, seen: &Seen) -> bool {
+        let Ok(Some(t)) = topic::read(self.home, self.slug) else {
+            return false;
+        };
+        let over = topic::interrupted(&t, Timestamp::now());
+        let waits = !t.paused && t.starting.iter().any(|s| s.row.is_some() && !over.contains(&s));
+        if waits {
+            self.pause(seen);
+        }
+        waits
+    }
+
+    /// Waits for `REMIND`, or until there is more to settle.
+    fn pause(&self, seen: &Seen) {
+        let until = Instant::now() + REMIND;
+        while Instant::now() < until && !self.more(seen) {
+            std::thread::sleep(TICK);
+        }
     }
 
     /// Waits while one of `keys` is being told of mail: a Claude woken so
@@ -182,7 +242,8 @@ impl Settle<'_> {
     fn boss<'e>(&self, t: &Topic, entries: &'e [Entry], all_listed: bool) -> Result<Option<&'e Entry>> {
         let Some(key) = &t.coordinator else { return Ok(None) };
         let entry = entries.iter().find(|e| e.key == *key);
-        let there = entry.filter(|e| !over(e.row.state));
+        // One of its harness's own is carried on by its mail, at rest or not.
+        let there = entry.filter(|e| e.row.source != Source::Held || !over(e.row.state));
         if there.is_none() && entry.is_none() && !all_listed {
             return Ok(None);
         }
@@ -230,12 +291,9 @@ impl Settle<'_> {
             if !untold {
                 return;
             }
-            let until = Instant::now() + REMIND;
-            while Instant::now() < until {
-                if self.more(seen) {
-                    return;
-                }
-                std::thread::sleep(TICK);
+            self.pause(seen);
+            if self.more(seen) {
+                return;
             }
             let (entries, _) = self.server.entries(sessions::list(self.home));
             let Some(key) = boss() else { return };
@@ -328,7 +386,7 @@ impl Heard {
     }
 
     /// One line a worker; nothing of one the coordinator closed.
-    fn report(&self, home: &Home, t: &Topic, entries: &[Entry]) -> String {
+    fn report(&self, home: &Home, t: &Topic, entries: &[Entry]) -> Vec<String> {
         let mut lines = Vec::new();
         for (key, c) in &self.0 {
             let Some(w) = t.workers.get(key).filter(|w| w.mark == Mark::Open) else {
@@ -346,7 +404,8 @@ impl Heard {
             if let Some(what) = &c.needs {
                 said.push(format!("needs the person: {what}"));
             }
-            if c.ended.flatten().is_some() {
+            // Stopped by the coordinator, it is known to have.
+            if c.ended.flatten().is_some() && w.ended.is_none() {
                 said.push("ended".into());
             }
             if !said.is_empty() {
@@ -354,7 +413,7 @@ impl Heard {
                 lines.push(format!("{who} {}", said.join(" · ")));
             }
         }
-        lines.join("\n")
+        lines
     }
 
     /// Keeps what was told in the topic, once it was.

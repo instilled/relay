@@ -335,6 +335,10 @@ impl Harness for Claude {
         env(SESSION_ID_VAR).filter(|v| !v.is_empty())
     }
 
+    fn tells_caller(&self) -> bool {
+        true
+    }
+
     fn annotate(&self) -> Option<&crate::registry::Annotate> {
         self.profile.annotate.as_ref()
     }

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const STOP_WAIT: Duration = Duration::from_secs(10);
-const DEFAULT_COLS: u16 = 120;
-const DEFAULT_ROWS: u16 = 32;
+pub(crate) const DEFAULT_COLS: u16 = 120;
+pub(crate) const DEFAULT_ROWS: u16 = 32;
 
 /// What `rl new` was asked for.
 #[derive(Debug, Default)]
@@ -286,7 +286,7 @@ fn home_of(dir: &Path) -> Result<Home> {
 /// `f` run to its end on a runtime of its own, on a thread of its own: safe
 /// from anywhere, a runtime's worker included (where `Handle::block_on`
 /// would panic), whichever runtime the caller is on.
-fn block<T: Send>(f: impl std::future::Future<Output = Result<T>> + Send) -> Result<T> {
+pub(crate) fn block<T: Send>(f: impl std::future::Future<Output = Result<T>> + Send) -> Result<T> {
     std::thread::scope(|s| {
         s.spawn(|| {
             tokio::runtime::Builder::new_current_thread()

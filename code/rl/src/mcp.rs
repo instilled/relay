@@ -44,6 +44,7 @@ use crate::when;
 use anyhow::Result;
 use jiff::{Timestamp, Zoned};
 use rl_core::Home;
+use rl_core::state::RunKind;
 use rl_detect::harness::{Harness, Mail, Notified, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,6 +52,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+mod topic_tools;
 
 /// Newest first: what an unknown client version is answered with.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -159,6 +162,8 @@ pub struct Server {
     harnesses: Harnesses,
     /// The folder the server runs in: its harness's choice, not the model's.
     folder: Option<std::path::PathBuf>,
+    /// The workers' pull requests, as `gh` said (`topic_mark`).
+    prs: crate::prs::Prs,
     /// What `initialize` settled, once it came.
     negotiated: Mutex<Option<Negotiated>>,
 }
@@ -238,6 +243,7 @@ impl Server {
             caller,
             harnesses: Box::new(|_| None),
             folder: std::env::current_dir().ok(),
+            prs: crate::prs::Prs::default(),
             negotiated: Mutex::new(None),
         }
     }
@@ -377,7 +383,7 @@ impl Server {
         let meta = params.get("_meta").unwrap_or(&Value::Null);
         let (result, claimed) = match name {
             "who" => (Ok(self.who()), None),
-            "send" => (self.send(&args), None),
+            "send" => (self.send(&args, meta), None),
             "send_same_project" => (self.send_same_project(&args, meta), None),
             "inbox" => match self.inbox(&args) {
                 Ok((text, claimed)) => (Ok(text), claimed),
@@ -391,6 +397,13 @@ impl Server {
             "todo_edit" => (self.todo_edit(&args), None),
             "todo_done" => (self.todo_done(&args), None),
             "todo_delete" => (self.todo_delete(&args), None),
+            "topic_start" => (self.topic_start(&args, meta), None),
+            "topic_status" => (self.topic_status(&args, meta), None),
+            "topic_read" => (self.topic_read(&args, meta), None),
+            "topic_mark" => (self.topic_mark(&args, meta), None),
+            "topic_stop" => (self.topic_stop(&args, meta), None),
+            "topic_memory" => (self.topic_memory(&args, meta), None),
+            "send_same_topic" => (self.send_same_topic(&args, meta), None),
             _ => return (error(id, -32602, &format!("unknown tool: {name}")), None),
         };
         let reply = ok(
@@ -559,7 +572,7 @@ impl Server {
             + &notes
     }
 
-    fn send(&self, args: &Value) -> Result<String, String> {
+    fn send(&self, args: &Value, meta: &Value) -> Result<String, String> {
         let to = arg(args, "to").ok_or("send needs `to`: an address from who")?;
         let text = arg(args, "text").ok_or("send needs `text`")?;
         let held = sessions::list(&self.home);
@@ -621,7 +634,8 @@ impl Server {
                 from.to_string()
             }
         };
-        deliver(
+        let route = self.within_topic(&self.proven_keys(meta), &key)?;
+        let sent = deliver(
             &self.home,
             &self.harnesses,
             Recipient {
@@ -634,7 +648,17 @@ impl Server {
             &from,
             &self.caller.harness,
             text,
-        )
+        )?;
+        self.sent_within(route, text);
+        Ok(sent)
+    }
+
+    /// The session on the list `name` says, as it is now, and its mail key.
+    pub(crate) fn found<'a>(&self, entries: &'a [Entry], name: &str) -> Result<(String, &'a Entry), String> {
+        match self.recipient(entries, &[], name)? {
+            (key, e, true) => Ok((key, e)),
+            (_, _, false) => Err(format!("`{name}` was carried on as a session not listed yet")),
+        }
     }
 
     /// The session on the list `to` names: the key its mail goes under, its
@@ -683,14 +707,17 @@ impl Server {
                 rl_core::display_path(&mine)
             ));
         }
-        deliver(
+        let route = self.within_topic(&self.proven_keys(meta), &key)?;
+        let sent = deliver(
             &self.home,
             &self.harnesses,
             e.recipient(key, tell),
             &me.address,
             &self.caller.harness,
             text,
-        )
+        )?;
+        self.sent_within(route, text);
+        Ok(sent)
     }
 
     /// The caller's own entry, by what the model cannot say otherwise: the
@@ -1327,7 +1354,7 @@ fn initialize(params: &Value) -> Value {
 const TODO_ID: &str = "The item's id, as todo_list lists it.";
 
 fn tools() -> Value {
-    json!([
+    let mut all = json!([
         {
             "name": "who",
             "description": "List the agent sessions you can message: address (and your title for it), harness, state and folder. Marks yours.",
@@ -1488,7 +1515,11 @@ fn tools() -> Value {
                 "additionalProperties": false,
             },
         },
-    ])
+    ]);
+    if let Value::Array(all) = &mut all {
+        all.extend(topic_tools::tools());
+    }
+    all
 }
 
 /// The addresses that nearly say `to`: one holds the other, or they differ by
@@ -1529,6 +1560,8 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    mod topic_tools;
 
     struct Fixture {
         _tmp: tempfile::TempDir,
@@ -1773,7 +1806,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_seven_tools_with_schemas() {
+    fn tools_list_has_every_tool_with_its_schema() {
         let f = fixture();
         let s = server(&f, Caller::default());
         let r = drive(&s, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })]);
@@ -1793,7 +1826,14 @@ mod tests {
                 "todo_edit",
                 "todo_done",
                 "todo_delete",
-                "resolve"
+                "resolve",
+                "topic_start",
+                "topic_status",
+                "topic_read",
+                "topic_mark",
+                "topic_stop",
+                "topic_memory",
+                "send_same_topic"
             ]
         );
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));

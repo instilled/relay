@@ -162,6 +162,16 @@ impl Look {
     }
 }
 
+/// What is known of the open pull request of a folder's branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenAt {
+    Number(u64),
+    /// None is open, or nobody says.
+    None,
+    /// It is being asked, for the first time.
+    Asking,
+}
+
 pub struct Prs {
     gh: PathBuf,
     /// Each branch's open pull request, and those on top of it.
@@ -356,6 +366,22 @@ impl Prs {
                 }
             }
         });
+    }
+
+    /// The open pull request of the branch checked out at `dir`, as `gh` last
+    /// said; asked again when due. Needs a runtime.
+    pub fn open_at(&self, dir: &Path) -> OpenAt {
+        let found = git::project(dir).zip(git::checkout(dir).and_then(|c| c.branch));
+        let Some((project, branch)) = found else {
+            return OpenAt::None;
+        };
+        self.ask_open(&project, dir, BTreeSet::from([branch.clone()]));
+        let key = (project, branch);
+        match self.open.said(&key, STALE) {
+            Some(s) => s.open.map_or(OpenAt::None, |o| OpenAt::Number(o.shown.number)),
+            None if self.open.is_asking(&key) => OpenAt::Asking,
+            None => OpenAt::None,
+        }
     }
 
     /// How the pull request at `href` stands, asked again when due.

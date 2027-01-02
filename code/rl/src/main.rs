@@ -123,8 +123,42 @@ enum Command {
     },
 }
 
+fn topic(home: &rl_core::Home, t: Topic) -> anyhow::Result<()> {
+    use rl::coordinate as c;
+    let said = match t {
+        Topic::Coordinate { topic, session } => c::coordinate(home, &topic, &session)?,
+        Topic::Status { topic } => c::status(home, &topic)?,
+        Topic::Limit { topic, workers } => c::limit(home, &topic, workers)?,
+        Topic::Pause { topic } => c::pause(home, &topic, true)?,
+        Topic::Resume { topic } => c::pause(home, &topic, false)?,
+        Topic::End { topic } => c::end(home, &topic)?,
+        Topic::Settle { slug } => return rl::settle::run(home, &slug),
+    };
+    println!("{said}");
+    Ok(())
+}
+
 #[derive(Subcommand)]
 enum Topic {
+    /// Make a session the topic's coordinator: it starts the others, hears
+    /// of each one's turns, and steers them. Its job is mailed to it.
+    Coordinate {
+        topic: String,
+        /// Its address (`rl ls`): a held session's name, or its id.
+        session: String,
+    },
+    /// Who is in the topic, how each stands, and what is queued.
+    Status { topic: String },
+    /// How many of its workers may be open at once (6 to begin with).
+    Limit { topic: String, workers: usize },
+    /// Start nothing more, and do not wake the coordinator. Running sessions
+    /// go on.
+    Pause { topic: String },
+    /// Undo `pause`: what happened meanwhile is told now.
+    Resume { topic: String },
+    /// Take the coordinator, its brief, memory and log away. No session is
+    /// stopped.
+    End { topic: String },
     /// Deals with what the topic's sessions told (run by Relay itself).
     #[command(hide = true)]
     Settle { slug: String },
@@ -266,9 +300,7 @@ async fn run(cli: Cli) -> Result<()> {
             rl::report::plain(&home, &ask, &mut stdin.lock(), &mut std::io::stdout())
         }
         // The harnesses it asks and tells block.
-        Command::Topic(Topic::Settle { slug }) => {
-            tokio::task::spawn_blocking(move || rl::settle::run(&home, &slug)).await?
-        }
+        Command::Topic(t) => tokio::task::spawn_blocking(move || topic(&home, t)).await?,
         Command::Doctor => rl::drift::doctor(&home, &mut std::io::stdout()),
         Command::Update { check } => rl::update::command(&home, check, &mut std::io::stdout()),
         // Exits as your own editor does, where it is that.

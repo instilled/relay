@@ -35,6 +35,7 @@ fn a_topic_is_one_folder_whatever_its_case_and_never_outside_topics() {
         assert_eq!(dir(&home, &s).parent(), Some(home.topics_dir().as_path()));
     }
     assert_ne!(slug("v1.2"), slug("v1-2"));
+    assert_ne!(slug("a.lock"), "a.lock", "the lock of `a`");
 }
 
 #[test]
@@ -52,7 +53,7 @@ fn its_folders_are_yours_alone_and_ending_it_leaves_none_of_it() {
     }
     assert!(end(&home, &slug).unwrap());
     assert!(!end(&home, &slug).unwrap());
-    assert!(all(&home).is_empty() && !d.exists());
+    assert!(all(&home).is_empty() && !home.topics_dir().exists());
     assert_eq!(
         change(&home, &slug, |_| ()).unwrap(),
         None,
@@ -263,11 +264,10 @@ fn a_start_whose_process_is_gone_gives_its_place_back() {
             row: None,
         });
     }
-    let over = interrupted(&mut t, Timestamp::now());
+    let over = interrupted(&t, Timestamp::now());
     assert_eq!(over.len(), 1);
     assert_eq!(
         (over[0].what.id.as_str(), over[0].what.title()),
         ("dead", "a long task".into())
     );
-    assert_eq!(t.taken(), 1);
 }

@@ -7,7 +7,7 @@ use rl_core::Home;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -221,4 +221,149 @@ fn a_hook_of_a_session_in_no_topic_leaves_nothing_and_stays_in_its_time_with_man
         assert!(topic::events(&e.home(), &slug).is_empty());
         assert!(!topic::is_asked_again(&e.home(), &slug), "no settle started");
     }
+}
+
+/// Starts a session in its background, as the real one does: what it was
+/// told is kept, and it is listed as working from then on.
+const CLAUDE: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+--bg)
+  printf '%s\n' "$@" > "$here/claude.argv"
+  printf '[{"id":"0a1b2c3d","cwd":"%s","kind":"background","startedAt":1794039542131,"sessionId":"0a1b2c3d-0000-4000-8000-000000000000","name":"n","status":"busy","state":"working"}]' "$PWD" > "$here/listed"
+  echo "started 0a1b2c3d · claude attach 0a1b2c3d" ;;
+agents) cat "$here/listed" 2>/dev/null || echo '[]' ;;
+esac
+"#;
+
+/// Stops the session Relay holds, whatever became of the test.
+struct Held<'a>(&'a Env, PathBuf, String);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.by(&self.1, &["stop", &self.2]).output();
+    }
+}
+
+impl Env {
+    /// `rl` with the stand-ins in `bin` for its harnesses.
+    fn by(&self, bin: &Path, args: &[&str]) -> Command {
+        let mut cmd = self.rl(args);
+        cmd.env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("RL_TOPIC_MERGE_MS", "1500")
+            .current_dir(self.work());
+        cmd
+    }
+
+    fn said(&self, bin: &Path, args: &[&str]) -> String {
+        let out = self.by(bin, args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// The tool `name` called by `boss`, as Claude runs `rl mcp`.
+    fn tool(&self, bin: &Path, name: &str, args: Value) -> String {
+        let mut child = self
+            .by(bin, &["mcp", "--harness", "claude"])
+            .env("CLAUDE_CODE_SESSION_ID", "boss")
+            .spawn()
+            .unwrap();
+        let call =
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        writeln!(child.stdin.take().unwrap(), "{call}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+        let result = &reply["result"];
+        assert!(result["isError"].is_null(), "{reply}");
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    }
+}
+
+#[test]
+fn a_coordinator_starts_workers_hears_of_both_at_once_and_closing_one_starts_the_next() {
+    use std::os::unix::fs::PermissionsExt;
+    if !Path::new(env!("CARGO_BIN_EXE_rl"))
+        .with_file_name("rl-session")
+        .is_file()
+    {
+        eprintln!("skipping: rl-session not built (run `cargo test --workspace`)");
+        return;
+    }
+    let e = Env::new();
+    let bin = &e.tmp.path().join("bin");
+    std::fs::create_dir_all(bin).unwrap();
+    let daemon = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/stand-in-codex-daemon");
+    std::fs::copy(daemon, bin.join("codex")).unwrap();
+    for (name, script) in [("claude", CLAUDE), ("agy", "#!/bin/sh\nexec sleep 120\n")] {
+        std::fs::write(bin.join(name), script).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    e.hook("claude", "SessionStart", "session_id", "boss");
+    assert!(
+        e.said(bin, &["topic", "coordinate", "a", "boss"])
+            .starts_with("boss coordinates a")
+    );
+    e.said(bin, &["topic", "limit", "a", "2"]);
+
+    let started = e.tool(bin, "topic_start", json!({ "task": "one", "harness": "antigravity" }));
+    let agy = started.split_whitespace().nth(1).unwrap().to_string();
+    let _held = Held(&e, bin.clone(), agy.clone());
+    let started = e.tool(bin, "topic_start", json!({ "task": "two", "harness": "codex" }));
+    assert!(started.contains("(codex)"), "{started}");
+    let queued = e.tool(bin, "topic_start", json!({ "task": "three", "harness": "claude" }));
+    assert!(queued.starts_with("queued as"), "{queued}");
+    let t = || topic::read(&e.home(), "a").unwrap().unwrap();
+    let codex = t().workers.keys().find(|k| **k != agy).unwrap().clone();
+    assert_eq!((t().taken(), t().queue.len()), (2, 1));
+
+    let stop = json!({ "conversationId": "g1", "cwd": e.work() });
+    let mut hook = e
+        .by(bin, &["hook", "antigravity", "Stop"])
+        .env("RL_SESSION", &agy)
+        .env("RL_SESSION_AGENT", "antigravity")
+        .spawn()
+        .unwrap();
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(stop.to_string().as_bytes())
+        .unwrap();
+    assert!(hook.wait_with_output().unwrap().stdout.is_empty());
+    let mut hook = e.by(bin, &["hook", "codex", "Stop"]).spawn().unwrap();
+    let stop = json!({ "session_id": codex, "cwd": e.work() });
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(stop.to_string().as_bytes())
+        .unwrap();
+    hook.wait().unwrap();
+    let reports = || -> Vec<String> {
+        e.mailed()
+            .into_iter()
+            .filter(|m| m.contains("finished a turn"))
+            .collect()
+    };
+    wait_for("the report", || !reports().is_empty() && e.settled());
+    let all = reports();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(all[0].contains(&agy) && all[0].lines().count() == 2, "{all:?}");
+
+    assert!(!bin.join("claude.argv").exists(), "no place yet");
+    e.tool(bin, "topic_mark", json!({ "session": agy, "mark": "done" }));
+    wait_for("the queued one to start", || {
+        t().workers.contains_key("0a1b2c3d-0000-4000-8000-000000000000")
+    });
+    let argv = std::fs::read_to_string(bin.join("claude.argv")).unwrap();
+    assert!(argv.contains("# Your task\n\nthree"), "{argv}");
+    assert_eq!((t().taken(), t().queue.len()), (2, 0));
+    let status = e.said(bin, &["topic", "status", "a"]);
+    assert!(status.contains(&format!("{agy} · antigravity · done")), "{status}");
+    e.said(bin, &["topic", "pause", "a"]);
+    assert!(t().paused);
+    e.said(bin, &["topic", "resume", "a"]);
+    e.said(bin, &["topic", "end", "a"]);
+    assert!(!topic::dir(&e.home(), "a").exists());
+    let ls = e.said(bin, &["ls"]);
+    let held = ls.lines().find(|l| l.starts_with(&agy)).unwrap();
+    assert!(!held.contains("stopped"), "its sessions go on: {ls}");
 }

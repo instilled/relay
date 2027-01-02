@@ -69,6 +69,11 @@ impl<K: Eq + Hash + Clone, T: Clone> Asked<K, T> {
         k.said.clone()
     }
 
+    /// Whether `key` is being asked now.
+    pub fn is_asking(&self, key: &K) -> bool {
+        self.0.lock().unwrap().get(key).is_some_and(|k| k.asking)
+    }
+
     /// Waits until nothing is being asked: on that, not on a time, though
     /// not past a minute.
     #[cfg(test)]
