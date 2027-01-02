@@ -102,6 +102,9 @@ enum Command {
         #[arg(long)]
         no_doctor: bool,
     },
+    /// A topic that one session coordinates.
+    #[command(subcommand)]
+    Topic(Topic),
     /// The harnesses found, their versions, and what drift Relay noticed.
     Doctor,
     /// Install the latest release now (a release install; a build from a
@@ -118,6 +121,13 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<std::ffi::OsString>,
     },
+}
+
+#[derive(Subcommand)]
+enum Topic {
+    /// Deals with what the topic's sessions told (run by Relay itself).
+    #[command(hide = true)]
+    Settle { slug: String },
 }
 
 fn main() {
@@ -254,6 +264,10 @@ async fn run(cli: Cli) -> Result<()> {
             };
             let stdin = std::io::stdin();
             rl::report::plain(&home, &ask, &mut stdin.lock(), &mut std::io::stdout())
+        }
+        // The harnesses it asks and tells block.
+        Command::Topic(Topic::Settle { slug }) => {
+            tokio::task::spawn_blocking(move || rl::settle::run(&home, &slug)).await?
         }
         Command::Doctor => rl::drift::doctor(&home, &mut std::io::stdout()),
         Command::Update { check } => rl::update::command(&home, check, &mut std::io::stdout()),

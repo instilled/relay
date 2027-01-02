@@ -791,6 +791,13 @@ impl UserHooks {
         self.states(event).any(|s| s == State::Ended)
     }
 
+    /// Whether `event` itself says a turn is over: not one narrowed by a field
+    /// of its payload, which may say again that the session is idle (Claude's
+    /// `idle_prompt` notification, a minute after its `Stop`).
+    pub fn ends_turn(&self, event: &str) -> bool {
+        matches!(self.event(event), Some(Event::Says(s)) if s.state == State::Idle)
+    }
+
     /// Whether `event` only carries a turn on: a tool done. Codex runs its
     /// hooks in the background, so one can arrive after the turn's end; it
     /// may end a wait for you (needing you → working) or keep a turn

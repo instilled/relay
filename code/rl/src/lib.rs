@@ -24,6 +24,7 @@ pub mod rebuilt;
 pub mod report;
 pub mod rows;
 pub mod schema;
+pub mod settle;
 pub mod setup;
 pub mod sources;
 pub mod spawn;

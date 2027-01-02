@@ -38,6 +38,7 @@ use crate::store::mail::{self, Message};
 use crate::store::sessions::{self, Held};
 use crate::store::state;
 use crate::store::todo;
+use crate::store::topic;
 use crate::store::wrote;
 use crate::when;
 use anyhow::Result;
@@ -93,13 +94,13 @@ impl Caller {
 }
 
 /// One session that can be written to.
-struct Entry {
-    address: String,
+pub(crate) struct Entry {
+    pub(crate) address: String,
     /// Your title for its row (`^r`), if you gave one.
     title: Option<String>,
-    row: Row,
+    pub(crate) row: Row,
     /// Where its mail is kept.
-    key: String,
+    pub(crate) key: String,
     /// The conversation ids the harness knows it by.
     session_ids: Vec<String>,
 }
@@ -110,6 +111,17 @@ impl Entry {
         let mut keys = vec![self.key.clone(), self.address.clone()];
         keys.extend(self.session_ids.iter().cloned());
         dedup(keys)
+    }
+
+    /// Mail for it, kept under `key`; told now or not.
+    pub(crate) fn recipient(&self, key: String, tell: bool) -> Recipient {
+        Recipient {
+            key,
+            address: self.address.clone(),
+            row_key: self.row.key.clone(),
+            session: self.row.session.clone(),
+            tell,
+        }
     }
 }
 
@@ -282,6 +294,10 @@ impl Server {
         self
     }
 
+    pub(crate) fn harnesses(&self) -> &Harnesses {
+        &self.harnesses
+    }
+
     /// Answers each line of `input` on `out` until `input` ends.
     pub fn serve(&self, mut input: impl BufRead, out: impl Write) -> std::io::Result<()> {
         self.serve_from(
@@ -391,7 +407,7 @@ impl Server {
     /// left out: the harnesses are asked at once, for `list_wait` (each
     /// with its own timeout too), and one that fails or is slower is left
     /// out.
-    fn entries(&self, held: Vec<Held>) -> (Vec<Entry>, Vec<String>) {
+    pub(crate) fn entries(&self, held: Vec<Held>) -> (Vec<Entry>, Vec<String>) {
         let hooked = state::list(&self.home, Timestamp::now());
         let mut notes = Vec::new();
         let listed = sources::list_all(self.listers.iter().cloned(), self.list_wait, &mut |w| {
@@ -422,7 +438,9 @@ impl Server {
             .map(|r| match r.source {
                 Source::Held => r.name.clone(),
                 Source::Hooked => last(r),
-                Source::Native if taken[r.name.as_str()] == 1 && !r.name.is_empty() => r.name.clone(),
+                Source::Native if taken[r.name.as_str()] == 1 && !r.name.is_empty() && !is_reserved(&r.name) => {
+                    r.name.clone()
+                }
                 Source::Native => last(r),
             })
             .collect();
@@ -585,9 +603,14 @@ impl Server {
                         "`from` must be your address as who lists it: no control characters, at most {FROM_MAX} characters"
                     ));
                 }
-                if from == FROM_LIST {
+                if is_reserved(from) {
                     return Err(format!(
-                        "`from` cannot be `{FROM_LIST}`: that is the person at Relay's list"
+                        "`from` cannot be `{from}`: that is {}",
+                        if from == FROM_LIST {
+                            "the person at Relay's list"
+                        } else {
+                            "Relay itself"
+                        }
                     ));
                 }
                 // Never another session on the list.
@@ -663,13 +686,7 @@ impl Server {
         deliver(
             &self.home,
             &self.harnesses,
-            Recipient {
-                key,
-                address: e.address.clone(),
-                row_key: e.row.key.clone(),
-                session: e.row.session.clone(),
-                tell,
-            },
+            e.recipient(key, tell),
             &me.address,
             &self.caller.harness,
             text,
@@ -996,6 +1013,14 @@ impl Server {
 /// The sender mail from the list goes out as: you, at the keyboard.
 pub const FROM_LIST: &str = "you";
 
+/// The sender of what Relay itself tells a topic's coordinator.
+pub const FROM_RELAY: &str = "relay";
+
+/// Whether `name` is a sender no session may be.
+fn is_reserved(name: &str) -> bool {
+    name == FROM_LIST || name == FROM_RELAY
+}
+
 /// A session mail is for, found: where its mail is kept, what it is
 /// called, its row on the list, and whether its harness is told now (not
 /// where it was carried on as a session not listed yet).
@@ -1056,54 +1081,66 @@ pub fn deliver(
     from_harness: &str,
     text: &str,
 ) -> Result<String, String> {
-    let Recipient {
-        key,
-        address,
-        row_key,
-        session: mut to,
-        tell,
-    } = to;
     let m = Message {
         from: from.to_string(),
-        to: address.clone(),
+        to: to.address.clone(),
         text: text.to_string(),
         at: Timestamp::now(),
     };
-    mail::send(home, &key, &m).map_err(|e| format!("could not leave the message: {e}"))?;
+    mail::send(home, &to.key, &m).map_err(|e| format!("could not leave the message: {e}"))?;
+    if from == FROM_LIST {
+        topic::you_wrote(home, &to.key);
+    }
+    let told = tell(home, harnesses, &to, from, from_harness, m.at);
+    let told = told.map(|n| n.words(&to.session.harness)).unwrap_or_default();
+    Ok(format!("sent to {}{told}", to.address))
+}
+
+/// The harness of `to` asked to tell it of the mail from `from` left `at`.
+/// None where it is not asked.
+pub(crate) fn tell(
+    home: &Home,
+    harnesses: &Harnesses,
+    to: &Recipient,
+    from: &str,
+    from_harness: &str,
+    at: Timestamp,
+) -> Option<Notified> {
+    let h = harnesses(&to.session.harness).filter(|_| to.tell)?;
+    let (key, row_key) = (&to.key, &to.row_key);
+    let mut to = to.session.clone();
     // What its harness needs to tell it: the name you gave it, and
     // whether you are attached to it from the list now.
     let titles = Config::load(home).map(|c| c.list.names).unwrap_or_default();
-    to.relay_name = titles.get(&row_key).filter(|t| !t.is_empty()).cloned();
+    to.relay_name = titles.get(row_key).filter(|t| !t.is_empty()).cloned();
     to.attached = crate::store::attached::is(home, &to.harness, &to.id);
     // How it can be reached now: a waiter its hooks armed for its mail,
     // and when you last typed into it.
-    to.reach.waiter = mail::armed(home, &key);
+    to.reach.waiter = mail::armed(home, key);
     to.reach.typed = crate::store::attached::typed_at(home, &to.harness, &to.id);
-    let told = harnesses(&to.harness).filter(|_| tell).map(|h| {
-        h.notify(
-            &to,
-            &Mail {
-                from: m.from.clone(),
-                from_harness: from_harness.to_string(),
-            },
-        )
-    });
-    if let Some(Notified::Nudged) = &told {
+    let _telling = topic::of(home, std::slice::from_ref(key)).map(|_| mail::telling(home, key));
+    let told = h.notify(
+        &to,
+        &Mail {
+            from: from.to_string(),
+            from_harness: from_harness.to_string(),
+        },
+    );
+    if let Notified::Nudged = &told {
         // Told now, typed into it: its hooks do not tell of it again.
-        let _ = mail::set_told(home, &key, m.at);
+        let _ = mail::set_told(home, key, at);
     }
-    if let Some(Notified::Woken(forked)) = &told {
+    if let Notified::Woken(forked) = &told {
         // Told now: its `Stop` hook does not tell of the same mail again.
-        let _ = mail::set_told(home, &key, m.at);
+        let _ = mail::set_told(home, key, at);
         // Woken as a new session on its conversation: its mail, your
         // name, pin, colour and place for it are the new one's; the old
         // row is hidden.
         if let Some(f) = forked {
-            carried(home, &key, &row_key, &to.harness, f);
+            carried(home, key, row_key, &to.harness, f);
         }
     }
-    let told = told.map(|n| n.words(&to.harness)).unwrap_or_default();
-    Ok(format!("sent to {address}{told}"))
+    Some(told)
 }
 
 /// The session under mail key `key` (row `row_key`) carried on as `f`:
@@ -1112,6 +1149,11 @@ pub fn deliver(
 fn carried(home: &Home, key: &str, row_key: &str, harness: &str, f: &rl_detect::harness::Forked) {
     if let Err(e) = mail::moved(home, key, &f.session_id) {
         tracing::warn!("mail for {key} not moved to {}: {e}", f.session_id);
+    }
+    // What `f`'s hooks said before it was known as the topic's.
+    if let Some((slug, _, key)) = topic::of(home, std::slice::from_ref(&f.session_id)) {
+        topic::catch_up(home, &slug, &key, harness);
+        topic::settle_soon(home, &slug);
     }
     let to = RowKey::Own { harness, id: &f.id }.to_string();
     let kept = Config::change(home, |c| c.list.carry(row_key, &to, Timestamp::now()));

@@ -552,6 +552,16 @@ pub fn conversation(h: &dyn Harness, id: &str) -> Option<String> {
     })
 }
 
+/// You wrote to the session `key`: its exchanges start afresh.
+pub fn you_wrote(home: &Home, key: &str) {
+    if let Some((slug, t, key)) = of(home, &[key.to_string()])
+        && !t.exchanged.is_empty()
+        && let Err(e) = change(home, &slug, |t| t.reset(&key))
+    {
+        tracing::warn!("topic {slug}: {e}");
+    }
+}
+
 /// The session `key` is removed for good: no topic's any longer, so a new
 /// session of its name inherits no place in one.
 pub fn forget(home: &Home, key: &str) {
@@ -577,6 +587,19 @@ pub fn interrupted(t: &mut Topic, now: Timestamp) -> Vec<Starting> {
     over
 }
 
+/// Left in the topic's folder by `settle_soon`: who is settling it already
+/// does so once more.
+const AGAIN: &str = "again";
+
+pub fn is_asked_again(home: &Home, slug: &str) -> bool {
+    dir(home, slug).join(AGAIN).exists()
+}
+
+/// It is being settled from here on: only what comes after asks again.
+pub fn take_asked_again(home: &Home, slug: &str) {
+    let _ = std::fs::remove_file(dir(home, slug).join(AGAIN));
+}
+
 /// Runs `rl topic settle <slug>` detached and lets it go: a session of its
 /// own, no stdio, so it outlives the hook that started it, its timeout and
 /// its terminal, and holds no pipe its agent waits on. Nothing under unit
@@ -584,6 +607,8 @@ pub fn interrupted(t: &mut Topic, now: Timestamp) -> Vec<Starting> {
 pub fn settle_soon(home: &Home, slug: &str) {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    // Not atomic: it is empty, and only there or not.
+    let _ = std::fs::write(dir(home, slug).join(AGAIN), b"");
     if cfg!(test) {
         return;
     }

@@ -144,6 +144,34 @@ pub fn disarm(home: &Home, key: &str, only: Option<u32>) {
     let _ = std::fs::remove_file(home.mail_dir().join(component(key)).join(WAITER));
 }
 
+/// Where the pid of who is telling a session of mail is kept while it does:
+/// waking it may end it and carry it on as a new one (`moved`).
+const TELLING: &str = ".telling";
+
+/// Says this process is telling the session `key` of mail, until the answer
+/// is dropped.
+pub fn telling(home: &Home, key: &str) -> Telling {
+    let path = home.mail_dir().join(component(key)).join(TELLING);
+    let _ = std::fs::write(&path, format!("{}\n", std::process::id()));
+    Telling(path)
+}
+
+/// Whether the session `key` is being told of mail now, so what its hooks or
+/// its harness say of its end may be no end.
+pub fn is_told_now(home: &Home, key: &str) -> bool {
+    std::fs::read_to_string(home.mail_dir().join(component(key)).join(TELLING))
+        .is_ok_and(|pid| pid.trim().parse().is_ok_and(rl_core::pid_alive))
+}
+
+/// A session being told of mail (`telling`).
+pub struct Telling(PathBuf);
+
+impl Drop for Telling {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Where a folder keeps the keys its session had before it was carried on
 /// as a new one (`moved`), a key a line.
 const WAS: &str = ".was";

@@ -50,6 +50,7 @@ use crate::mcp::{self, Caller};
 use crate::store::mail;
 use crate::store::replies;
 use crate::store::state::{self, HookState, Said};
+use crate::store::topic;
 use crate::store::wrote;
 use jiff::Timestamp;
 use rl_core::Home;
@@ -174,9 +175,11 @@ async fn hook_event(home: &Home, words: &Words) {
     };
     let Some(raw) = stdin_until(deadline) else { return };
     let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    // What a topic's coordinator is to hear of it, once its state is kept.
+    let mut came: Option<Came> = None;
     let said = async {
         let Some(word) = Word::of(hooks, &words.event, &payload) else {
-            return Ok(());
+            return io::Result::Ok(());
         };
         let told = hooks.told(&words.event, word.detail.as_deref());
         // Working, waiting on you, or gone: its waiter has nothing to wake.
@@ -240,7 +243,9 @@ async fn hook_event(home: &Home, words: &Words) {
         } else {
             None
         };
+        let was = known.as_ref().map(|k| k.state);
         let heard = hear(hooks, &words.event, word, known, pid, Timestamp::now());
+        let to_tell = came_to(hooks, &words.event, was, &heard);
         match heard {
             Heard::Ended => match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -258,7 +263,9 @@ async fn hook_event(home: &Home, words: &Words) {
                 }
                 state::write(&path, &s)
             }
-        }
+        }?;
+        came = to_tell;
+        Ok(())
     };
     if let Ok(Err(e)) = tokio::time::timeout_at(deadline, said).await
         && std::env::var_os("RELAY_HOOK_DEBUG").is_some()
@@ -266,13 +273,78 @@ async fn hook_event(home: &Home, words: &Words) {
         eprintln!("rl hook: {e:#}");
     }
     // A listing of a folder or two: done, unless the time is already gone.
-    if Instant::now() < deadline
-        && let Some(said) = news(home, hooks, &words.event, held.as_deref(), &payload)
-    {
+    let said = (Instant::now() < deadline)
+        .then(|| news(home, hooks, &words.event, held.as_deref(), &payload))
+        .flatten();
+    if let Some(said) = &said {
         use std::io::Write;
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{said}").and_then(|()| out.flush());
     }
+    // Kept going to read its mail, its turn has not ended yet.
+    if let Some(came) = came.filter(|c| !(c.kind == Some(topic::Kind::TurnEnded) && said.is_some())) {
+        tell_topic(home, &caller_of(hooks, held.as_deref(), &payload), came);
+    }
+}
+
+/// What a session came to that its topic's coordinator is to hear.
+#[derive(Debug, PartialEq, Eq)]
+struct Came {
+    /// None for a session that started: no news itself, but a coordinator
+    /// that is back is told what waited for it.
+    kind: Option<topic::Kind>,
+    waits_for: Option<String>,
+    at: Timestamp,
+}
+
+/// What the session came to with `event`, its state `was` before: its turn
+/// ended, it came to wait on you, or it is over. None where it only still
+/// stands so.
+fn came_to(hooks: &UserHooks, event: &str, was: Option<Said>, heard: &Heard) -> Option<Came> {
+    let came = |kind, waits_for, at| Some(Came { kind, waits_for, at });
+    let s = match heard {
+        Heard::Ended => return came(Some(topic::Kind::Ended), None, Timestamp::now()),
+        Heard::Stands(s) => s,
+    };
+    if hooks.starts(event) {
+        return came(None, None, s.at);
+    }
+    match s.state {
+        // A turn carried on by a hook, or by mail while it was idle, began
+        // with no word of it: its end is one all the same.
+        Said::Idle if was != Some(Said::Idle) || hooks.ends_turn(event) => {
+            came(Some(topic::Kind::TurnEnded), None, s.at)
+        }
+        Said::Waiting if was != Some(Said::Waiting) => came(Some(topic::Kind::Needs), s.detail.clone(), s.at),
+        _ => None,
+    }
+}
+
+/// Leaves what `caller`'s session came to for its topic, where that has a
+/// coordinator, and starts what deals with it (`rl topic settle`). With no
+/// such topic it costs one look for `topics/`.
+fn tell_topic(home: &Home, caller: &Caller, came: Came) {
+    if !home.topics_dir().is_dir() {
+        return;
+    }
+    let keys = mcp::own_keys(home, caller);
+    let Some((slug, t, key)) = topic::of(home, &keys) else {
+        return;
+    };
+    match came.kind {
+        Some(kind) => {
+            let e = topic::Event {
+                key,
+                kind,
+                waits_for: came.waits_for,
+                at: came.at,
+            };
+            let _ = topic::tell(home, &slug, &e);
+        }
+        None if t.coordinator.as_deref() != Some(&key) => return,
+        None => {}
+    }
+    topic::settle_soon(home, &slug);
 }
 
 /// The caller a hook of `hooks`' agent is of: the held session `held`, else
