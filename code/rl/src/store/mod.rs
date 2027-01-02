@@ -7,4 +7,5 @@ pub mod replies;
 pub mod sessions;
 pub mod state;
 pub mod todo;
+pub mod topic;
 pub mod wrote;

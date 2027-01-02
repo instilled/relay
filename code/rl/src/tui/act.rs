@@ -16,7 +16,7 @@ use crate::config::ListPrefs;
 use crate::rows::{self, Context, Line, Names};
 use crate::sources::{self, Attach, Harness, Owner, Session, Source};
 use crate::spawn::{self, Start};
-use crate::store::sessions;
+use crate::store::{sessions, topic};
 use crossterm::event::{KeyCode, KeyEvent};
 use jiff::Timestamp;
 use rl_detect::harness::{RenameHow, Renamed, Started};
@@ -128,7 +128,15 @@ impl App {
         let (cols, rows) = crossterm::terminal::size().unwrap_or(DEFAULT_SIZE);
         self.work.spawn(async move {
             let (name, cwd) = (a.info().name.clone(), start.cwd.clone());
-            let run = tokio::task::spawn_blocking(move || a.start(&start)).await;
+            let at = home.clone();
+            let run = tokio::task::spawn_blocking(move || {
+                let started = a.start(&start)?;
+                if let (Started::Background(id), Some(was)) = (&started, &start.resume) {
+                    topic::carried(&at, a, was, id);
+                }
+                anyhow::Ok(started)
+            })
+            .await;
             match run {
                 Ok(Ok(Started::Background(id))) => Done {
                     said: format!("{title} carries on in {name}'s background"),
@@ -376,8 +384,9 @@ impl App {
         // What was started is filed under its topic, by the key the cursor
         // goes to: listed yet or not. A start with no key files nothing.
         if let (Some(key), Some(topic)) = (&d.select, &d.topic) {
+            let home = self.home.clone();
             self.change_prefs(|p| {
-                p.set_topic(key, Some(topic));
+                topic::file(&home, p, key, None, Some(topic));
             });
         }
         if !d.forget.is_empty() {
@@ -385,6 +394,9 @@ impl App {
             for key in &d.forget {
                 if let Err(e) = crate::store::todo::forget(&self.home, key) {
                     tracing::warn!("to-dos of {key} still name it: {e}");
+                }
+                if let Some(r) = self.rows.iter().find(|r| r.key == *key) {
+                    topic::forget(&self.home, &crate::mcp::mail_key(r));
                 }
             }
             // Gone from their harness too: off the list now, not at its next

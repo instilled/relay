@@ -113,7 +113,7 @@ impl Label {
                 c.list.names.insert(key.to_string(), n.clone());
             }
             if let Some(t) = &self.topic {
-                c.list.set_topic(key, Some(t));
+                crate::store::topic::file(home, &mut c.list, key, None, Some(t));
             }
         })
         .map(drop)

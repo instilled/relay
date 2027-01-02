@@ -327,6 +327,7 @@ fn forget_kept(home: &Home, name: &str) {
         let row = crate::sources::RowKey::Held(name).to_string();
         let _ = crate::config::Config::change(home, |c| c.list.forget(&row));
     }
+    super::topic::forget(home, name);
 }
 
 fn discard_socket(dir: &Path, meta: &Meta) {

@@ -21,6 +21,7 @@ use crate::colour::PALETTE;
 use crate::config::Order;
 use crate::config::SHELL_DEFAULT;
 use crate::rows::{self, Line, Names};
+use crate::store::topic;
 use std::path::{Path, PathBuf};
 
 /// What a command takes after its name.
@@ -494,7 +495,7 @@ impl App {
         let Some(Line::Session(r)) = self.selected() else {
             return self.say(format!("{by} files a session · put the cursor on one"));
         };
-        let key = r.key.clone();
+        let (row, key) = (r.clone(), r.key.clone());
         let title = Names::new(&self.config.list.names).title(r).to_string();
         let to = (!arg.is_empty()).then_some(arg);
         // Said first: a config.json that does not take it says so after.
@@ -502,8 +503,9 @@ impl App {
             Some(t) => format!("{title} is in {t}"),
             None => format!("{title} is in no topic"),
         });
+        let home = self.home.clone();
         self.change_prefs(|p| {
-            p.set_topic(&key, to);
+            topic::file(&home, p, &key, Some(&row), to);
         });
         self.select(Some(key));
     }

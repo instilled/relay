@@ -120,6 +120,10 @@ impl Home {
     pub fn read_json(&self) -> PathBuf {
         self.0.join("read.json")
     }
+    /// The topics that have a coordinator, a folder each (`store::topic`).
+    pub fn topics_dir(&self) -> PathBuf {
+        self.0.join("topics")
+    }
     /// Your to-do list (`/todo`).
     pub fn todo_json(&self) -> PathBuf {
         self.0.join("todo.json")
