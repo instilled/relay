@@ -1,12 +1,13 @@
 //! Attach straight to a Relay holder's socket.
 //!
-//! The loop ([`drive`]) runs over any stdin/stdout and an injectable stream of
+//! The loop ([`drive`]) runs over any stdout and injectable streams of keys and
 //! window sizes; [`attach`] wraps it in the real terminal (raw mode, SIGWINCH).
 //! A session that has ended is still attached to while its holder lingers
 //! (the last screen can be seen); its exit file speaks only once the socket
 //! is gone. Errors from the holder's side end the attach as `Closed`; only
 //! the terminal's own can fail it.
 
+use super::keyboard::Keyboard;
 use super::{AbortOnDrop, AltScreen, Asked, Ended, RawMode, Watch, dim, title};
 use crate::store::sessions::Meta;
 use anyhow::{Context, Result};
@@ -17,7 +18,7 @@ use rl_session::proto::{Frame, Hello};
 use std::io::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 /// A session this young when it is attached may not yet be listening for a
@@ -58,7 +59,7 @@ const TYPED_EVERY: Duration = Duration::from_secs(1);
 pub async fn drive(
     session: Session,
     hello: &Hello,
-    stdin: impl AsyncRead + Send + Unpin + 'static,
+    mut stdin: mpsc::Receiver<Vec<u8>>,
     out: &mut (impl AsyncWrite + Unpin),
     mut resizes: mpsc::Receiver<(u16, u16)>,
     view: View<'_>,
@@ -78,19 +79,6 @@ pub async fn drive(
             .await?;
     }
     out.flush().await?;
-
-    let (stdin_tx, mut stdin_rx) = mpsc::channel::<Vec<u8>>(64);
-    // Aborted on every exit from this function (see `AbortOnDrop`), so the
-    // reader never outlives the attach and races the next one for stdin.
-    let _stdin_task = AbortOnDrop(tokio::spawn(async move {
-        let mut stdin = stdin;
-        let mut buf = [0u8; 4096];
-        while let Ok(n @ 1..) = stdin.read(&mut buf).await {
-            if stdin_tx.send(buf[..n].to_vec()).await.is_err() {
-                break;
-            }
-        }
-    }));
 
     let mut stdin_open = true;
     let mut resizes_open = true;
@@ -160,7 +148,7 @@ pub async fn drive(
                     None => return Ok(ended_or(&mut over)),
                     },
                 },
-                bytes = stdin_rx.recv(), if stdin_open => match bytes {
+                bytes = stdin.recv(), if stdin_open => match bytes {
                     // Nothing more will be typed: a piped attach is over.
                     None => {
                         stdin_open = false;
@@ -381,7 +369,9 @@ pub async fn attach(home: &Home, meta: &Meta, keys: Watch) -> Result<Ended> {
         keys,
         typed: Some(crate::store::attached::typed_path(home, &meta.harness, &meta.name)),
     };
-    let ended = drive(session, &hello, tokio::io::stdin(), &mut out, sizes, view).await?;
+    let (keys_tx, stdin) = mpsc::channel(64);
+    let _keyboard = Keyboard::stdin(keys_tx).context("reading the keyboard")?;
+    let ended = drive(session, &hello, stdin, &mut out, sizes, view).await?;
     if ended != Ended::Closed {
         return Ok(ended);
     }
