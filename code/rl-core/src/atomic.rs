@@ -5,9 +5,11 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::fs::{File, TryLockError};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -50,10 +52,17 @@ fn write_as(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     result
 }
 
+/// How long `locked` waits for the lock: whoever holds it reads and writes a
+/// small file, so one that takes longer is stuck, and the list must not
+/// freeze with it.
+pub const LOCK_WAIT: Duration = Duration::from_secs(2);
+
 /// Runs `f` holding an exclusive lock (`flock`) on `<path>.lock`, beside
 /// `path`: so a load-change-save of `path` by several processes at once
 /// loses none of their changes (the atomic write alone keeps a file whole,
 /// not every writer's change). The lock file stays; the lock goes with `f`.
+/// Not had within `LOCK_WAIT`, it is an error (`TimedOut`) and `f` does not
+/// run.
 pub fn locked<T>(path: &Path, f: impl FnOnce() -> T) -> io::Result<T> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".lock");
@@ -68,8 +77,28 @@ pub fn locked<T>(path: &Path, f: impl FnOnce() -> T) -> io::Result<T> {
         .write(true)
         .mode(0o600)
         .open(&lock_path)?;
-    lock.lock()?;
+    let _lock = match lock.try_lock() {
+        Ok(()) => lock,
+        Err(TryLockError::WouldBlock) => lock_within(lock, LOCK_WAIT)?,
+        Err(TryLockError::Error(e)) => return Err(e),
+    };
     Ok(f())
+}
+
+/// `lock`, locked within `wait`. Waited for on a thread of its own, in the
+/// kernel's queue (a poll could miss its turn for ever); one that gets it too
+/// late lets it go again.
+fn lock_within(lock: File, wait: Duration) -> io::Result<File> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(0);
+    std::thread::spawn(move || {
+        let _ = tx.send(lock.lock().map(|()| lock));
+    });
+    rx.recv_timeout(wait).unwrap_or_else(|_| {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("another process has held its lock for over {}s", wait.as_secs()),
+        ))
+    })
 }
 
 /// Pretty JSON with a trailing newline.
@@ -182,6 +211,25 @@ mod tests {
         let n: u64 = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(n, 200);
         assert!(tmp.path().join("n.json.lock").is_file());
+    }
+
+    #[test]
+    fn a_stuck_lock_holder_is_waited_for_no_longer_than_the_bound() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("n.json");
+        locked(&p, || ()).unwrap();
+        let stuck = File::options()
+            .write(true)
+            .open(tmp.path().join("n.json.lock"))
+            .unwrap();
+        stuck.lock().unwrap();
+        let at = std::time::Instant::now();
+        let e = locked(&p, || panic!("it does not have the lock")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+        assert!(at.elapsed() < LOCK_WAIT * 3, "{:?}", at.elapsed());
+        // The one that waited too long keeps nobody else out.
+        drop(stuck);
+        locked(&p, || ()).unwrap();
     }
 
     #[test]

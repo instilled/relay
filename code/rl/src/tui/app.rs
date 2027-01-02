@@ -644,28 +644,36 @@ impl App {
         )
     }
 
-    /// Changes the list's prefs and keeps them in `config.json`: read again
-    /// first, so what another list kept meanwhile stays, then changed and
-    /// written. A file that does not read is never written over: the change
-    /// stands on this list only, and the footer says why. What does not
-    /// write is said there too.
+    /// Changes the list's prefs and keeps them in `config.json`
+    /// (`Config::change`): read again first, so what another list kept
+    /// meanwhile stays. A file that does not read is never written over: the
+    /// change stands on this list only, and the footer says why. What does
+    /// not write is said there too.
     pub fn change_prefs(&mut self, change: impl FnOnce(&mut ListPrefs)) {
-        match Config::load(&self.home) {
-            Ok(now) => {
+        let (mut change, mut changed) = (Some(change), None);
+        let kept = Config::change(&self.home, |c| {
+            if let Some(f) = change.take() {
+                f(&mut c.list);
+            }
+            changed = Some(c.clone());
+        });
+        match (kept, changed) {
+            (Ok(now), _) => {
                 self.config = now;
-                change(&mut self.config.list);
-                self.rebuild();
-                if let Err(e) = self.config.save(&self.home) {
-                    self.say(format!("config.json: {e:#}"));
-                }
                 self.config_at = config_at(&self.home);
             }
-            Err(e) => {
-                change(&mut self.config.list);
-                self.rebuild();
+            (Err(e), Some(now)) => {
+                self.config = now;
+                self.say(format!("config.json: {e:#}"));
+            }
+            (Err(e), None) => {
+                if let Some(f) = change.take() {
+                    f(&mut self.config.list);
+                }
                 self.say(format!("not kept: config.json does not read ({e:#})"));
             }
         }
+        self.rebuild();
         self.settle();
     }
 

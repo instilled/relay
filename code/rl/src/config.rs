@@ -453,6 +453,23 @@ impl Config {
         })
     }
 
+    /// Changes the file as it stands now, one process at a time, so several
+    /// at once lose none of their changes; the config as it then is. Written
+    /// only where that changed it, or there is none yet. A file that does not
+    /// read is an error and left as it is, `change` not run.
+    pub fn change(home: &Home, change: impl FnOnce(&mut Config)) -> Result<Config> {
+        rl_core::atomic::locked(&home.config_json(), || {
+            let mut config = Config::load(home)?;
+            let was = config.clone();
+            change(&mut config);
+            if config != was || !home.config_json().exists() {
+                config.save(home)?;
+            }
+            Ok(config)
+        })
+        .context("config.json")?
+    }
+
     /// Writes it atomically. Harnesses that are just what is found are left
     /// out, so an agent installed later is offered too.
     pub fn save(&self, home: &Home) -> Result<()> {
@@ -539,6 +556,19 @@ pub(crate) fn default_file() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_that_cannot_read_the_file_leaves_it_and_one_that_changes_nothing_does_not_write() {
+        let (_t, home) = home();
+        Config::change(&home, |_| ()).unwrap();
+        let at = || std::fs::metadata(home.config_json()).unwrap().modified().unwrap();
+        let was = at();
+        Config::change(&home, |_| ()).unwrap();
+        assert_eq!(at(), was, "not written again");
+        std::fs::write(home.config_json(), "{").unwrap();
+        assert!(Config::change(&home, |_| panic!("not run")).is_err());
+        assert_eq!(std::fs::read_to_string(home.config_json()).unwrap(), "{");
+    }
 
     #[test]
     fn carry_onto_a_row_with_a_topic_lets_go_of_the_sources_emptied_one() {

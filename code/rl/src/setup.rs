@@ -56,22 +56,16 @@ pub fn run(
     let registry = Registry::load(home)?;
     let harnesses = select(&registry, only, remove, bin_of)?;
     let want = want(home, rl_bin, env);
-    let mut config = Config::load(home)?;
+    let setup = Config::load(home)?.setup;
     // What you declined is never made; taking Relay out takes out all of it.
-    let declined = if remove {
-        Vec::new()
-    } else {
-        config.setup.declined.clone()
-    };
-    let editor_was = config.setup.editor_was.clone();
+    let declined = if remove { Vec::new() } else { setup.declined };
     let mut lines = Vec::new();
     let mut was = None;
     for h in &harnesses {
-        let (said, had) = one(h.as_ref(), remove, &want, env, &declined, editor_was.as_deref())?;
+        let (said, had) = one(h.as_ref(), remove, &want, env, &declined, setup.editor_was.as_deref())?;
         lines.extend(said);
         was = was.or(had);
     }
-    let before = config.clone();
     // Taken out where it was: everywhere, or for a harness named that has
     // an editor of Relay's in its settings.
     let editor_out = only.is_empty()
@@ -81,24 +75,23 @@ pub fn run(
     if remove && editor_out {
         // Your editor is back where it was: neither is kept any longer,
         // nor any reply.
-        config.setup.annotate = false;
-        config.setup.editor_was = None;
-        config.setup.editor_found = None;
         crate::store::replies::remove_all(home).context("removing replies/")?;
+        if home.config_json().exists() {
+            Config::change(home, |c| no_editor(&mut c.setup))?;
+        }
     } else if !remove {
-        if only.is_empty() {
-            config.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
-        }
-        if was.is_some() {
-            config.setup.editor_was = was;
-        }
-        if !annotate_declined(&declined) {
-            config.setup.annotate = true;
-            keep_found(&mut config.setup, &|k| env(k).and_then(|v| v.into_string().ok()));
-        }
-    }
-    if config != before || (!remove && only.is_empty()) {
-        config.save(home)?;
+        Config::change(home, |c| {
+            if only.is_empty() {
+                c.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
+            }
+            if was.is_some() {
+                c.setup.editor_was = was;
+            }
+            if !annotate_declined(&declined) {
+                c.setup.annotate = true;
+                keep_found(&mut c.setup, &|k| env(k).and_then(|v| v.into_string().ok()));
+            }
+        })?;
     }
     if !remove {
         crate::schema::ensure(home)?;
@@ -153,40 +146,42 @@ pub fn annotate_declined(declined: &[String]) -> bool {
 /// the wizard's row for it says. Off, Relay's editor is taken back out of
 /// each harness's user settings, the one you had put back.
 pub fn set_annotate(home: &Home, host: &Host, on: bool) -> Result<()> {
-    let mut config = Config::load(home)?;
-    let before = config.clone();
-    config.setup.annotate = on;
-    if on {
-        keep_found(&mut config.setup, &host_env(host));
-    } else {
+    if !on {
+        let editor_was = Config::load(home)?.setup.editor_was;
         let env = |k: &str| (host.env)(k);
         let registry = Registry::load(home)?;
         for h in select(&registry, &[], true, &|p| (host.bin_of)(p))? {
             for p in Place::of(h.as_ref(), &env)?.parts {
                 if p.what() == What::Editor {
-                    p.remove_restoring(config.setup.editor_was.as_deref())
+                    p.remove_restoring(editor_was.as_deref())
                         .with_context(|| h.info().name.clone())?;
                 }
             }
         }
-        config.setup.editor_was = None;
-        config.setup.editor_found = None;
     }
-    if config != before || !home.config_json().exists() {
-        config.save(home)?;
-    }
+    Config::change(home, |c| {
+        if on {
+            c.setup.annotate = true;
+            keep_found(&mut c.setup, &host_env(host));
+        } else {
+            no_editor(&mut c.setup);
+        }
+    })?;
     Ok(())
+}
+
+/// ctrl+g annotate off, and neither your editor before it nor the one found
+/// kept any longer.
+fn no_editor(setup: &mut crate::config::SetupPrefs) {
+    setup.annotate = false;
+    setup.editor_was = None;
+    setup.editor_found = None;
 }
 
 /// How updates go (`config.json`'s `setup.update`), as the wizard's
 /// `Update automatically` row says.
 pub fn set_update(home: &Home, mode: crate::config::UpdateMode) -> Result<()> {
-    let mut config = Config::load(home)?;
-    if config.setup.update != Some(mode) || !home.config_json().exists() {
-        config.setup.update = Some(mode);
-        config.save(home)?;
-    }
-    Ok(())
+    Config::change(home, |c| c.setup.update = Some(mode)).map(drop)
 }
 
 /// Your own editor as setup finds it in its shell kept as
@@ -211,19 +206,16 @@ pub fn declined(home: &Home) -> Result<Vec<String>> {
 /// Keeps what you declined in the wizard, and takes back out what you
 /// ticked again.
 pub fn set_declined(home: &Home, decline: &[String], accept: &[String]) -> Result<()> {
-    let mut config = Config::load(home)?;
-    let before = config.setup.declined.clone();
-    let d = &mut config.setup.declined;
-    d.retain(|id| !accept.contains(id));
-    for id in decline {
-        if !d.contains(id) {
-            d.push(id.clone());
+    Config::change(home, |c| {
+        let d = &mut c.setup.declined;
+        d.retain(|id| !accept.contains(id));
+        for id in decline {
+            if !d.contains(id) {
+                d.push(id.clone());
+            }
         }
-    }
-    if config.setup.declined != before || !home.config_json().exists() {
-        config.save(home)?;
-    }
-    Ok(())
+    })
+    .map(drop)
 }
 
 /// The harnesses a run handles: those named, or every agent `bin_of` finds
@@ -441,17 +433,14 @@ pub fn apply(home: &Home, name: &str, what: &What, host: &Host) -> Result<String
 /// ctrl+g annotate on, and the editor it replaced (`was`, where there was
 /// one of yours) kept to put back; else your shell's (`keep_found`).
 fn keep_editor(home: &Home, was: Option<String>, env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
-    let mut config = Config::load(home)?;
-    let before = config.clone();
-    config.setup.annotate = true;
-    if was.is_some() {
-        config.setup.editor_was = was;
-    }
-    keep_found(&mut config.setup, env);
-    if config != before {
-        config.save(home)?;
-    }
-    Ok(())
+    Config::change(home, |c| {
+        c.setup.annotate = true;
+        if was.is_some() {
+            c.setup.editor_was = was;
+        }
+        keep_found(&mut c.setup, env);
+    })
+    .map(drop)
 }
 
 /// Keeps which harnesses are set up in `config.json`, as `run` does: every
@@ -459,9 +448,9 @@ fn keep_editor(home: &Home, was: Option<String>, env: &dyn Fn(&str) -> Option<St
 pub fn remember(home: &Home, host: &Host) -> Result<()> {
     let registry = Registry::load(home)?;
     let harnesses = select(&registry, &[], false, &|p| (host.bin_of)(p))?;
-    let mut config = Config::load(home)?;
-    config.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
-    config.save(home)?;
+    Config::change(home, |c| {
+        c.harnesses = harnesses.iter().map(|h| h.info().name.clone()).collect();
+    })?;
     crate::schema::ensure(home).map(|_| ())
 }
 
@@ -469,7 +458,7 @@ pub fn remember(home: &Home, host: &Host) -> Result<()> {
 /// setup is not offered again.
 pub fn keep_config(home: &Home) -> Result<()> {
     if !home.config_json().exists() {
-        Config::load(home)?.save(home)?;
+        Config::change(home, |_| ())?;
     }
     Ok(())
 }

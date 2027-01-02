@@ -1928,6 +1928,34 @@ async fn a_broken_config_json_is_never_written_over() {
     assert!(!app.prefs().show_agents, "the change stands on this list");
 }
 
+/// The list and other processes (an agent's `rl mcp`, `rl new --topic`)
+/// change `config.json` at once.
+#[tokio::test]
+async fn changes_by_the_list_and_by_others_at_once_are_all_kept() {
+    let f = fixture();
+    let mut app = list(&f).await;
+    let was = app.prefs().names.len();
+    std::thread::scope(|s| {
+        for t in 0..4 {
+            let home = &f.home;
+            s.spawn(move || {
+                for i in 0..10 {
+                    Config::change(home, |c| {
+                        c.list.names.insert(format!("r:{t}-{i}"), "theirs".into());
+                    })
+                    .unwrap();
+                }
+            });
+        }
+        for i in 0..10 {
+            app.change_prefs(|p| {
+                p.names.insert(format!("r:list-{i}"), "the list's".into());
+            });
+        }
+    });
+    assert_eq!(Config::load(&f.home).unwrap().list.names.len(), was + 50);
+}
+
 #[test]
 fn coming_back_from_an_attach_says_how_it_went() {
     use crate::attach::Ended;

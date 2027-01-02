@@ -323,12 +323,9 @@ fn discard(home: &Home, dir: &Path, meta: &Meta) {
 /// later gives the same name is a new one and inherits none of it.
 fn forget_kept(home: &Home, name: &str) {
     let _ = std::fs::remove_dir_all(home.mail_dir().join(super::mail::component(name)));
-    if let Ok(mut config) = crate::config::Config::load(home) {
-        let was = config.list.clone();
-        config.list.forget(&crate::sources::RowKey::Held(name).to_string());
-        if config.list != was {
-            let _ = config.save(home);
-        }
+    if home.config_json().exists() {
+        let row = crate::sources::RowKey::Held(name).to_string();
+        let _ = crate::config::Config::change(home, |c| c.list.forget(&row));
     }
 }
 

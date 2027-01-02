@@ -1114,10 +1114,7 @@ fn carried(home: &Home, key: &str, row_key: &str, harness: &str, f: &rl_detect::
         tracing::warn!("mail for {key} not moved to {}: {e}", f.session_id);
     }
     let to = RowKey::Own { harness, id: &f.id }.to_string();
-    let kept = Config::load(home).and_then(|mut c| {
-        c.list.carry(row_key, &to, Timestamp::now());
-        c.save(home)
-    });
+    let kept = Config::change(home, |c| c.list.carry(row_key, &to, Timestamp::now()));
     if let Err(e) = kept {
         tracing::warn!("{row_key} not carried to {to}: {e:#}");
     }

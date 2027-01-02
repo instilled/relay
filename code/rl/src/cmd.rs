@@ -1,5 +1,6 @@
 //! The `new | ls | stop | rm` commands.
 
+use crate::config::Config;
 use crate::sources::{self, Harness, Source};
 use crate::spawn::{self, Start};
 use crate::store::sessions::{self, Held, Status};
@@ -91,7 +92,7 @@ impl Label {
             topic: new.topic.clone(),
         };
         if label.any() {
-            crate::config::Config::load(home)?;
+            Config::load(home)?;
         }
         Ok(label)
     }
@@ -107,26 +108,17 @@ impl Label {
         if name.is_none() && self.topic.is_none() {
             return Ok(());
         }
-        change_list(home, |list| {
+        Config::change(home, |c| {
             if let Some(n) = name {
-                list.names.insert(key.to_string(), n.clone());
+                c.list.names.insert(key.to_string(), n.clone());
             }
             if let Some(t) = &self.topic {
-                list.set_topic(key, Some(t));
+                c.list.set_topic(key, Some(t));
             }
         })
+        .map(drop)
         .context("it was started, but its name or topic was not kept")
     }
-}
-
-/// Changes the list's settings in `config.json` as it stands now, one `rl`
-/// command at a time: several run at once lose none of their changes.
-fn change_list(home: &Home, change: impl FnOnce(&mut crate::config::ListPrefs)) -> Result<()> {
-    rl_core::atomic::locked(&home.config_json(), || {
-        let mut config = crate::config::Config::load(home)?;
-        change(&mut config.list);
-        config.save(home)
-    })?
 }
 
 /// The harness `rl new` was asked for (`--harness`, else what `argv`
@@ -493,7 +485,7 @@ pub async fn attach(home: &Home, name: &str) -> Result<()> {
     }
     // `read` is the list's: here its key is the session's.
     let keys = crate::attach::Watch {
-        detach: crate::config::Config::load(home)
+        detach: Config::load(home)
             .map(|c| c.keys.detach)
             .unwrap_or(crate::keys::CtrlKey::DETACH),
         read: None,
@@ -561,11 +553,11 @@ pub fn color(home: &Home, name: &str, colour: &str) -> Result<String> {
         );
     }
     let key = row_key(home, name)?;
-    change_list(home, |list| {
+    Config::change(home, |c| {
         if clear {
-            list.colors.remove(&key);
+            c.list.colors.remove(&key);
         } else {
-            list.colors.insert(key, colour.to_string());
+            c.list.colors.insert(key, colour.to_string());
         }
     })?;
     Ok(if clear {
