@@ -1,6 +1,6 @@
 # Coordinated topics: one coordinator, many sessions, several machines
 
-Status: draft, for review. Nothing here is built.
+Status: design agreed 2027-01-02. Nothing here is built.
 
 ## Why
 
@@ -73,7 +73,7 @@ your own harness settings give any session.
 
 ### The limit
 
-- At most `limit` workers are open at once, default 4, set per topic (`/limit 6`). The coordinator
+- At most `limit` workers are open at once, default 6, set per topic (`/limit 4`). The coordinator
   does not count. Further starts queue, oldest first.
 - Every open worker counts, idle ones too. Waking an idle one therefore never exceeds the limit, and
   the coordinator has a reason to close what is finished. Marking one `review` or `done` frees its
@@ -241,11 +241,9 @@ approving a worker's prompt from the coordinator, and copying files between mach
 
 1–3 are useful alone and ship first.
 
-## To decide
+## Decided (2027-01-02)
 
-1. **A topic with a coordinator, not a new kind of thing called a project.** Proposed because Relay
-   already uses both words; the view is the same either way.
-2. **Every open worker counts toward the limit, idle ones too.** Simple and strict. Counting only
-   working ones allows more sessions, but waking idle ones can then exceed it.
-3. **The coordinator may mark work done by itself.** Proposed: yes for `done`, and it uses `review`
-   for anything with a PR or a decision for you.
+1. **A topic with a coordinator**, not a new kind of thing called a project.
+2. **Every open worker counts toward the limit**, idle ones too; the limit is 6.
+3. **The coordinator marks work `done` by itself**, but anything with a PR or a decision for you goes
+   to `review`.
